@@ -84,6 +84,31 @@ struct SettingsView: View {
             Button("Choose Archive Folder…") {
                 model.chooseFolder()
             }
+
+            LabeledContent("App Data") {
+                Text(model.appDataURL.path)
+                    .lineLimit(3)
+                    .truncationMode(.middle)
+                    .textSelection(.enabled)
+            }
+            HStack {
+                Button("Choose App Data Folder…") {
+                    model.chooseAppDataFolder()
+                }
+                .disabled(model.isScanning)
+                Button("Show in Finder") {
+                    model.revealAppData()
+                }
+            }
+            if !model.appDataIsDefault {
+                Button("Use the Folder on This Mac") {
+                    model.useDefaultAppDataFolder()
+                }
+                .disabled(model.isScanning)
+            }
+            Text("The video index and watch state are stored here. A shared drive lets a Mac, iPhone, iPad, and Apple TV on your network use the same progress. An index already in the folder you choose is kept. This Mac's index is copied only when that folder does not have one yet.")
+                .font(.callout)
+                .foregroundStyle(.secondary)
         }
         .formStyle(.grouped)
         .padding(20)

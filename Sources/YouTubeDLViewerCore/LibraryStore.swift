@@ -12,6 +12,7 @@ public actor LibraryStore {
     }
 
     public func close() {
+        try? connection.exec("PRAGMA wal_checkpoint(TRUNCATE)")
         connection.close()
     }
 

@@ -26,6 +26,8 @@ final class LibraryModel {
     var lastScan: Date?
     var statusBanner: String?
     var errorMessage: String?
+    var appDataURL: URL
+    var appDataIsDefault: Bool
 
     private var store: LibraryStore?
     private var didStart = false
@@ -41,6 +43,8 @@ final class LibraryModel {
     private var lastNoted: [String: WatchProgress] = [:]
     private var toldAboutVLCControl = false
     private var activeObserver: NSObjectProtocol?
+    private var persistLibrary = false
+    private var appDataAccess: URL?
 
     private init() {
         UserDefaults.standard.register(defaults: ["includeSubfolders": true])
@@ -50,6 +54,13 @@ final class LibraryModel {
         watchFilter = WatchFilter(rawValue: filterRaw) ?? .all
         let layoutRaw = UserDefaults.standard.string(forKey: "libraryLayout") ?? LibraryLayout.list.rawValue
         layout = LibraryLayout(rawValue: layoutRaw) ?? .list
+        if let saved = AppDataPreference.savedRoot() {
+            appDataURL = saved
+            appDataIsDefault = false
+        } else {
+            appDataURL = AppDataStore.defaultRoot()
+            appDataIsDefault = true
+        }
         viewer.onSample = { path, progress in
             _ = await self.notePlayback(path: path, progress: progress)
         }
@@ -159,6 +170,41 @@ final class LibraryModel {
         }
         guard panel.runModal() == .OK, let url = panel.url else { return }
         Task { await openLibrary(url, persist: true) }
+    }
+
+    func chooseAppDataFolder() {
+        guard !isScanning else {
+            errorMessage = "Wait until the scan finishes before changing the app data folder."
+            return
+        }
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = false
+        panel.canChooseDirectories = true
+        panel.allowsMultipleSelection = false
+        panel.canCreateDirectories = true
+        panel.prompt = "Choose"
+        panel.message = "Choose a folder for the video index and watch state. A folder on a shared drive can be used by other devices on your network."
+        panel.directoryURL = appDataURL
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        Task { await switchAppData(to: url) }
+    }
+
+    func useDefaultAppDataFolder() {
+        guard !appDataIsDefault else { return }
+        guard !isScanning else {
+            errorMessage = "Wait until the scan finishes before changing the app data folder."
+            return
+        }
+        Task { await restoreDefaultAppData() }
+    }
+
+    func revealAppData() {
+        let url = appDataURL
+        if FileManager.default.fileExists(atPath: url.path) {
+            NSWorkspace.shared.activateFileViewerSelecting([url])
+        } else {
+            errorMessage = "The app data folder is unavailable. Connect the drive that holds the shared index, or choose another folder in Settings."
+        }
     }
 
     func rescan() {
@@ -319,6 +365,7 @@ final class LibraryModel {
     }
 
     private func openLibrary(_ url: URL, persist: Bool) async {
+        persistLibrary = persist
         libraryToken += 1
         scanGeneration += 1
         scanSession?.cancel()
@@ -342,10 +389,13 @@ final class LibraryModel {
         }
         let folder = URL(fileURLWithPath: LibraryPath.normalize(url.path), isDirectory: true)
         folderURL = folder
+        prepareAppDataAccess()
         do {
             store = try LibraryStore(path: try databasePath(for: folder))
+            try? AppDataStore.record(archivePath: folder.path, root: appDataURL, createRoot: appDataIsDefault)
         } catch {
             errorMessage = error.localizedDescription
+            statusBanner = error.localizedDescription
             return
         }
         await reloadAndWait()
@@ -651,16 +701,97 @@ final class LibraryModel {
         }
     }
 
+    private func switchAppData(to url: URL) async {
+        if let folderURL {
+            let archive = LibraryPath.normalize(folderURL.path)
+            let chosen = LibraryPath.normalize(url.path)
+            if chosen == archive || chosen.hasPrefix(archive + "/") {
+                errorMessage = "Choose a folder that is not inside the video archive."
+                return
+            }
+        }
+        let destination = URL(fileURLWithPath: LibraryPath.normalize(url.path), isDirectory: true)
+        if LibraryPath.normalize(destination.path) == LibraryPath.normalize(AppDataStore.defaultRoot().path) {
+            await restoreDefaultAppData()
+            return
+        }
+        if LibraryPath.normalize(appDataURL.path) == destination.path { return }
+        let copy: AppDataCopy
+        do {
+            await flushPlayback()
+            copy = try AppDataStore.copyMissingLibraries(from: appDataURL, to: destination)
+        } catch {
+            errorMessage = "Couldn't copy the index to that folder. \(error.localizedDescription)"
+            if let folderURL {
+                await openLibrary(folderURL, persist: persistLibrary)
+            }
+            return
+        }
+        AppDataPreference.save(destination)
+        appDataURL = destination
+        appDataIsDefault = false
+        let notice: String
+        if copy.copied > 0 {
+            let label = copy.copied == 1 ? "index" : "indexes"
+            notice = "App data folder updated. Copied \(copy.copied) \(label) that folder did not already have."
+        } else if copy.kept > 0 {
+            notice = "App data folder updated. An index already there was left as it is."
+        } else {
+            notice = "App data folder updated."
+        }
+        if let folderURL {
+            await openLibrary(folderURL, persist: persistLibrary)
+        }
+        if store != nil {
+            statusBanner = notice
+        }
+    }
+
+    private func restoreDefaultAppData() async {
+        await flushPlayback()
+        AppDataPreference.reset()
+        appDataURL = AppDataStore.defaultRoot()
+        appDataIsDefault = true
+        if let folderURL {
+            await openLibrary(folderURL, persist: persistLibrary)
+        }
+        if store != nil {
+            statusBanner = "Using the index stored on this Mac. Progress saved only in the other folder stays there."
+        }
+    }
+
+    /// Write the current playhead, then close the index so a copy includes that write.
+    private func flushPlayback() async {
+        if let sample = viewer.currentSample() {
+            _ = await notePlayback(path: sample.0, progress: sample.1)
+        }
+        playback?.stop()
+        viewer.stop()
+        if let store {
+            await store.close()
+            self.store = nil
+        }
+    }
+
+    private func prepareAppDataAccess() {
+        guard let saved = AppDataPreference.savedRoot() else {
+            appDataAccess?.stopAccessingSecurityScopedResource()
+            appDataAccess = nil
+            return
+        }
+        if appDataAccess != saved {
+            appDataAccess?.stopAccessingSecurityScopedResource()
+            _ = saved.startAccessingSecurityScopedResource()
+            appDataAccess = saved
+        }
+    }
+
     private func databasePath(for folder: URL) throws -> String {
-        let support = try FileManager.default.url(
-            for: .applicationSupportDirectory,
-            in: .userDomainMask,
-            appropriateFor: nil,
-            create: true
+        try AppDataStore.databasePath(
+            archivePath: folder.path,
+            root: appDataURL,
+            createRoot: appDataIsDefault
         )
-        let directory = support.appendingPathComponent("YouTubeDLViewer/libraries", isDirectory: true)
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        return directory.appendingPathComponent(LibraryPath.databaseFileName(for: folder.path)).path
     }
 
     private static func banner(for summary: ScanSummary, started: Date) -> String {

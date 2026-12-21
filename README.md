@@ -13,8 +13,9 @@ Play shows the video in this window, using the VLC engine, so you can keep brows
 - Resume in VLC from the saved position, and mark videos watched or still to watch
 - Watch a video in this window while you keep browsing the list
 - Drag the edge under the video to make the picture taller or shorter
+- Keep the index and watch state in a folder you choose, including a shared drive
 
-The index is one SQLite file per folder, under `~/Library/Application Support/YouTubeDLViewer/libraries/`. Launching the app does not walk the archive. Rescan does. Watch state is stored in that index and is kept when a file is rescanned.
+The index is one SQLite file per archive. By default it lives in `~/Library/Application Support/YouTubeDLViewer/libraries/`. Settings can put that folder somewhere else, including a shared drive, so another device on the network can open the same progress. An index already in the folder you choose is kept. This Mac's index is copied only when that folder does not have one yet. The file name comes from the archive's path, so each device has to open the archive at the same path to use the same index. Launching the app does not walk the archive. Rescan does. Watch state is stored in that index and is kept when a file is rescanned.
 
 Play records the position from the player in this window. Open in External Player still asks the VLC app for the playhead. The first time, macOS may ask for permission to control VLC. Other players open the file without reporting a position; use Mark as Watched for those. A video counts as watched at 95% or in the last 15 seconds, whichever is later. Quitting in the first few seconds leaves the saved state alone.
 
@@ -51,7 +52,6 @@ open "dist/YouTube DL Viewer.app" --args --library /tmp/youtube-dl-viewer-sample
 
 ## Not in this version
 
-- A configurable folder for the index, watch state, and other app data, so several Macs can share one copy
 - Collections built from topic
 - Comments from the source video
 

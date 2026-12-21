@@ -53,6 +53,15 @@ final class InlineViewer {
         pendingResume = nil
     }
 
+    /// The position that `stop()` would save. Callers that must finish the write before closing the index use this.
+    func currentSample() -> (String, WatchProgress)? {
+        guard let path else { return nil }
+        let position = Self.seconds(player.currentTime)
+        let length = player.duration.map(Self.seconds)
+        guard let progress = WatchRules.record(position: position, duration: length) else { return nil }
+        return (path, progress)
+    }
+
     private func capturePosition() {
         guard let playing = path else { return }
         let position = Self.seconds(player.currentTime)

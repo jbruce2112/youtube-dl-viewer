@@ -668,3 +668,69 @@ private final class TestHarness {
     }
 }
 
+final class AppDataStoreTests: XCTestCase {
+    func testDatabasePathLivesInsideTheChosenRoot() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let path = try AppDataStore.databasePath(archivePath: "/Volumes/media/videos", root: root, createRoot: true)
+        XCTAssertTrue(path.hasSuffix("/libraries/" + LibraryPath.databaseFileName(for: "/Volumes/media/videos")))
+        XCTAssertTrue(path.hasPrefix(root.path))
+    }
+
+    func testMissingRootIsNotCreated() {
+        let missing = FileManager.default.temporaryDirectory.appendingPathComponent("ytv-missing-\(UUID().uuidString)", isDirectory: true)
+        XCTAssertThrowsError(try AppDataStore.librariesDirectory(root: missing, createRoot: false))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: missing.path))
+    }
+
+    func testCopyKeepsAnIndexTheDestinationAlreadyHas() throws {
+        let source = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let destination = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        defer {
+            try? FileManager.default.removeItem(at: source)
+            try? FileManager.default.removeItem(at: destination)
+        }
+        let sourceLibraries = try AppDataStore.librariesDirectory(root: source, createRoot: true)
+        let destinationLibraries = try AppDataStore.librariesDirectory(root: destination, createRoot: true)
+        try Data("local".utf8).write(to: sourceLibraries.appendingPathComponent("abc.sqlite"))
+        try Data("wal".utf8).write(to: sourceLibraries.appendingPathComponent("abc.sqlite-wal"))
+        try Data("shared".utf8).write(to: destinationLibraries.appendingPathComponent("abc.sqlite"))
+        try Data("other".utf8).write(to: sourceLibraries.appendingPathComponent("def.sqlite"))
+
+        let copy = try AppDataStore.copyMissingLibraries(from: source, to: destination)
+
+        XCTAssertEqual(copy, AppDataCopy(copied: 1, kept: 1))
+        let kept = try String(contentsOf: destinationLibraries.appendingPathComponent("abc.sqlite"), encoding: .utf8)
+        XCTAssertEqual(kept, "shared")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: destinationLibraries.appendingPathComponent("abc.sqlite-wal").path))
+        let added = try String(contentsOf: destinationLibraries.appendingPathComponent("def.sqlite"), encoding: .utf8)
+        XCTAssertEqual(added, "other")
+    }
+
+    func testCatalogRemembersTheArchiveAndLeavesANewerCatalogAlone() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        try AppDataStore.record(archivePath: "/Volumes/media/videos", root: root, createRoot: true)
+        try AppDataStore.record(archivePath: "/tmp/other", root: root, createRoot: true)
+        let file = try AppDataStore.librariesDirectory(root: root, createRoot: true).appendingPathComponent("catalog.json")
+        let catalog = try JSONDecoder().decode(AppDataCatalog.self, from: Data(contentsOf: file))
+        XCTAssertEqual(catalog.libraries.map(\.archivePath), ["/Volumes/media/videos", "/tmp/other"])
+
+        let newer = #"{"version":2,"libraries":[]}"#
+        try newer.write(to: file, atomically: true, encoding: .utf8)
+        try AppDataStore.record(archivePath: "/Volumes/media/videos", root: root, createRoot: true)
+        let after = try String(contentsOf: file, encoding: .utf8)
+        XCTAssertEqual(after, newer)
+    }
+
+    func testLocalIndexUsesWriteAheadLogging() throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".sqlite")
+        defer { try? FileManager.default.removeItem(at: url) }
+        let connection = try SQLiteConnection(path: url.path)
+        defer { connection.close() }
+        let statement = try connection.prepare("PRAGMA journal_mode")
+        XCTAssertTrue(try statement.step())
+        XCTAssertEqual(statement.columnString(0)?.lowercased(), "wal")
+    }
+}
+

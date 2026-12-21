@@ -21,11 +21,27 @@ final class SQLiteConnection: @unchecked Sendable {
             throw StoreError(message: message)
         }
         handle = opened
-        try exec("PRAGMA journal_mode = WAL")
-        try exec("PRAGMA synchronous = NORMAL")
+        // WAL on a network volume can corrupt the index when another device opens it.
+        if Self.volumeIsLocal(path) {
+            try exec("PRAGMA journal_mode = WAL")
+            try exec("PRAGMA synchronous = NORMAL")
+            try exec("PRAGMA busy_timeout = 4000")
+        } else {
+            try exec("PRAGMA journal_mode = DELETE")
+            try exec("PRAGMA synchronous = FULL")
+            try exec("PRAGMA busy_timeout = 15000")
+        }
         try exec("PRAGMA temp_store = MEMORY")
         try exec("PRAGMA cache_size = -20000")
-        try exec("PRAGMA busy_timeout = 4000")
+    }
+
+    private static func volumeIsLocal(_ path: String) -> Bool {
+        var url = URL(fileURLWithPath: path)
+        if !FileManager.default.fileExists(atPath: path) {
+            url.deleteLastPathComponent()
+        }
+        let values = try? url.resourceValues(forKeys: [.volumeIsLocalKey])
+        return values?.volumeIsLocal ?? true
     }
 
     func close() {
