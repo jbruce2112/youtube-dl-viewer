@@ -64,10 +64,14 @@ open "dist/YouTube DL Viewer.app" --args --library /tmp/youtube-dl-viewer-sample
 
 `--library` is for that launch only. The folder you choose in the app is the one remembered next time.
 
+## Windows
+
+The Windows app is not built yet. The plan is [windows/PLAN.md](windows/PLAN.md). Clone this repo on a Windows PC and follow that plan. It uses the same `libraries/*.sqlite` index and `catalog.json` as the Mac and iOS apps. Build it on Windows. The Mac cannot cross-compile it.
+
 ## Not in this version
 
 - Comments from the source video
-- A Windows app with the same browsing, playback, favorites, and shared index as this Mac app
+- A Windows app with the same browsing, playback, favorites, and shared index as this Mac app. The plan is [windows/PLAN.md](windows/PLAN.md)
 - On the grid, show duration and watch progress on the thumbnail, and give it the same selection and context menu as the list
 - Lay the player controls on the video, visible while paused and on hover while it plays
 - Make the detail pane scannable: tag capsules that open a collection, one row of actions, and the file path under the description

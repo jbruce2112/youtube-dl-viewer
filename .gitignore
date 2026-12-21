@@ -4,3 +4,5 @@ dist/
 *.xcuserstate
 xcuserdata/
 .derivedData/
+windows/**/bin/
+windows/**/obj/
