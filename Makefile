@@ -12,3 +12,6 @@ run:
 
 sample:
 	./scripts/make-sample-archive.sh
+
+ios:
+	./scripts/build-ios.sh

@@ -14,6 +14,7 @@ final class LibraryModel {
     var searchText = ""
     var searchScope: SearchScope
     var watchFilter: WatchFilter
+    var favoritesOnly: Bool
     var layout: LibraryLayout
     var sortOrder: [KeyPathComparator<VideoListRow>] = [
         KeyPathComparator(\.dateSort, order: .reverse)
@@ -23,6 +24,7 @@ final class LibraryModel {
     var isScanning = false
     var scanProgress: ScanProgress?
     var libraryCount = 0
+    var favoriteCount = 0
     var lastScan: Date?
     var statusBanner: String?
     var errorMessage: String?
@@ -39,6 +41,7 @@ final class LibraryModel {
     var groupingTotal = 0
     var groupingRunning = false
     var groupingNote: String?
+    var groupingDetail: String?
     var apiKeyIsSet = false
     var apiKeyFromEnvironment = false
 
@@ -72,6 +75,7 @@ final class LibraryModel {
         searchScope = SearchScope(rawValue: raw) ?? .all
         let filterRaw = UserDefaults.standard.string(forKey: "watchFilter") ?? WatchFilter.all.rawValue
         watchFilter = WatchFilter(rawValue: filterRaw) ?? .all
+        favoritesOnly = UserDefaults.standard.bool(forKey: "favoritesOnly")
         let layoutRaw = UserDefaults.standard.string(forKey: "libraryLayout") ?? LibraryLayout.list.rawValue
         layout = LibraryLayout(rawValue: layoutRaw) ?? .list
         apiKeyFromEnvironment = APIKeyStore.environmentKey() != nil
@@ -100,6 +104,9 @@ final class LibraryModel {
         if let collectionName {
             return "\(Format.decimal(Int64(rows.count))) in \(collectionName)"
         }
+        if favoritesOnly {
+            return "\(Format.decimal(Int64(rows.count))) favorites"
+        }
         return "\(Format.decimal(Int64(libraryCount))) videos"
     }
 
@@ -117,15 +124,27 @@ final class LibraryModel {
             return "Scanning… \(videos) videos · \(seen) items · \(scanProgress.currentFile)"
         }
         let trimmed = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !trimmed.isEmpty || watchFilter != .all {
+        if !trimmed.isEmpty || watchFilter != .all || favoritesOnly {
             let shown = Format.decimal(Int64(rows.count))
             let total = Format.decimal(Int64(libraryCount))
             if trimmed.isEmpty {
+                if favoritesOnly, watchFilter == .all {
+                    return "\(shown) favorites · \(total) in the library"
+                }
+                if favoritesOnly {
+                    return "\(shown) favorites · \(watchFilter.label.lowercased()) · \(total) in the library"
+                }
                 return "\(shown) \(watchFilter.label.lowercased()) · \(total) in the library"
             }
             let noun = searchScope == .all ? "matches" : "\(searchScope.label.lowercased()) matches"
-            if watchFilter == .all {
+            if watchFilter == .all, !favoritesOnly {
                 return "\(shown) \(noun) · \(total) in the library"
+            }
+            if favoritesOnly, watchFilter == .all {
+                return "\(shown) \(noun) · favorites · \(total) in the library"
+            }
+            if favoritesOnly {
+                return "\(shown) \(noun) · favorites · \(watchFilter.label.lowercased()) · \(total) in the library"
             }
             return "\(shown) \(noun) · \(watchFilter.label.lowercased()) · \(total) in the library"
         }
@@ -142,17 +161,45 @@ final class LibraryModel {
         if !rows.isEmpty { return .videos }
         if isScanning { return .scanning }
         if !searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return .noMatches }
-        if (collectionTag != nil || watchFilter != .all), libraryCount > 0 { return .filteredEmpty }
+        if (collectionTag != nil || watchFilter != .all || favoritesOnly), libraryCount > 0 { return .filteredEmpty }
         return .noVideos
     }
 
-    var playTitle: String {
-        guard selection.count == 1,
-              let id = selection.first,
-              let row = rows.first(where: { $0.id == id }),
-              row.resumePosition > 0
-        else { return "Play" }
-        return "Resume"
+    var videoFullScreen = false
+    private var enteredWindowFullScreen = false
+    private var fullScreenObserver: NSObjectProtocol?
+
+    /// Fills the screen with the video that is already playing.
+    func enterVideoFullScreen() {
+        guard viewer.isActive else { return }
+        videoFullScreen = true
+        guard let window = hostWindow() else { return }
+        if window.styleMask.contains(.fullScreen) {
+            enteredWindowFullScreen = false
+        } else {
+            enteredWindowFullScreen = true
+            window.toggleFullScreen(nil)
+        }
+    }
+
+    /// Returns to the player in the detail column. Exits window full screen only when this view entered it.
+    func leaveVideoFullScreen() {
+        let exitWindow = enteredWindowFullScreen
+        enteredWindowFullScreen = false
+        videoFullScreen = false
+        guard exitWindow, let window = hostWindow(), window.styleMask.contains(.fullScreen) else { return }
+        window.toggleFullScreen(nil)
+    }
+
+    func noteWindowLeftFullScreen(_ window: NSWindow?) {
+        guard videoFullScreen || enteredWindowFullScreen else { return }
+        guard let window, window === hostWindow() || window.isMainWindow else { return }
+        enteredWindowFullScreen = false
+        videoFullScreen = false
+    }
+
+    private func hostWindow() -> NSWindow? {
+        NSApp.keyWindow ?? NSApp.mainWindow ?? NSApp.windows.first { $0.canBecomeMain }
     }
 
     func startup() async {
@@ -169,6 +216,18 @@ final class LibraryModel {
             ) { _ in
                 Task { @MainActor in
                     LibraryModel.shared.samplePlaybackIfVLCIsOpen()
+                }
+            }
+        }
+        if fullScreenObserver == nil {
+            fullScreenObserver = NotificationCenter.default.addObserver(
+                forName: NSWindow.didExitFullScreenNotification,
+                object: nil,
+                queue: .main
+            ) { note in
+                let window = note.object as? NSWindow
+                Task { @MainActor in
+                    LibraryModel.shared.noteWindowLeftFullScreen(window)
                 }
             }
         }
@@ -272,6 +331,21 @@ final class LibraryModel {
         scheduleReload()
     }
 
+    func favoritesChanged() {
+        UserDefaults.standard.set(favoritesOnly, forKey: "favoritesOnly")
+        scheduleReload()
+    }
+
+    /// Clears the watch filter, the favorites view, and the open collection.
+    func showEntireLibrary() {
+        watchFilter = .all
+        favoritesOnly = false
+        collectionTag = nil
+        UserDefaults.standard.set(watchFilter.rawValue, forKey: "watchFilter")
+        UserDefaults.standard.set(false, forKey: "favoritesOnly")
+        scheduleReload()
+    }
+
     func layoutChanged() {
         UserDefaults.standard.set(layout.rawValue, forKey: "libraryLayout")
     }
@@ -341,6 +415,23 @@ final class LibraryModel {
                     if let path = rows.first(where: { $0.id == id })?.path {
                         lastNoted[LibraryPath.normalize(path)] = progress
                     }
+                }
+            } catch {
+                errorMessage = error.localizedDescription
+            }
+            await reloadAndWait()
+            if selection.count == 1, let id = selection.first {
+                await loadDetail(id: id)
+            }
+        }
+    }
+
+    func setFavorite(_ ids: Set<Int64>, isFavorite: Bool) {
+        Task {
+            guard let store else { return }
+            do {
+                for id in ids {
+                    try await store.setFavorite(videoID: id, isFavorite: isFavorite)
                 }
             } catch {
                 errorMessage = error.localizedDescription
@@ -582,8 +673,8 @@ final class LibraryModel {
         apiKeyIsSet = true
         groupingRunning = true
         groupingNote = nil
-        var failures = 0
-        var lastProblem = "Couldn't reach the xAI API."
+        groupingDetail = nil
+        var run = GroupingRun()
         var waitedForTagFetch = false
         while !Task.isCancelled && token == groupingToken {
             if let progress = try? await store.subjectProgress() {
@@ -592,15 +683,19 @@ final class LibraryModel {
             }
             let batch: [SubjectCandidate]
             do {
-                batch = try await store.subjectQueue(limit: SubjectGrouping.batchSize)
+                batch = try await nextSubjectBatch(run)
             } catch {
                 groupingNote = error.localizedDescription
+                groupingDetail = nil
                 return
             }
             if batch.isEmpty {
                 let tagsAreArriving = tagFetchRunning || tagFetchTask != nil
                 if tagsAreArriving || !waitedForTagFetch {
                     waitedForTagFetch = true
+                    if tagsAreArriving {
+                        groupingDetail = "Waiting for YouTube tags."
+                    }
                     do {
                         try await Task.sleep(nanoseconds: tagsAreArriving ? 2_000_000_000 : 1_000_000_000)
                     } catch {
@@ -617,49 +712,60 @@ final class LibraryModel {
                 body = try SubjectGrouping.requestBody(videos: batch, existingSubjects: names)
             } catch {
                 groupingNote = error.localizedDescription
+                groupingDetail = nil
                 return
             }
             guard let key = APIKeyStore.load() else {
                 apiKeyIsSet = false
                 groupingNote = "Add an xAI API key in Settings to group videos by subject."
+                groupingDetail = nil
                 return
             }
             let outcome = await SubjectGrouper.complete(apiKey: key, body: body)
             if Task.isCancelled || token != groupingToken { return }
+            let matched: [SubjectAssignment]
+            let busy: Bool
             switch outcome {
             case .assignments(let text):
-                let parsed = SubjectGrouping.assignments(in: text)
-                if parsed.isEmpty {
-                    failures += 1
-                    lastProblem = "The xAI API returned no subject list."
-                } else {
+                let ids = Set(batch.map(\.id))
+                matched = SubjectGrouping.assignments(in: text).filter { ids.contains($0.id) }
+                busy = false
+                if !matched.isEmpty {
                     do {
-                        try await store.saveSubjectAssignments(parsed, candidates: batch)
-                        failures = 0
+                        try await store.saveSubjectAssignments(matched, candidates: batch)
                         try? await reloadSubjectCollections()
                         if collectionTag != nil { scheduleReload() }
                     } catch {
-                        failures += 1
-                        lastProblem = error.localizedDescription
+                        groupingNote = error.localizedDescription
+                        groupingDetail = nil
+                        return
                     }
                 }
+            case .busy(let message):
+                matched = []
+                busy = true
+                groupingDetail = message
             case .unauthorized:
                 groupingNote = "The xAI API key was rejected. Check it in Settings."
+                groupingDetail = nil
                 return
             case .failed(let message):
-                failures += 1
-                lastProblem = message
-            }
-            if failures >= 3 {
-                groupingNote = "Grouping paused. \(lastProblem) Subjects already saved stay in the app data folder."
+                if message == "Grouping stopped." { return }
+                groupingNote = "Grouping paused. \(message) Subjects already saved stay in the app data folder."
+                groupingDetail = nil
                 return
             }
-            if failures > 0 {
+            if run.record(batchIDs: batch.map(\.id), matched: matched.count, busy: busy) == .retry {
+                if !busy {
+                    groupingDetail = "The xAI API returned no subject list. Trying again."
+                }
                 do {
-                    try await Task.sleep(nanoseconds: UInt64(failures) * 2_000_000_000)
+                    try await Task.sleep(nanoseconds: UInt64(max(run.waitSeconds, 1)) * 1_000_000_000)
                 } catch {
                     return
                 }
+            } else {
+                groupingDetail = nil
             }
         }
         guard token == groupingToken else { return }
@@ -667,12 +773,25 @@ final class LibraryModel {
             groupingCompleted = progress.assigned
             groupingTotal = progress.total
         }
-        if groupingTotal == 0 {
-            groupingNote = nil
-        } else if groupingCompleted >= groupingTotal {
-            groupingNote = "Subjects saved."
-        } else {
-            groupingNote = "Subjects saved for videos whose YouTube tags are in. The rest are grouped after their tags arrive."
+        groupingDetail = nil
+        groupingNote = SubjectGrouping.finishedNote(
+            assigned: groupingCompleted,
+            total: groupingTotal,
+            deferred: run.deferred.count
+        )
+    }
+
+    private func nextSubjectBatch(_ run: GroupingRun) async throws -> [SubjectCandidate] {
+        guard let store else { return [] }
+        var fetchLimit = SubjectGrouping.batchSize
+        while true {
+            let queue = try await store.subjectQueue(limit: fetchLimit)
+            let pending = queue.filter { !run.deferred.contains($0.id) }
+            if !pending.isEmpty || queue.count < fetchLimit {
+                return Array(pending.prefix(run.limit))
+            }
+            fetchLimit += SubjectGrouping.batchSize
+            if fetchLimit > 4_096 { return [] }
         }
     }
 
@@ -687,6 +806,7 @@ final class LibraryModel {
         collections = []
         tagFetchNote = nil
         groupingNote = nil
+        groupingDetail = nil
         groupingCompleted = 0
         groupingTotal = 0
         scanGeneration += 1
@@ -714,7 +834,18 @@ final class LibraryModel {
         prepareAppDataAccess()
         do {
             store = try LibraryStore(path: try databasePath(for: folder))
-            try? AppDataStore.record(archivePath: folder.path, root: appDataURL, createRoot: appDataIsDefault)
+            let playback = SMBMount.playbackUpdate(for: folder.path)
+            if playback.update {
+                try? AppDataStore.record(
+                    archivePath: folder.path,
+                    root: appDataURL,
+                    createRoot: appDataIsDefault,
+                    playbackURL: playback.url,
+                    updatePlaybackURL: true
+                )
+            } else {
+                try? AppDataStore.record(archivePath: folder.path, root: appDataURL, createRoot: appDataIsDefault)
+            }
         } catch {
             errorMessage = error.localizedDescription
             statusBanner = error.localizedDescription
@@ -812,24 +943,35 @@ final class LibraryModel {
         let scope = searchScope
         let watch = watchFilter
         let collection = collectionTag
+        let favorites = favoritesOnly
         guard let store else {
             rows = []
             libraryCount = 0
+            favoriteCount = 0
             lastScan = nil
             return
         }
         do {
-            let listed = try await store.list(matching: query, scope: scope, watch: watch, collection: collection)
+            let listed = try await store.list(
+                matching: query,
+                scope: scope,
+                watch: watch,
+                collection: collection,
+                favoritesOnly: favorites
+            )
             let count = try await store.count()
+            let favoritesTotal = try await store.favoriteCount()
             let info = try await store.scanInfo()
             guard token == libraryToken else { return }
-            guard query == searchText, scope == searchScope, watch == watchFilter, collection == collectionTag else {
+            guard query == searchText, scope == searchScope, watch == watchFilter,
+                  collection == collectionTag, favorites == favoritesOnly else {
                 reloadWanted = true
                 return
             }
             rows = listed
             applySort()
             libraryCount = count
+            favoriteCount = favoritesTotal
             lastScan = info.finishedAt
             pruneSelectionIfBrowsing()
         } catch {

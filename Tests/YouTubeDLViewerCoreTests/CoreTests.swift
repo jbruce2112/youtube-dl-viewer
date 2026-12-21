@@ -27,6 +27,101 @@ final class LibraryPathTests: XCTestCase {
             "Music"
         )
     }
+
+    func testIndexedPathKeepsTheSharedArchivePrefix() {
+        let stored = LibraryPath.indexedPath(
+            localPath: "/private/var/mobile/Containers/X/youtube-dl/Music/Live.webm",
+            readRoot: "/var/mobile/Containers/X/youtube-dl",
+            storedRoot: "/Volumes/media/videos/youtube-dl"
+        )
+        XCTAssertEqual(stored, "/Volumes/media/videos/youtube-dl/Music/Live.webm")
+        let local = LibraryPath.localPath(
+            storedPath: "/Volumes/media/videos/youtube-dl/Music/Live.webm",
+            storedRoot: "/Volumes/media/videos/youtube-dl/",
+            localRoot: "/private/var/mobile/Containers/X/youtube-dl"
+        )
+        XCTAssertEqual(local, "/var/mobile/Containers/X/youtube-dl/Music/Live.webm")
+        XCTAssertNil(LibraryPath.relativePath(filePath: "/other/a.mkv", rootPath: "/Volumes/media/videos/youtube-dl"))
+    }
+}
+
+final class NetworkPlaybackTests: XCTestCase {
+    func testSMBURLAppendsTheRelativeFileAndDropsCredentials() {
+        let url = NetworkPlayback.url(
+            archiveRoot: "smb://john:secret@BIG-MAMA.local/media/videos/youtube-dl/",
+            relativePath: "Never Gonna Give You Up [dQw4w9WgXcQ].mp4"
+        )
+        XCTAssertEqual(url?.scheme, "smb")
+        XCTAssertEqual(url?.host, "BIG-MAMA.local")
+        XCTAssertNil(url?.user)
+        let text = url?.absoluteString ?? ""
+        XCTAssertFalse(text.contains("secret"))
+        XCTAssertFalse(text.contains("john"))
+        XCTAssertTrue(text.hasPrefix("smb://BIG-MAMA.local/media/videos/youtube-dl/"))
+        XCTAssertTrue(text.contains("Never%20Gonna%20Give%20You%20Up%20%5BdQw4w9WgXcQ%5D.mp4"))
+    }
+
+    func testCanonicalRoot() {
+        XCTAssertEqual(
+            NetworkPlayback.canonicalRoot("smb://server/share/folder/"),
+            "smb://server/share/folder"
+        )
+        XCTAssertEqual(
+            NetworkPlayback.canonicalRoot("smb://john:secret@server/share/folder/"),
+            "smb://server/share/folder"
+        )
+        XCTAssertNil(NetworkPlayback.canonicalRoot("https://server/share"))
+        XCTAssertNil(NetworkPlayback.canonicalRoot("smb://"))
+    }
+
+    func testSMBURLJoinsDirectories() {
+        let url = NetworkPlayback.url(
+            archiveRoot: "smb://server/share/videos/youtube-dl",
+            relativePath: "Music/Live Show.mkv"
+        )
+        XCTAssertEqual(
+            url?.absoluteString,
+            "smb://server/share/videos/youtube-dl/Music/Live%20Show.mkv"
+        )
+    }
+
+    func testArchiveURLUsesTheSMBMountAndDropsTheAccount() {
+        let url = NetworkPlayback.archiveURL(
+            mountSource: "//john:secret@BIG-MAMA._smb._tcp.local/media",
+            mountPoint: "/Volumes/media",
+            archivePath: "/Volumes/media/videos/youtube-dl/"
+        )
+        XCTAssertEqual(url, "smb://BIG-MAMA._smb._tcp.local/media/videos/youtube-dl")
+        XCTAssertFalse(url?.contains("secret") ?? true)
+        XCTAssertFalse(url?.contains("john") ?? true)
+        XCTAssertNil(NetworkPlayback.archiveURL(
+            mountSource: "//host/share",
+            mountPoint: "/Volumes/other",
+            archivePath: "/Volumes/media/videos"
+        ))
+    }
+
+    func testServerChoicesKeepTheArchiveFolder() {
+        let archive = NetworkFolder.parse("smb://BIG-MAMA._smb._tcp.local/media/videos/youtube-dl")
+        XCTAssertEqual(archive?.server, "BIG-MAMA")
+        XCTAssertEqual(archive?.folder, "media/videos/youtube-dl")
+        let choices = NetworkFolder.choices(
+            archive: archive,
+            discoveredServers: ["BIG-MAMA", "Other"],
+            saved: nil
+        )
+        XCTAssertEqual(choices.map(\.server), ["BIG-MAMA", "Other"])
+        XCTAssertEqual(choices.map(\.folder), ["media/videos/youtube-dl", "media/videos/youtube-dl"])
+        XCTAssertEqual(choices[1].url, "smb://Other._smb._tcp.local/media/videos/youtube-dl")
+    }
+
+    func testCredentialOptionsStayOutOfTheURLAndKeepAColon() {
+        XCTAssertEqual(
+            NetworkPlayback.credentialOptions(username: " john ", password: "a:b\nc"),
+            [":smb-user=john", ":smb-pwd=a:bc"]
+        )
+        XCTAssertEqual(NetworkPlayback.credentialOptions(username: " ", password: "\n"), [])
+    }
 }
 
 final class FormatTests: XCTestCase {
@@ -462,11 +557,147 @@ final class WatchStoreTests: XCTestCase {
         let rows = try await store.list(matching: "", scope: .all)
         XCTAssertEqual(rows.map(\.title), ["Alpha"])
         XCTAssertEqual(rows[0].watchStatus, .unwatched)
+        XCTAssertFalse(rows[0].isFavorite)
         try await store.setWatch(videoID: rows[0].id, progress: WatchRules.markWatched(now: Date(timeIntervalSince1970: 50)))
         let watched = try await store.list(matching: "", scope: .all, watch: .watched)
         XCTAssertEqual(watched.count, 1)
         let unfinished = try await store.list(matching: "", scope: .all, watch: .unfinished)
         XCTAssertEqual(unfinished.count, 0)
+        try await store.setFavorite(videoID: rows[0].id, isFavorite: true)
+        let favorites = try await store.list(matching: "", scope: .all, favoritesOnly: true)
+        XCTAssertEqual(favorites.map(\.id), [rows[0].id])
+        XCTAssertTrue(favorites[0].isFavorite)
+        await store.close()
+    }
+}
+
+final class FavoriteStoreTests: XCTestCase {
+    func testFavoriteSurvivesRescanAndPrune() async throws {
+        let harness = try TestHarness()
+        defer { harness.destroy() }
+        try harness.write("Clip.mp4", "clip")
+        try harness.write("Other.mp4", "other")
+        _ = try await harness.scan()
+        let clips = try await harness.rows(matching: "Clip", scope: .filename)
+        XCTAssertEqual(clips.count, 1)
+        let id = clips[0].id
+        XCTAssertFalse(clips[0].isFavorite)
+        try await harness.store.setFavorite(videoID: id, isFavorite: true)
+
+        let favorites = try await harness.store.list(matching: "", scope: .all, favoritesOnly: true)
+        XCTAssertEqual(favorites.map(\.title), ["Clip"])
+        XCTAssertTrue(favorites[0].isFavorite)
+        let detail = try await harness.detail(id)
+        XCTAssertTrue(detail.isFavorite)
+        let counted = try await harness.store.favoriteCount()
+        XCTAssertEqual(counted, 1)
+        let found = try await harness.store.list(matching: "Clip", scope: .all, favoritesOnly: true)
+        XCTAssertEqual(found.map(\.id), [id])
+        let missed = try await harness.store.list(matching: "Other", scope: .filename, favoritesOnly: true)
+        XCTAssertTrue(missed.isEmpty)
+
+        try harness.write("Clip.mp4", "clip changed so the scan rewrites the row")
+        _ = try await harness.scan()
+        let again = try await harness.detail(id)
+        XCTAssertTrue(again.isFavorite)
+
+        try await harness.store.setWatch(videoID: id, progress: WatchRules.markWatched(now: Date(timeIntervalSince1970: 10)))
+        let watchedFavorites = try await harness.store.list(matching: "", scope: .all, watch: .watched, favoritesOnly: true)
+        XCTAssertEqual(watchedFavorites.map(\.id), [id])
+        let unfinishedFavorites = try await harness.store.list(matching: "", scope: .all, watch: .unfinished, favoritesOnly: true)
+        XCTAssertTrue(unfinishedFavorites.isEmpty)
+
+        let cleared = try await harness.store.setFavorite(path: clips[0].path, isFavorite: false)
+        XCTAssertTrue(cleared)
+        let none = try await harness.store.list(matching: "", scope: .all, favoritesOnly: true)
+        XCTAssertTrue(none.isEmpty)
+        let stillThere = try await harness.detail(id)
+        XCTAssertFalse(stillThere.isFavorite)
+
+        try await harness.store.setFavorite(videoID: id, isFavorite: true)
+        try harness.remove("Clip.mp4")
+        _ = try await harness.scan()
+        let remainingFavorites = try await harness.store.favoriteCount()
+        XCTAssertEqual(remainingFavorites, 0)
+        let unknown = try await harness.store.setFavorite(path: clips[0].path, isFavorite: true)
+        XCTAssertFalse(unknown)
+        await harness.store.close()
+    }
+
+    func testVersionFiveIndexGainsAFavoriteTable() async throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("ytviewer-fav-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let path = root.appendingPathComponent("index.sqlite").path
+        let connection = try SQLiteConnection(path: path)
+        try connection.exec(
+            """
+            CREATE TABLE videos (
+                id INTEGER PRIMARY KEY,
+                path TEXT NOT NULL UNIQUE,
+                filename TEXT NOT NULL,
+                relative_directory TEXT NOT NULL DEFAULT '',
+                title TEXT NOT NULL,
+                ext TEXT NOT NULL DEFAULT '',
+                file_size INTEGER NOT NULL DEFAULT 0,
+                file_mtime REAL NOT NULL DEFAULT 0,
+                info_mtime REAL NOT NULL DEFAULT 0,
+                info_size INTEGER NOT NULL DEFAULT 0,
+                duration REAL,
+                uploader TEXT NOT NULL DEFAULT '',
+                channel TEXT NOT NULL DEFAULT '',
+                upload_date TEXT,
+                description TEXT NOT NULL DEFAULT '',
+                video_id TEXT,
+                webpage_url TEXT,
+                extractor TEXT,
+                tags TEXT NOT NULL DEFAULT '',
+                playlist TEXT NOT NULL DEFAULT '',
+                view_count INTEGER,
+                thumbnail_path TEXT,
+                has_info_json INTEGER NOT NULL DEFAULT 0,
+                metadata_version INTEGER NOT NULL DEFAULT 0,
+                indexed_at REAL NOT NULL
+            );
+            INSERT INTO videos (path, filename, title, indexed_at) VALUES ('/tmp/a.mp4', 'a.mp4', 'Alpha', 1);
+            CREATE TABLE watch (
+                video_id INTEGER PRIMARY KEY,
+                status TEXT NOT NULL DEFAULT 'unwatched',
+                position REAL NOT NULL DEFAULT 0,
+                updated_at REAL
+            );
+            CREATE TABLE video_tag (
+                video_id INTEGER NOT NULL,
+                tag TEXT NOT NULL,
+                display TEXT NOT NULL,
+                source TEXT NOT NULL,
+                PRIMARY KEY (video_id, tag, source)
+            );
+            CREATE TABLE tag_fetch (
+                video_id INTEGER PRIMARY KEY,
+                fetched_at REAL NOT NULL,
+                tag_count INTEGER NOT NULL DEFAULT 0
+            );
+            CREATE TABLE model_assignment (
+                video_id INTEGER PRIMARY KEY,
+                fingerprint TEXT NOT NULL,
+                assigned_at REAL NOT NULL
+            );
+            PRAGMA user_version = 5;
+            """
+        )
+        connection.close()
+
+        let store = try LibraryStore(path: path)
+        let rows = try await store.list(matching: "", scope: .all)
+        XCTAssertEqual(rows.map(\.title), ["Alpha"])
+        XCTAssertFalse(rows[0].isFavorite)
+        try await store.setFavorite(videoID: rows[0].id, isFavorite: true)
+        let favorites = try await store.list(matching: "", scope: .all, favoritesOnly: true)
+        XCTAssertEqual(favorites.count, 1)
+        let detail = try await store.detail(id: rows[0].id)
+        XCTAssertEqual(detail?.isFavorite, true)
         await store.close()
     }
 }
@@ -715,6 +946,30 @@ final class AppDataStoreTests: XCTestCase {
         let file = try AppDataStore.librariesDirectory(root: root, createRoot: true).appendingPathComponent("catalog.json")
         let catalog = try JSONDecoder().decode(AppDataCatalog.self, from: Data(contentsOf: file))
         XCTAssertEqual(catalog.libraries.map(\.archivePath), ["/Volumes/media/videos", "/tmp/other"])
+        XCTAssertNil(catalog.libraries.first?.playbackURL)
+
+        try AppDataStore.record(
+            archivePath: "/Volumes/media/videos",
+            root: root,
+            createRoot: true,
+            playbackURL: "smb://server/share/videos",
+            updatePlaybackURL: true
+        )
+        try AppDataStore.record(archivePath: "/Volumes/media/videos", root: root, createRoot: true)
+        let kept = try XCTUnwrap(try AppDataStore.loadCatalog(root: root))
+        XCTAssertEqual(
+            kept.libraries.first { $0.archivePath == "/Volumes/media/videos" }?.playbackURL,
+            "smb://server/share/videos"
+        )
+        try AppDataStore.record(
+            archivePath: "/Volumes/media/videos",
+            root: root,
+            createRoot: true,
+            playbackURL: nil,
+            updatePlaybackURL: true
+        )
+        let cleared = try XCTUnwrap(try AppDataStore.loadCatalog(root: root))
+        XCTAssertNil(cleared.libraries.first { $0.archivePath == "/Volumes/media/videos" }?.playbackURL)
 
         let newer = #"{"version":2,"libraries":[]}"#
         try newer.write(to: file, atomically: true, encoding: .utf8)
@@ -756,6 +1011,36 @@ final class AppDataStoreTests: XCTestCase {
         let statement = try connection.prepare("PRAGMA journal_mode")
         XCTAssertTrue(try statement.step())
         XCTAssertEqual(statement.columnString(0)?.lowercased(), "wal")
+    }
+
+    func testRollbackConversionKeepsRowsAndDropsTheWALHeader() throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".sqlite")
+        defer {
+            try? FileManager.default.removeItem(at: url)
+            try? FileManager.default.removeItem(at: URL(fileURLWithPath: url.path + "-wal"))
+            try? FileManager.default.removeItem(at: URL(fileURLWithPath: url.path + "-shm"))
+        }
+        let connection = try SQLiteConnection(path: url.path)
+        try connection.exec("CREATE TABLE t(id INTEGER)")
+        try connection.exec("INSERT INTO t VALUES (7)")
+        connection.close()
+        XCTAssertEqual(try headerWriteVersion(url), 2)
+
+        try SQLiteConnection.convertToRollbackJournalIfNeeded(path: url.path)
+
+        XCTAssertEqual(try headerWriteVersion(url), 1)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: url.path + "-wal"))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: url.path + "-shm"))
+        let reopened = try SQLiteConnection(path: url.path)
+        defer { reopened.close() }
+        let statement = try reopened.prepare("SELECT id FROM t")
+        XCTAssertTrue(try statement.step())
+        XCTAssertEqual(statement.columnInt(0), 7)
+    }
+
+    private func headerWriteVersion(_ url: URL) throws -> UInt8 {
+        let data = try Data(contentsOf: url, options: [.mappedIfSafe])
+        return data[18]
     }
 }
 
@@ -844,6 +1129,46 @@ final class SubjectGroupingTests: XCTestCase {
         let direct = #"{"output_text":"{\"assignments\":[{\"id\":3,\"subjects\":[\"Tesla\"]}]}"}"#
         let directText = try XCTUnwrap(SubjectGrouping.outputText(in: Data(direct.utf8)))
         XCTAssertEqual(SubjectGrouping.assignments(in: directText).map(\.id), [3])
+
+        let loose = """
+        {"output":[{"type":"output_text","text":"Subjects follow.\\n{\\"assignments\\":[{\\"id\\":9,\\"subjects\\":\\"Björk\\"}]}"}]}
+        """
+        let looseText = try XCTUnwrap(SubjectGrouping.outputText(in: Data(loose.utf8)))
+        XCTAssertEqual(SubjectGrouping.assignments(in: looseText).map(\.id), [9])
+        let watermarked = "{\"assign\u{200B}ments\":[{\"id\":4,\"subjects\":[\"Radiohead\"]}]}"
+        XCTAssertEqual(SubjectGrouping.assignments(in: watermarked).map(\.subjects), [["Radiohead"]])
+        XCTAssertEqual(
+            SubjectGrouping.assignments(in: #"[{"id":"11","subjects":["Aphex Twin"]}]"#).map(\.id),
+            [11]
+        )
+    }
+
+    func testUnreadableRepliesShrinkTheBatchInsteadOfStopping() {
+        var run = GroupingRun(batchSize: 32)
+        let batch = Array(1...32).map { Int64($0) }
+        XCTAssertEqual(run.record(batchIDs: batch, matched: 0, busy: false), .retry)
+        XCTAssertEqual(run.limit, 32)
+        XCTAssertEqual(run.record(batchIDs: batch, matched: 0, busy: false), .retry)
+        XCTAssertEqual(run.limit, 16)
+        XCTAssertTrue(run.deferred.isEmpty)
+
+        XCTAssertEqual(run.record(batchIDs: [8], matched: 0, busy: false), .retry)
+        XCTAssertFalse(run.deferred.contains(8))
+        XCTAssertEqual(run.record(batchIDs: [8], matched: 0, busy: false), .retry)
+        XCTAssertTrue(run.deferred.contains(8))
+        XCTAssertEqual(run.limit, 32)
+
+        XCTAssertEqual(run.record(batchIDs: batch, matched: 0, busy: true), .retry)
+        XCTAssertEqual(run.limit, 32)
+        XCTAssertEqual(run.deferred, [8])
+        XCTAssertEqual(run.record(batchIDs: [8], matched: 1, busy: false), .advance)
+        XCTAssertEqual(run.limit, 32)
+
+        XCTAssertEqual(
+            SubjectGrouping.finishedNote(assigned: 10, total: 40, deferred: 1),
+            "Subjects saved for videos whose YouTube tags are in. 1 video could not be grouped and will be tried again next time. The rest are grouped after their tags arrive."
+        )
+        XCTAssertEqual(SubjectGrouping.finishedNote(assigned: 40, total: 40, deferred: 0), "Subjects saved.")
     }
 
     func testSubjectQueueWaitsForYouTubeTagsAndKeepsTheAssignment() async throws {
@@ -878,6 +1203,71 @@ final class SubjectGroupingTests: XCTestCase {
         XCTAssertEqual(listed.map(\.id), [tonight.id])
         let names = try await harness.store.knownSubjectNames(limit: 10)
         XCTAssertEqual(names, ["Smashing Pumpkins"])
+    }
+}
+
+final class SharedArchivePathTests: XCTestCase {
+    func testLoadCatalogMatchesTheFolderName() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        XCTAssertNil(try AppDataStore.loadCatalog(root: root))
+        try AppDataStore.record(archivePath: "/Volumes/media/videos/youtube-dl", root: root, createRoot: true)
+        try AppDataStore.record(archivePath: "/tmp/other", root: root, createRoot: true)
+        let catalog = try XCTUnwrap(try AppDataStore.loadCatalog(root: root))
+        XCTAssertEqual(
+            AppDataStore.archives(matchingFolderName: "YouTube-DL", in: catalog).map(\.archivePath),
+            ["/Volumes/media/videos/youtube-dl"]
+        )
+        XCTAssertTrue(AppDataStore.archives(matchingFolderName: "videos", in: catalog).isEmpty)
+    }
+
+    func testScanStoresTheCatalogArchivePath() async throws {
+        let harness = try TestHarness()
+        defer { harness.destroy() }
+        try harness.write("Clip.mp4", "not a real video")
+        try harness.write("Clip.jpg", "thumb")
+        try harness.write("Nested/Other.mkv", "x")
+        let stored = "/Volumes/media/videos/youtube-dl"
+
+        let summary = try await scan(harness, storedRoot: stored)
+        XCTAssertEqual(summary.videosFound, 2)
+        XCTAssertTrue(summary.pruned)
+        let rows = try await harness.store.list(matching: "", scope: .all)
+        XCTAssertEqual(
+            Set(rows.map(\.path)),
+            ["\(stored)/Clip.mp4", "\(stored)/Nested/Other.mkv"]
+        )
+        let clip = try await harness.detail(try XCTUnwrap(rows.first { $0.filename == "Clip.mp4" }).id)
+        XCTAssertEqual(clip.thumbnailPath, "\(stored)/Clip.jpg")
+        XCTAssertEqual(clip.relativeDirectory, "")
+        let nested = try await harness.detail(try XCTUnwrap(rows.first { $0.filename == "Other.mkv" }).id)
+        XCTAssertEqual(nested.relativeDirectory, "Nested")
+        let info = try await harness.store.scanInfo()
+        XCTAssertEqual(info.rootPath, stored)
+
+        let again = try await scan(harness, storedRoot: stored)
+        XCTAssertEqual(again.updated, 0)
+        XCTAssertEqual(again.unchanged, 2)
+        XCTAssertEqual(again.removed, 0)
+
+        try harness.remove("Nested/Other.mkv")
+        let pruned = try await scan(harness, storedRoot: stored)
+        XCTAssertEqual(pruned.removed, 1)
+        let remaining = try await harness.count()
+        XCTAssertEqual(remaining, 1)
+        let left = try await harness.store.list(matching: "", scope: .all)
+        XCTAssertEqual(left.map(\.path), ["\(stored)/Clip.mp4"])
+    }
+
+    private func scan(_ harness: TestHarness, storedRoot: String) async throws -> ScanSummary {
+        try await LibraryScanner.scan(
+            root: harness.archive,
+            includeSubfolders: true,
+            store: harness.store,
+            session: ScanSession(),
+            storedRoot: storedRoot,
+            progress: { _ in }
+        )
     }
 }
 

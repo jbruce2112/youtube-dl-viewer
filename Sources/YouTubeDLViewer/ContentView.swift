@@ -4,17 +4,33 @@ import YouTubeDLViewerCore
 
 struct ContentView: View {
     @Bindable var model: LibraryModel
+    @State private var columnVisibility = NavigationSplitViewVisibility.automatic
+    @State private var columnsBeforeFullScreen: NavigationSplitViewVisibility?
+    @State private var playerWindowFrame = CGRect.zero
 
     var body: some View {
-        NavigationSplitView {
+        let full = model.videoFullScreen
+        NavigationSplitView(columnVisibility: $columnVisibility) {
             CollectionSidebar(model: model)
-                .navigationSplitViewColumnWidth(min: 180, ideal: 220, max: 280)
+                .navigationSplitViewColumnWidth(
+                    min: full ? 0 : 180,
+                    ideal: full ? 0 : 220,
+                    max: full ? 0 : 280
+                )
         } content: {
             listColumn
-                .navigationSplitViewColumnWidth(min: 520, ideal: 680)
+                .navigationSplitViewColumnWidth(
+                    min: full ? 0 : 520,
+                    ideal: full ? 0 : 680,
+                    max: full ? 0 : nil
+                )
         } detail: {
-            DetailView(model: model)
-                .navigationSplitViewColumnWidth(min: 420, ideal: 640)
+            DetailView(model: model) { frame in
+                if !Self.framesMatch(playerWindowFrame, frame) {
+                    playerWindowFrame = frame
+                }
+            }
+            .navigationSplitViewColumnWidth(min: 420, ideal: 640)
         }
         .navigationTitle(model.folderTitle)
         .navigationSubtitle(model.subtitle)
@@ -33,6 +49,9 @@ struct ContentView: View {
         }
         .onChange(of: model.watchFilter) { _, _ in
             model.watchFilterChanged()
+        }
+        .onChange(of: model.favoritesOnly) { _, _ in
+            model.favoritesChanged()
         }
         .onChange(of: model.collectionTag) { _, _ in
             model.collectionChanged()
@@ -60,7 +79,44 @@ struct ContentView: View {
         } message: {
             Text(model.errorMessage ?? "")
         }
-        .frame(minWidth: 1240, minHeight: 640)
+        .frame(minWidth: full ? 640 : 1240, minHeight: 640)
+        .toolbarVisibility(model.videoFullScreen ? .hidden : .automatic, for: .windowToolbar)
+        .background {
+            if model.viewer.isActive {
+                PlayerWindowHost(
+                    viewer: model.viewer,
+                    fullScreen: full,
+                    windowFrame: playerWindowFrame,
+                    onFullScreen: {
+                        if model.videoFullScreen {
+                            model.leaveVideoFullScreen()
+                        } else {
+                            model.enterVideoFullScreen()
+                        }
+                    }
+                )
+                .allowsHitTesting(false)
+            }
+        }
+        .onChange(of: model.viewer.isActive) { _, active in
+            if !active { model.leaveVideoFullScreen() }
+        }
+        .onChange(of: model.videoFullScreen) { _, fullScreen in
+            if fullScreen {
+                columnsBeforeFullScreen = columnVisibility
+                columnVisibility = .detailOnly
+            } else if let previous = columnsBeforeFullScreen {
+                columnVisibility = previous
+                columnsBeforeFullScreen = nil
+            }
+        }
+    }
+
+    private static func framesMatch(_ lhs: CGRect, _ rhs: CGRect) -> Bool {
+        abs(lhs.minX - rhs.minX) < 0.5
+            && abs(lhs.minY - rhs.minY) < 0.5
+            && abs(lhs.width - rhs.width) < 0.5
+            && abs(lhs.height - rhs.height) < 0.5
     }
 
     private var listColumn: some View {
@@ -140,21 +196,33 @@ struct ContentView: View {
     }
 
     private var filteredEmpty: some View {
-        if let name = model.collectionName {
+        if model.favoritesOnly, model.collectionTag == nil, model.watchFilter == .all,
+           model.searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            ContentUnavailableView {
+                Label("No Favorites", systemImage: "heart")
+            } description: {
+                Text("Favorite a video and it shows up here. \(Format.decimal(Int64(model.libraryCount))) videos are indexed.")
+            } actions: {
+                Button("Show All Videos") { model.showEntireLibrary() }
+            }
+        } else if let name = model.collectionName {
             ContentUnavailableView {
                 Label(name, systemImage: "rectangle.stack")
             } description: {
                 Text("Nothing in this collection matches the current search and watch filter. \(Format.decimal(Int64(model.libraryCount))) videos are indexed.")
             } actions: {
-                Button("Show All Videos") { model.collectionTag = nil }
+                Button("Show All Videos") { model.showEntireLibrary() }
             }
         } else {
             ContentUnavailableView {
-                Label(model.watchFilter.label, systemImage: "line.3.horizontal.decrease.circle")
+                Label(
+                    model.favoritesOnly ? "Favorites" : model.watchFilter.label,
+                    systemImage: model.favoritesOnly ? "heart" : "line.3.horizontal.decrease.circle"
+                )
             } description: {
                 Text("Nothing in the library matches this filter. \(Format.decimal(Int64(model.libraryCount))) videos are indexed.")
             } actions: {
-                Button("Show All") { model.watchFilter = .all }
+                Button("Show All") { model.showEntireLibrary() }
             }
         }
     }
@@ -181,6 +249,36 @@ struct ContentView: View {
         .padding(.horizontal, 12)
         .padding(.vertical, 6)
         .background(.bar)
+    }
+
+    /// Wide enough for the longest watch-filter name, so shorter names sit in the middle.
+    private static let watchFilterTitleWidth: CGFloat = {
+        let font = NSFont.systemFont(ofSize: NSFont.systemFontSize)
+        let widest = WatchFilter.allCases.map {
+            ($0.label as NSString).size(withAttributes: [.font: font]).width
+        }.max() ?? 0
+        return ceil(widest)
+    }()
+
+    private var watchFilterPicker: some View {
+        Menu {
+            Picker("Show", selection: $model.watchFilter) {
+                ForEach(WatchFilter.allCases, id: \.self) { filter in
+                    Text(filter.label).tag(filter)
+                }
+            }
+            .pickerStyle(.inline)
+            .labelsHidden()
+        } label: {
+            Text(model.watchFilter.label)
+                .frame(width: Self.watchFilterTitleWidth, alignment: .center)
+        }
+        .menuIndicator(.visible)
+        .fixedSize()
+        .help("Filter by watch state")
+        .disabled(model.folderURL == nil)
+        .accessibilityLabel("Show")
+        .accessibilityValue(model.watchFilter.label)
     }
 
     @ToolbarContentBuilder
@@ -211,14 +309,24 @@ struct ContentView: View {
             }
         }
         ToolbarItemGroup(placement: .automatic) {
-            Picker("Show", selection: $model.watchFilter) {
-                ForEach(WatchFilter.allCases, id: \.self) { filter in
-                    Text(filter.label).tag(filter)
+            Button {
+                if model.favoritesOnly {
+                    model.favoritesOnly = false
+                } else {
+                    model.favoritesOnly = true
+                    model.collectionTag = nil
                 }
+            } label: {
+                Label(
+                    model.favoritesOnly ? "Showing Favorites" : "Show Favorites",
+                    systemImage: model.favoritesOnly ? "heart.fill" : "heart"
+                )
             }
-            .pickerStyle(.menu)
-            .help("Filter by watch state")
+            .foregroundStyle(model.favoritesOnly ? Color.red : Color.primary)
+            .help(model.favoritesOnly ? "Showing favorites" : "Show favorites")
             .disabled(model.folderURL == nil)
+
+            watchFilterPicker
 
             Picker("Layout", selection: $model.layout) {
                 Label("List", systemImage: "list.bullet").tag(LibraryLayout.list)
@@ -227,15 +335,6 @@ struct ContentView: View {
             .pickerStyle(.segmented)
             .help("List or thumbnail grid")
             .disabled(model.folderURL == nil)
-        }
-        ToolbarItem(placement: .primaryAction) {
-            Button {
-                model.playSelected()
-            } label: {
-                Label(model.playTitle, systemImage: "play.fill")
-            }
-            .help(model.playTitle == "Resume" ? "Resume in this window" : "Play in this window")
-            .disabled(model.selection.isEmpty)
         }
     }
 }
@@ -246,9 +345,17 @@ struct VideoTable: View {
     var body: some View {
         Table(model.rows, selection: $model.selection, sortOrder: $model.sortOrder) {
             TableColumn("Title", value: \.titleSort) { row in
-                Text(row.title)
-                    .lineLimit(1)
-                    .help(row.filename)
+                HStack(spacing: 6) {
+                    if row.isFavorite {
+                        Image(systemName: "heart.fill")
+                            .foregroundStyle(.red)
+                            .imageScale(.small)
+                            .accessibilityHidden(true)
+                    }
+                    Text(row.title)
+                        .lineLimit(1)
+                }
+                .help(row.filename)
             }
             .width(min: 200, ideal: 360)
 
@@ -318,6 +425,9 @@ struct VideoTable: View {
             Divider()
             Button("Mark as Watched") { model.mark(ids, watched: true) }
             Button("Mark as Unwatched") { model.mark(ids, watched: false) }
+            Button(allFavorited(ids) ? "Unfavorite" : "Favorite") {
+                model.setFavorite(ids, isFavorite: !allFavorited(ids))
+            }
             Divider()
             Button("Reveal in Finder") { model.reveal(ids: ids) }
             if let url = model.youtubeURL(for: ids) {
@@ -344,6 +454,11 @@ struct VideoTable: View {
                 .foregroundStyle(.secondary)
                 .help("Watched")
         }
+    }
+
+    private func allFavorited(_ ids: Set<Int64>) -> Bool {
+        let chosen = model.rows.filter { ids.contains($0.id) }
+        return !chosen.isEmpty && chosen.allSatisfy(\.isFavorite)
     }
 
     private func playLabel(for ids: Set<Int64>) -> String {
@@ -389,6 +504,11 @@ struct VideoGrid: View {
         }
     }
 
+    private func allFavorited(_ ids: Set<Int64>) -> Bool {
+        let chosen = model.rows.filter { ids.contains($0.id) }
+        return !chosen.isEmpty && chosen.allSatisfy(\.isFavorite)
+    }
+
     private func select(_ id: Int64) {
         if NSEvent.modifierFlags.contains(.command) {
             if model.selection.contains(id) {
@@ -416,6 +536,9 @@ struct VideoGrid: View {
         Divider()
         Button("Mark as Watched") { model.mark(ids, watched: true) }
         Button("Mark as Unwatched") { model.mark(ids, watched: false) }
+        Button(allFavorited(ids) ? "Unfavorite" : "Favorite") {
+            model.setFavorite(ids, isFavorite: !allFavorited(ids))
+        }
         Divider()
         Button("Reveal in Finder") { model.reveal(ids: ids) }
         if let url = model.youtubeURL(for: ids) {
@@ -451,6 +574,16 @@ private struct VideoGridCard: View {
                         .font(.title3)
                         .padding(8)
                         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
+                        .accessibilityHidden(true)
+                }
+                if row.isFavorite {
+                    Image(systemName: "heart.circle.fill")
+                        .symbolRenderingMode(.palette)
+                        .foregroundStyle(.red, .white)
+                        .font(.title3)
+                        .padding(8)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                        .accessibilityHidden(true)
                 }
             }
             Text(row.title)
@@ -503,6 +636,14 @@ struct CollectionSidebar: View {
                 Section("Library") {
                     Label("All Videos", systemImage: "film")
                         .tag("")
+                    HStack {
+                        Label("Favorites", systemImage: model.favoritesOnly ? "heart.fill" : "heart")
+                        Spacer(minLength: 8)
+                        Text(Format.decimal(Int64(model.favoriteCount)))
+                            .foregroundStyle(.secondary)
+                            .monospacedDigit()
+                    }
+                    .tag(Self.favoritesTag)
                 }
                 Section("Collections") {
                     if model.collections.isEmpty {
@@ -537,10 +678,20 @@ struct CollectionSidebar: View {
             || !model.apiKeyIsSet
     }
 
+    private static let favoritesTag = "\u{1}favorites"
+
     private var selection: Binding<String> {
         Binding(
-            get: { model.collectionTag ?? "" },
-            set: { model.collectionTag = $0.isEmpty ? nil : $0 }
+            get: { model.favoritesOnly ? Self.favoritesTag : (model.collectionTag ?? "") },
+            set: { newValue in
+                if newValue == Self.favoritesTag {
+                    model.favoritesOnly = true
+                    model.collectionTag = nil
+                } else {
+                    model.favoritesOnly = false
+                    model.collectionTag = newValue.isEmpty ? nil : newValue
+                }
+            }
         )
     }
 
@@ -567,6 +718,11 @@ struct CollectionSidebar: View {
                 Text("Grouping subjects · \(model.groupingCompleted) of \(model.groupingTotal)")
                     .font(.caption)
                     .foregroundStyle(.secondary)
+                if let detail = model.groupingDetail {
+                    Text(detail)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
                 Button("Stop Grouping") { model.stopGroupingSubjects() }
                     .buttonStyle(.borderless)
             } else if let note = model.groupingNote {
@@ -610,3 +766,4 @@ private final class ThumbnailCache {
         return image
     }
 }
+

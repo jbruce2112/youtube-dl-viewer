@@ -21,23 +21,36 @@ private enum PlayerChrome {
 
 struct DetailView: View {
     var model: LibraryModel
+    var onPlayerFrame: (CGRect) -> Void = { _ in }
     @AppStorage(PlayerChrome.heightKey) private var savedHeight = PlayerChrome.defaultHeight
 
     var body: some View {
         if model.folderURL == nil {
             welcome
         } else if model.viewer.isActive {
+            // One VideoView for the whole playback. Replacing it leaves a black
+            // picture: libVLC keeps drawing into the view that was removed.
             GeometryReader { geo in
                 let maxHeight = PlayerChrome.maxHeight(in: geo.size.height)
                 let height = PlayerChrome.clamped(savedHeight, maxHeight: maxHeight)
+                let fullScreen = model.videoFullScreen
                 VStack(spacing: 0) {
-                    InlinePlayerPane(viewer: model.viewer)
+                    // The picture is drawn by one player view owned by the window.
+                    // This slot only reserves its place in the detail column.
+                    Color.clear
                         .frame(maxWidth: .infinity)
-                        .frame(height: height)
-                    PlayerResizeHandle(height: $savedHeight, displayed: height, maxHeight: maxHeight)
-                    selectionBody
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .frame(height: fullScreen ? nil : height)
+                        .frame(maxHeight: fullScreen ? .infinity : nil)
+                        .background(PlayerSlotReporter(onFrame: onPlayerFrame))
+                        .allowsHitTesting(false)
+                    if !fullScreen {
+                        PlayerResizeHandle(height: $savedHeight, displayed: height, maxHeight: maxHeight)
+                        selectionBody
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    }
                 }
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+                .background(fullScreen ? Color.black : Color.clear)
             }
         } else {
             selectionBody
@@ -116,7 +129,7 @@ struct DetailView: View {
                     .textSelection(.enabled)
                     .frame(maxWidth: .infinity, alignment: .leading)
 
-                if let fraction = detail.progressFraction, detail.watchStatus != .unwatched {
+                if showsSavedProgress(detail), let fraction = detail.progressFraction {
                     ProgressView(value: fraction)
                         .help(progressText(detail))
                 }
@@ -228,11 +241,22 @@ struct DetailView: View {
                 } else {
                     Button("Mark as Watched") { model.mark([detail.id], watched: true) }
                 }
+                Button {
+                    model.setFavorite([detail.id], isFavorite: !detail.isFavorite)
+                } label: {
+                    Label(detail.isFavorite ? "Favorited" : "Favorite", systemImage: detail.isFavorite ? "heart.fill" : "heart")
+                }
                 if let raw = detail.webpageURL {
                     Button("Copy Link") { model.copy(raw) }
                 }
             }
         }
+    }
+
+    /// The player scrubber already shows position while this video is on screen.
+    private func showsSavedProgress(_ detail: VideoDetail) -> Bool {
+        guard detail.watchStatus != .unwatched, detail.progressFraction != nil else { return false }
+        return !(model.viewer.isActive && model.viewer.path == detail.path)
     }
 
     private func progressText(_ detail: VideoDetail) -> String {
@@ -329,5 +353,53 @@ private struct LabeledRow: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
         }
         .font(.body)
+    }
+}
+
+/// Reports the player slot in window coordinates so one video view can sit on it.
+private struct PlayerSlotReporter: NSViewRepresentable {
+    var onFrame: (CGRect) -> Void
+
+    func makeNSView(context: Context) -> PlayerSlotReporterView {
+        PlayerSlotReporterView()
+    }
+
+    func updateNSView(_ view: PlayerSlotReporterView, context: Context) {
+        view.onFrame = onFrame
+        view.publish()
+    }
+}
+
+private final class PlayerSlotReporterView: NSView {
+    var onFrame: (CGRect) -> Void = { _ in }
+    private var last = CGRect.null
+
+    override func layout() {
+        super.layout()
+        publish()
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        publish()
+    }
+
+    func publish() {
+        guard window != nil else { return }
+        let rect = convert(bounds, to: nil)
+        guard rect.width > 1, rect.height > 1 else { return }
+        guard !nearly(last, rect) else { return }
+        last = rect
+        let callback = onFrame
+        DispatchQueue.main.async {
+            callback(rect)
+        }
+    }
+
+    private func nearly(_ lhs: CGRect, _ rhs: CGRect) -> Bool {
+        abs(lhs.minX - rhs.minX) < 0.5
+            && abs(lhs.minY - rhs.minY) < 0.5
+            && abs(lhs.width - rhs.width) < 0.5
+            && abs(lhs.height - rhs.height) < 0.5
     }
 }

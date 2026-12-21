@@ -5,6 +5,7 @@ enum SubjectGrouper {
     enum Outcome: Sendable {
         case assignments(String)
         case unauthorized
+        case busy(String)
         case failed(String)
     }
 
@@ -20,19 +21,19 @@ enum SubjectGrouper {
             let status = (response as? HTTPURLResponse)?.statusCode ?? 0
             if status == 401 || status == 403 { return .unauthorized }
             if status == 429 || status >= 500 {
-                return .failed("The xAI API is busy (\(status)).")
+                return .busy("The xAI API is busy (\(status)).")
             }
             guard (200...299).contains(status) else {
                 return .failed("The xAI API returned \(status).")
             }
-            guard let text = SubjectGrouping.outputText(in: data) else {
-                return .failed("The xAI API returned no subject list.")
+            guard let text = SubjectGrouping.outputText(in: data), !text.isEmpty else {
+                return .assignments("")
             }
             return .assignments(text)
         } catch is CancellationError {
             return .failed("Grouping stopped.")
         } catch {
-            return .failed("Couldn't reach the xAI API.")
+            return .busy("Couldn't reach the xAI API.")
         }
     }
 }

@@ -12,6 +12,14 @@ public struct AppDataCatalog: Codable, Equatable, Sendable {
     public struct Entry: Codable, Equatable, Sendable {
         public var archivePath: String
         public var database: String
+        /// `smb://` folder for this archive. Credentials are never stored here.
+        public var playbackURL: String?
+
+        public init(archivePath: String, database: String, playbackURL: String? = nil) {
+            self.archivePath = archivePath
+            self.database = database
+            self.playbackURL = playbackURL
+        }
     }
 
     public init(version: Int, libraries: [Entry]) {
@@ -88,13 +96,24 @@ public enum AppDataStore {
                 if FileManager.default.fileExists(atPath: sideTo.path) { continue }
                 try FileManager.default.copyItem(at: sideFrom, to: sideTo)
             }
+            if !SQLiteConnection.volumeIsLocal(to.path) {
+                try SQLiteConnection.convertToRollbackJournalIfNeeded(path: to.path)
+            }
             copied += 1
         }
         return AppDataCopy(copied: copied, kept: kept)
     }
 
     /// Remember which archive an index file belongs to. A newer catalog, or one that cannot be read, is left alone.
-    public static func record(archivePath: String, root: URL, createRoot: Bool) throws {
+    /// Pass `updatePlaybackURL` when this device knows whether the archive is on an SMB share.
+    /// Other devices leave an existing playback address in place.
+    public static func record(
+        archivePath: String,
+        root: URL,
+        createRoot: Bool,
+        playbackURL: String? = nil,
+        updatePlaybackURL: Bool = false
+    ) throws {
         let directory = try librariesDirectory(root: root, createRoot: createRoot)
         let file = directory.appendingPathComponent(catalogName)
         var catalog: AppDataCatalog
@@ -107,7 +126,9 @@ public enum AppDataStore {
         }
         let path = LibraryPath.normalize(archivePath)
         let database = LibraryPath.databaseFileName(for: path)
-        let entry = AppDataCatalog.Entry(archivePath: path, database: database)
+        let existing = catalog.libraries.first { $0.database == database || $0.archivePath == path }
+        let playback = updatePlaybackURL ? playbackURL : existing?.playbackURL
+        let entry = AppDataCatalog.Entry(archivePath: path, database: database, playbackURL: playback)
         if let index = catalog.libraries.firstIndex(where: { $0.database == database || $0.archivePath == path }) {
             catalog.libraries[index] = entry
         } else {
@@ -123,6 +144,26 @@ public enum AppDataStore {
             _ = try FileManager.default.replaceItemAt(file, withItemAt: temporary)
         } else {
             try FileManager.default.moveItem(at: temporary, to: file)
+        }
+    }
+
+    /// The catalog written beside the indexes. Nil when this folder has no catalog yet.
+    public static func loadCatalog(root: URL) throws -> AppDataCatalog? {
+        let file = root
+            .appendingPathComponent(librariesName, isDirectory: true)
+            .appendingPathComponent(catalogName)
+        guard FileManager.default.fileExists(atPath: file.path) else { return nil }
+        let data = try Data(contentsOf: file)
+        return try JSONDecoder().decode(AppDataCatalog.self, from: data)
+    }
+
+    /// Catalog entries whose archive folder name matches the folder opened on this device.
+    public static func archives(matchingFolderName name: String, in catalog: AppDataCatalog) -> [AppDataCatalog.Entry] {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return [] }
+        return catalog.libraries.filter { entry in
+            let folder = (LibraryPath.normalize(entry.archivePath) as NSString).lastPathComponent
+            return folder.compare(trimmed, options: [.caseInsensitive, .diacriticInsensitive]) == .orderedSame
         }
     }
 }

@@ -30,4 +30,31 @@ public enum LibraryPath {
         guard directory.hasPrefix(prefix) else { return "" }
         return String(directory.dropFirst(prefix.count))
     }
+
+    /// Path of a file relative to a root, including the filename. Nil when the file is outside that root.
+    public static func relativePath(filePath: String, rootPath: String) -> String? {
+        let root = normalize(rootPath)
+        let file = normalize(filePath)
+        if file == root { return "" }
+        let prefix = root + "/"
+        guard file.hasPrefix(prefix) else { return nil }
+        return String(file.dropFirst(prefix.count))
+    }
+
+    /// Archive path stored in the shared index for a file read under `readRoot`.
+    /// An iPhone bookmark and the Mac archive can be different folders. The index keeps the Mac path.
+    public static func indexedPath(localPath: String, readRoot: String, storedRoot: String) -> String? {
+        guard let relative = relativePath(filePath: localPath, rootPath: readRoot) else { return nil }
+        let stored = normalize(storedRoot)
+        if relative.isEmpty { return stored }
+        return stored + "/" + relative
+    }
+
+    /// File to open on this device for a path stored in the index.
+    public static func localPath(storedPath: String, storedRoot: String, localRoot: String) -> String? {
+        guard let relative = relativePath(filePath: storedPath, rootPath: storedRoot) else { return nil }
+        let local = normalize(localRoot)
+        if relative.isEmpty { return local }
+        return local + "/" + relative
+    }
 }

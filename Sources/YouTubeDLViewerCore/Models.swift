@@ -35,6 +35,7 @@ public struct VideoListRow: Identifiable, Sendable {
     public let webpageURL: String?
     public var watchStatus: WatchStatus
     public var watchPosition: TimeInterval
+    public var isFavorite: Bool
     public let thumbnailPath: String?
     public let titleSort: FinderString
     public let channelSort: FinderString
@@ -91,6 +92,7 @@ public struct VideoListRow: Identifiable, Sendable {
         webpageURL: String?,
         watchStatus: WatchStatus,
         watchPosition: TimeInterval,
+        isFavorite: Bool,
         thumbnailPath: String?
     ) -> VideoListRow {
         let displayChannel = Metadata.preferredChannel(channel: channel, uploader: uploader)
@@ -112,6 +114,7 @@ public struct VideoListRow: Identifiable, Sendable {
             webpageURL: webpageURL,
             watchStatus: watchStatus,
             watchPosition: watchPosition,
+            isFavorite: isFavorite,
             thumbnailPath: thumbnailPath,
             titleSort: FinderString(title),
             channelSort: FinderString(displayChannel)
@@ -143,6 +146,7 @@ public struct VideoDetail: Identifiable, Sendable {
     public let hasInfoJSON: Bool
     public var watchStatus: WatchStatus
     public var watchPosition: TimeInterval
+    public var isFavorite: Bool
 
     public var resumePosition: TimeInterval {
         WatchProgress(status: watchStatus, position: watchPosition, updatedAt: nil).resumePosition

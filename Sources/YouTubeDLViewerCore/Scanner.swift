@@ -25,11 +25,15 @@ enum VideoFiles {
 }
 
 public enum LibraryScanner {
+    /// `storedRoot` is the archive path written into the index. Leave it nil to store the
+    /// folder's own path. An iPhone passes the Mac path from the shared catalog so a rescan
+    /// updates the same rows instead of pruning them.
     public static func scan(
         root: URL,
         includeSubfolders: Bool,
         store: LibraryStore,
         session: ScanSession,
+        storedRoot: String? = nil,
         progress: @escaping @Sendable (ScanProgress) -> Void
     ) async throws -> ScanSummary {
         try await Task.detached(priority: .userInitiated) {
@@ -38,6 +42,7 @@ public enum LibraryScanner {
                 includeSubfolders: includeSubfolders,
                 store: store,
                 session: session,
+                storedRoot: storedRoot,
                 progress: progress
             )
         }.value
@@ -48,17 +53,20 @@ public enum LibraryScanner {
         includeSubfolders: Bool,
         store: LibraryStore,
         session: ScanSession,
+        storedRoot: String?,
         progress: @escaping @Sendable (ScanProgress) -> Void
     ) async throws -> ScanSummary {
-        let rootPath = LibraryPath.normalize(root.path)
-        let rootURL = URL(fileURLWithPath: rootPath, isDirectory: true)
+        let readRoot = LibraryPath.normalize(root.path)
+        let indexRoot = LibraryPath.normalize(storedRoot ?? readRoot)
         let fileManager = FileManager.default
         var isDirectory: ObjCBool = false
-        guard fileManager.fileExists(atPath: rootURL.path, isDirectory: &isDirectory),
+        // Walk the URL that was opened. A security-scoped bookmark stays valid on that URL
+        // while access is held, including when its path is not the path stored in the index.
+        guard fileManager.fileExists(atPath: root.path, isDirectory: &isDirectory),
               isDirectory.boolValue,
-              fileManager.isReadableFile(atPath: rootURL.path)
+              fileManager.isReadableFile(atPath: root.path)
         else {
-            throw ScanError.folderUnavailable(rootPath)
+            throw ScanError.folderUnavailable(readRoot)
         }
         if session.isCancelled {
             return ScanSummary(
@@ -67,7 +75,7 @@ public enum LibraryScanner {
             )
         }
 
-        try await store.updateRoot(rootPath)
+        try await store.updateRoot(indexRoot)
         let existing = try await store.fingerprints()
         let ioErrors = Counter()
         var pending: [IndexedFile] = []
@@ -115,7 +123,17 @@ public enum LibraryScanner {
                 return
             }
 
-            let path = LibraryPath.normalize(url.path)
+            let path: String
+            if storedRoot != nil {
+                guard let mapped = LibraryPath.indexedPath(localPath: url.path, readRoot: readRoot, storedRoot: indexRoot) else {
+                    ioErrors.increment()
+                    report()
+                    return
+                }
+                path = mapped
+            } else {
+                path = LibraryPath.normalize(url.path)
+            }
             seen.insert(path)
             videosFound += 1
             let fileSize = Int64(values.fileSize ?? 0)
@@ -137,10 +155,16 @@ public enum LibraryScanner {
             let indexed = makeIndexedFile(
                 url: url,
                 path: path,
-                rootPath: rootPath,
+                rootPath: indexRoot,
                 fileSize: fileSize,
                 fileMTime: fileMTime,
-                sidecars: sidecars
+                sidecars: sidecars,
+                indexPath: { raw in
+                    if storedRoot != nil {
+                        return LibraryPath.indexedPath(localPath: raw, readRoot: readRoot, storedRoot: indexRoot)
+                    }
+                    return LibraryPath.normalize(raw)
+                }
             )
             pending.append(indexed)
             if pending.count >= 40 {
@@ -156,7 +180,7 @@ public enum LibraryScanner {
         ]
         if includeSubfolders {
             guard let enumerator = fileManager.enumerator(
-                at: rootURL,
+                at: root,
                 includingPropertiesForKeys: Array(keys),
                 options: [.skipsHiddenFiles, .skipsPackageDescendants],
                 errorHandler: { _, _ in
@@ -164,7 +188,7 @@ public enum LibraryScanner {
                     return true
                 }
             ) else {
-                throw ScanError.folderUnavailable(rootPath)
+                throw ScanError.folderUnavailable(readRoot)
             }
             // DirectoryEnumerator's iterator is unavailable in async functions.
             while let url = enumerator.nextObject() as? URL {
@@ -191,12 +215,12 @@ public enum LibraryScanner {
             let children: [URL]
             do {
                 children = try fileManager.contentsOfDirectory(
-                    at: rootURL,
+                    at: root,
                     includingPropertiesForKeys: Array(keys),
                     options: [.skipsHiddenFiles]
                 )
             } catch {
-                throw ScanError.folderUnavailable(rootPath)
+                throw ScanError.folderUnavailable(readRoot)
             }
             for url in children {
                 if session.isCancelled { break }
@@ -224,9 +248,9 @@ public enum LibraryScanner {
         if !cancelled, errors == 0 {
             removed = try await store.prune(keeping: seen)
             pruned = true
-            try await store.markFinished(root: rootPath, at: Date())
+            try await store.markFinished(root: indexRoot, at: Date())
         } else if !cancelled {
-            try await store.markFinished(root: rootPath, at: Date())
+            try await store.markFinished(root: indexRoot, at: Date())
         }
 
         return ScanSummary(
@@ -308,7 +332,8 @@ public enum LibraryScanner {
         rootPath: String,
         fileSize: Int64,
         fileMTime: TimeInterval,
-        sidecars: SidecarStats
+        sidecars: SidecarStats,
+        indexPath: (String) -> String?
     ) -> IndexedFile {
         let filename = url.lastPathComponent
         var parsed: ParsedMetadata?
@@ -364,7 +389,7 @@ public enum LibraryScanner {
             tags: parsed?.tags ?? [],
             playlist: parsed?.playlist ?? "",
             viewCount: parsed?.viewCount,
-            thumbnailPath: sidecars.thumbnailURL.map { LibraryPath.normalize($0.path) },
+            thumbnailPath: sidecars.thumbnailURL.flatMap { indexPath($0.path) },
             hasInfoJSON: parsed != nil,
             metadataVersion: ContainerTags.metadataVersion
         )

@@ -134,6 +134,9 @@ final class InlineViewer {
 
 struct InlinePlayerPane: View {
     var viewer: InlineViewer
+    var fullScreen = false
+    var onFullScreen: () -> Void
+    var onClose: (() -> Void)?
     @State private var scrub: Double = 0
     @State private var scrubbing = false
 
@@ -142,6 +145,11 @@ struct InlinePlayerPane: View {
             VideoView(viewer.player)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .background(.black)
+                .overlay {
+                    Color.clear
+                        .contentShape(Rectangle())
+                        .onTapGesture(count: 2) { onFullScreen() }
+                }
             controls
             if let playbackError = viewer.playbackError {
                 Text(playbackError)
@@ -200,17 +208,162 @@ struct InlinePlayerPane: View {
 
             Text(Format.duration(length > 0 ? length : nil))
                 .font(.caption.monospacedDigit())
-                .foregroundStyle(.secondary)
+                .foregroundStyle(fullScreen ? Color.white.opacity(0.75) : Color.secondary)
                 .frame(width: 52, alignment: .leading)
 
+            Button(action: onFullScreen) {
+                Image(systemName: fullScreen
+                      ? "arrow.down.right.and.arrow.up.left"
+                      : "arrow.up.left.and.arrow.down.right")
+            }
+            .buttonStyle(.borderless)
+            .help(fullScreen ? "Leave full screen" : "Full screen")
+            .accessibilityLabel(fullScreen ? "Leave full screen" : "Full screen")
+
             Button {
-                viewer.stop()
+                if let onClose {
+                    onClose()
+                } else {
+                    viewer.stop()
+                }
             } label: {
                 Image(systemName: "xmark")
             }
             .buttonStyle(.borderless)
             .help("Close the player")
         }
+        .foregroundStyle(fullScreen ? Color.white : Color.primary)
         .padding(.horizontal, 8)
+        .padding(.bottom, fullScreen ? 12 : 0)
+    }
+}
+
+/// One player for the whole time a video is open. Full screen moves this view
+/// over the window. A second VideoView stays black because libVLC keeps drawing
+/// into the view that was removed.
+struct PlayerWindowHost: NSViewRepresentable {
+    var viewer: InlineViewer
+    var fullScreen: Bool
+    var windowFrame: CGRect
+    var onFullScreen: () -> Void
+
+    func makeNSView(context: Context) -> PlayerWindowHostView {
+        PlayerWindowHostView()
+    }
+
+    func updateNSView(_ view: PlayerWindowHostView, context: Context) {
+        view.fullScreen = fullScreen
+        view.slotInWindow = windowFrame
+        view.install(PlayerHostRoot(
+            viewer: viewer,
+            fullScreen: fullScreen,
+            onFullScreen: onFullScreen
+        ))
+    }
+
+    static func dismantleNSView(_ nsView: PlayerWindowHostView, coordinator: ()) {
+        nsView.removePlayer()
+    }
+}
+
+private struct PlayerHostRoot: View {
+    var viewer: InlineViewer
+    var fullScreen: Bool
+    var onFullScreen: () -> Void
+
+    var body: some View {
+        InlinePlayerPane(
+            viewer: viewer,
+            fullScreen: fullScreen,
+            onFullScreen: onFullScreen
+        )
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(fullScreen ? Color.black : Color.clear)
+    }
+}
+
+final class PlayerWindowHostView: NSView {
+    private var hosting: NSHostingView<PlayerHostRoot>?
+    var fullScreen = false
+    var slotInWindow = CGRect.zero
+    private var resizeObserver: NSObjectProtocol?
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+    }
+
+    required init?(coder: NSCoder) {
+        nil
+    }
+
+    override func layout() {
+        super.layout()
+        sync()
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if let resizeObserver {
+            NotificationCenter.default.removeObserver(resizeObserver)
+            self.resizeObserver = nil
+        }
+        if let window {
+            resizeObserver = NotificationCenter.default.addObserver(
+                forName: NSWindow.didResizeNotification,
+                object: window,
+                queue: .main
+            ) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    self?.sync()
+                }
+            }
+        }
+        sync()
+    }
+
+    fileprivate func install(_ root: PlayerHostRoot) {
+        if let hosting {
+            hosting.rootView = root
+        } else {
+            let created = NSHostingView(rootView: root)
+            created.translatesAutoresizingMaskIntoConstraints = true
+            created.autoresizingMask = []
+            created.sizingOptions = []
+            hosting = created
+        }
+        sync()
+    }
+
+    func sync() {
+        guard let hosting else { return }
+        let hostWindow = window
+            ?? NSApp.keyWindow
+            ?? NSApp.mainWindow
+            ?? NSApp.windows.first { $0.canBecomeMain }
+        guard let content = hostWindow?.contentView, let frameView = content.superview else { return }
+        if hosting.superview !== frameView {
+            frameView.addSubview(hosting, positioned: .above, relativeTo: content)
+        }
+        let targetInWindow: CGRect
+        if fullScreen {
+            targetInWindow = content.convert(content.bounds, to: nil)
+        } else {
+            targetInWindow = slotInWindow
+        }
+        guard targetInWindow.width > 1, targetInWindow.height > 1 else {
+            hosting.isHidden = true
+            return
+        }
+        hosting.isHidden = false
+        hosting.frame = frameView.convert(targetInWindow, from: nil)
+    }
+
+    func removePlayer() {
+        if let resizeObserver {
+            NotificationCenter.default.removeObserver(resizeObserver)
+            self.resizeObserver = nil
+        }
+        hosting?.removeFromSuperview()
+        hosting = nil
     }
 }

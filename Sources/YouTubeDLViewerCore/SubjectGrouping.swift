@@ -85,14 +85,16 @@ public enum SubjectGrouping {
         var parts: [String] = []
         for item in output {
             let type = item["type"] as? String
-            guard type == "message" || item["role"] as? String == "assistant" else { continue }
+            if type == "output_text" || type == "text", let text = item["text"] as? String, !text.isEmpty {
+                parts.append(text)
+                continue
+            }
+            guard type == "message" || type == nil || item["role"] as? String == "assistant" else { continue }
             if let content = item["content"] as? String, !content.isEmpty {
                 parts.append(content)
             } else if let content = item["content"] as? [[String: Any]] {
                 for block in content {
-                    let blockType = block["type"] as? String
-                    guard blockType == nil || blockType == "output_text" || blockType == "text" else { continue }
-                    if let text = block["text"] as? String, !text.isEmpty {
+                    if let text = textBlock(block) {
                         parts.append(text)
                     }
                 }
@@ -103,18 +105,34 @@ public enum SubjectGrouping {
     }
 
     public static func assignments(in text: String) -> [SubjectAssignment] {
-        let cleaned = stripFence(text.trimmingCharacters(in: .whitespacesAndNewlines))
-        guard let data = cleaned.data(using: .utf8),
-              let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let rows = object["assignments"] as? [[String: Any]] else { return [] }
-        var seen: Set<Int64> = []
-        var result: [SubjectAssignment] = []
-        for row in rows {
-            guard let id = integer(row["id"]), seen.insert(id).inserted else { continue }
-            let subjects = row["subjects"] as? [String] ?? []
-            result.append(SubjectAssignment(id: id, subjects: subjects))
+        let cleaned = stripInvisibles(stripFence(text.trimmingCharacters(in: .whitespacesAndNewlines)))
+        if let parsed = assignmentRows(in: cleaned) { return parsed }
+        guard let start = cleaned.firstIndex(of: "{"),
+              let end = cleaned.lastIndex(of: "}"),
+              start < end else { return [] }
+        return assignmentRows(in: String(cleaned[start...end])) ?? []
+    }
+
+    /// Note shown when a grouping pass ends. A few unreadable replies do not discard the videos already saved.
+    public static func finishedNote(assigned: Int, total: Int, deferred: Int) -> String? {
+        let retry: String
+        if deferred <= 0 {
+            retry = ""
+        } else if deferred == 1 {
+            retry = " 1 video could not be grouped and will be tried again next time."
+        } else {
+            retry = " \(deferred) videos could not be grouped and will be tried again next time."
         }
-        return result
+        if total == 0 {
+            return deferred <= 0 ? nil : String(retry.drop { $0 == " " })
+        }
+        if assigned >= total {
+            return deferred <= 0 ? "Subjects saved." : "Subjects saved.\(retry)"
+        }
+        if deferred <= 0 {
+            return "Subjects saved for videos whose YouTube tags are in. The rest are grouped after their tags arrive."
+        }
+        return "Subjects saved for videos whose YouTube tags are in.\(retry) The rest are grouped after their tags arrive."
     }
 
     private static func userPrompt(videos: [SubjectCandidate], existingSubjects: [String]) -> String {
@@ -167,6 +185,53 @@ public enum SubjectGrouping {
 
     private static func collapse(_ text: String) -> String {
         text.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+    }
+
+    private static func textBlock(_ block: [String: Any]) -> String? {
+        let blockType = block["type"] as? String
+        if blockType == nil || blockType == "output_text" || blockType == "text",
+           let text = block["text"] as? String, !text.isEmpty {
+            return text
+        }
+        let object = block["json"] ?? block["parsed"]
+        guard let object, JSONSerialization.isValidJSONObject(object),
+              let data = try? JSONSerialization.data(withJSONObject: object),
+              let text = String(data: data, encoding: .utf8), !text.isEmpty else { return nil }
+        return text
+    }
+
+    private static func assignmentRows(in text: String) -> [SubjectAssignment]? {
+        guard let data = text.data(using: .utf8),
+              let json = try? JSONSerialization.jsonObject(with: data) else { return nil }
+        if let nested = json as? String { return assignmentRows(in: nested) }
+        let rows: [[String: Any]]?
+        if let object = json as? [String: Any] {
+            rows = object["assignments"] as? [[String: Any]]
+        } else {
+            rows = json as? [[String: Any]]
+        }
+        guard let rows else { return nil }
+        var seen: Set<Int64> = []
+        var result: [SubjectAssignment] = []
+        for row in rows {
+            guard let id = integer(row["id"]), seen.insert(id).inserted else { continue }
+            result.append(SubjectAssignment(id: id, subjects: subjectNames(row["subjects"])))
+        }
+        return result
+    }
+
+    private static func subjectNames(_ value: Any?) -> [String] {
+        if let names = value as? [String] { return names }
+        if let name = value as? String { return [name] }
+        if let values = value as? [Any] { return values.compactMap { $0 as? String } }
+        return []
+    }
+
+    /// Watermarks and format characters sit inside the JSON and make a valid list fail to parse.
+    private static func stripInvisibles(_ text: String) -> String {
+        String(text.unicodeScalars.filter { scalar in
+            scalar.value != 0xFEFF && !scalar.properties.isDefaultIgnorableCodePoint
+        })
     }
 
     private static func stripFence(_ text: String) -> String {
@@ -233,4 +298,70 @@ public enum SubjectGrouping {
         "show", "shows", "audio", "remix", "lyric", "lyrics", "trailer", "channel",
         "full", "part", "episode", "episodes", "new", "best", "hd", "uhd",
     ]
+}
+
+/// How a grouping pass reacts when a reply cannot be saved.
+/// A busy API is retried. An unreadable reply shrinks the batch. One video that stays unreadable is left for the next run.
+public struct GroupingRun: Equatable, Sendable {
+    public private(set) var limit: Int
+    public private(set) var deferred: Set<Int64>
+    public private(set) var waitSeconds: Int
+    private var unreadables: Int
+    private var transportFailures: Int
+    private var strikes: [Int64: Int]
+    private let fullSize: Int
+
+    public init(batchSize: Int = SubjectGrouping.batchSize) {
+        let size = max(1, batchSize)
+        fullSize = size
+        limit = size
+        deferred = []
+        waitSeconds = 0
+        unreadables = 0
+        transportFailures = 0
+        strikes = [:]
+    }
+
+    public enum Step: Equatable {
+        case advance
+        case retry
+    }
+
+    /// `busy` is a network or rate-limit failure. `matched` counts assignment ids that belong to this batch.
+    public mutating func record(batchIDs: [Int64], matched: Int, busy: Bool) -> Step {
+        if !busy, matched > 0 {
+            unreadables = 0
+            transportFailures = 0
+            waitSeconds = 0
+            limit = fullSize
+            if batchIDs.count == 1, let only = batchIDs.first {
+                strikes[only] = nil
+            }
+            return .advance
+        }
+        if busy {
+            transportFailures += 1
+            waitSeconds = min(30, transportFailures * 2)
+            return .retry
+        }
+        transportFailures = 0
+        unreadables += 1
+        waitSeconds = 2
+        if batchIDs.count <= 1, let id = batchIDs.first {
+            let count = strikes[id, default: 0] + 1
+            strikes[id] = count
+            if count >= 2 {
+                deferred.insert(id)
+                strikes[id] = nil
+                unreadables = 0
+                limit = fullSize
+            }
+            return .retry
+        }
+        if unreadables >= 2 {
+            limit = max(1, batchIDs.count / 2)
+            unreadables = 0
+        }
+        return .retry
+    }
 }

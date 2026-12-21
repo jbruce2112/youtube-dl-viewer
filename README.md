@@ -11,14 +11,15 @@ Play shows the video in this window, using the VLC engine, so you can keep brows
 - Browse a text list or a thumbnail grid, sorted by date, title, channel, duration, size, or progress
 - Double-click a video to play it, reveal it in Finder, or open the source video in a browser when the metadata has a link
 - Resume in VLC from the saved position, and mark videos watched or still to watch
-- Watch a video in this window while you keep browsing the list
+- Favorite a video, and show only the ones you've favorited
+- Watch a video in this window while you keep browsing the list, or fill the screen with it
 - Drag the edge under the video to make the picture taller or shorter
 - Keep the index and watch state in a folder you choose, including a shared drive
 - Browse collections of subjects chosen for each video
 
 Collections group videos that share a subject. The xAI API reads the title and the YouTube tags and names one to three subjects. YouTube tags are fetched with yt-dlp when a video has none, saved in the app data index, and sent with the title. A video is sent once unless its title or tags change. The API key stays on this Mac and is not part of the shared index. A subject has to match at least three videos, and not most of the library, before it is listed.
 
-The index is one SQLite file per archive. By default it lives in `~/Library/Application Support/YouTubeDLViewer/libraries/`. Settings can put that folder somewhere else, including a shared drive, so another device on the network can open the same progress. An index already in the folder you choose is kept. This Mac's index is copied only when that folder does not have one yet. The file name comes from the archive's path, so each device has to open the archive at the same path to use the same index. Launching the app does not walk the archive. Rescan does. Watch state is stored in that index and is kept when a file is rescanned.
+The index is one SQLite file per archive. By default it lives in `~/Library/Application Support/YouTubeDLViewer/libraries/`. Settings can put that folder somewhere else, including a shared drive, so another device on the network can open the same progress. An index already in the folder you choose is kept. This Mac's index is copied only when that folder does not have one yet. The file name comes from the archive's path. The Mac app uses that path directly. The iPhone and iPad app reads the shared catalog, opens the same index, and plays the video folder from wherever it is on that device. A rescan on the phone stores the catalog's archive path, so the shared rows stay put. Launching the app does not walk the archive. Rescan does. Watch state and favorites are stored in that index and are kept when a file is rescanned.
 
 Play records the position from the player in this window. Open in External Player still asks the VLC app for the playhead. The first time, macOS may ask for permission to control VLC. Other players open the file without reporting a position; use Mark as Watched for those. A video counts as watched at 95% or in the last 15 seconds, whichever is later. Quitting in the first few seconds leaves the saved state alone.
 
@@ -34,7 +35,7 @@ A `.description` file is indexed when there is no `.info.json`. The YouTube id i
 
 ## Build
 
-Requires macOS 15 or later. The in-app player bundles libVLC, so the built app is large.
+Requires macOS 27 or later. The in-app player bundles libVLC, so the built app is large.
 
 ```bash
 swift test
@@ -43,6 +44,16 @@ open "dist/YouTube DL Viewer.app"
 ```
 
 `make test`, `make build`, and `make run` do the same. A release build is the one to keep in the Dock.
+
+## iPhone and iPad
+
+The iOS app is in `ios/`. It needs iOS 27. Open `ios/YouTubeDLViewer.xcodeproj`, or build it for the simulator:
+
+```bash
+./scripts/build-ios.sh
+```
+
+Choose the video folder and, to share watch progress and favorites with the Mac, choose the same app-data folder. Playback uses the same VLC engine, with a full-width player, a mini player, and full screen. YouTube tag downloads stay on the Mac. Subject grouping can run on the phone. The xAI API key stays on that device.
 
 To try the interface before pointing it at a media server:
 
@@ -56,5 +67,9 @@ open "dist/YouTube DL Viewer.app" --args --library /tmp/youtube-dl-viewer-sample
 ## Not in this version
 
 - Comments from the source video
+- A Windows app with the same browsing, playback, favorites, and shared index as this Mac app
+- On the grid, show duration and watch progress on the thumbnail, and give it the same selection and context menu as the list
+- Lay the player controls on the video, visible while paused and on hover while it plays
+- Make the detail pane scannable: tag capsules that open a collection, one row of actions, and the file path under the description
 
 The index already stores the video id, source URL, and thumbnail path the collection and comment features need.

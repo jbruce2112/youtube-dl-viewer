@@ -31,7 +31,8 @@ public actor LibraryStore {
         matching rawQuery: String,
         scope: SearchScope,
         watch: WatchFilter = .all,
-        collection: String? = nil
+        collection: String? = nil,
+        favoritesOnly: Bool = false
     ) throws -> [VideoListRow] {
         let match = SearchQuery.matchExpression(for: rawQuery, scope: scope)
         var conditions: [String] = []
@@ -48,6 +49,9 @@ public actor LibraryStore {
         case .watched:
             conditions.append("COALESCE(w.status, 'unwatched') = 'watched'")
         }
+        if favoritesOnly {
+            conditions.append("f.video_id IS NOT NULL")
+        }
         if collection != nil {
             conditions.append(
                 "v.id IN (SELECT video_id FROM video_tag WHERE tag = ? AND source = 'model')"
@@ -55,11 +59,12 @@ public actor LibraryStore {
         }
         let whereSQL = conditions.isEmpty ? "" : "WHERE " + conditions.joined(separator: " AND ")
         let from = match == nil
-            ? "FROM videos v LEFT JOIN watch w ON w.video_id = v.id"
+            ? "FROM videos v LEFT JOIN watch w ON w.video_id = v.id LEFT JOIN favorite f ON f.video_id = v.id"
             : """
             FROM videos_fts
             JOIN videos v ON v.id = videos_fts.rowid
             LEFT JOIN watch w ON w.video_id = v.id
+            LEFT JOIN favorite f ON f.video_id = v.id
             """
         let order = match == nil ? "ORDER BY v.file_mtime DESC, v.path" : "ORDER BY bm25(videos_fts), v.path"
         let sql = """
@@ -98,9 +103,11 @@ public actor LibraryStore {
                    videos.channel, videos.upload_date, videos.description, videos.video_id,
                    videos.webpage_url, videos.extractor, videos.tags, videos.playlist, videos.view_count,
                    videos.thumbnail_path, videos.has_info_json,
-                   COALESCE(w.status, 'unwatched'), COALESCE(w.position, 0)
+                   COALESCE(w.status, 'unwatched'), COALESCE(w.position, 0),
+                   CASE WHEN f.video_id IS NULL THEN 0 ELSE 1 END
             FROM videos
             LEFT JOIN watch w ON w.video_id = videos.id
+            LEFT JOIN favorite f ON f.video_id = videos.id
             WHERE videos.id = ?
             """
         )
@@ -133,7 +140,8 @@ public actor LibraryStore {
             thumbnailPath: statement.columnString(19),
             hasInfoJSON: (statement.columnInt(20) ?? 0) != 0,
             watchStatus: WatchStatus(rawValue: statement.columnString(21) ?? "") ?? .unwatched,
-            watchPosition: statement.columnDouble(22) ?? 0
+            watchPosition: statement.columnDouble(22) ?? 0,
+            isFavorite: (statement.columnInt(23) ?? 0) != 0
         )
     }
 
@@ -162,6 +170,32 @@ public actor LibraryStore {
         return true
     }
 
+    public func setFavorite(videoID: Int64, isFavorite: Bool) throws {
+        if isFavorite {
+            let statement = try connection.prepare(
+                """
+                INSERT INTO favorite (video_id, updated_at)
+                VALUES (?, ?)
+                ON CONFLICT(video_id) DO UPDATE SET updated_at = excluded.updated_at
+                """
+            )
+            statement.bind(1, videoID)
+            statement.bind(2, Date().timeIntervalSince1970)
+            try statement.stepDone()
+        } else {
+            let statement = try connection.prepare("DELETE FROM favorite WHERE video_id = ?")
+            statement.bind(1, videoID)
+            try statement.stepDone()
+        }
+    }
+
+    /// Stores a favorite for a library path. Returns false when that file is not in the index.
+    public func setFavorite(path: String, isFavorite: Bool) throws -> Bool {
+        guard let videoID = try videoID(forPath: LibraryPath.normalize(path)) else { return false }
+        try setFavorite(videoID: videoID, isFavorite: isFavorite)
+        return true
+    }
+
     public func videoID(forPath path: String) throws -> Int64? {
         let statement = try connection.prepare("SELECT id FROM videos WHERE path = ?")
         statement.bind(1, LibraryPath.normalize(path))
@@ -171,6 +205,10 @@ public actor LibraryStore {
 
     func watchCount() throws -> Int {
         Int(try connection.queryInt64("SELECT COUNT(*) FROM watch"))
+    }
+
+    public func favoriteCount() throws -> Int {
+        Int(try connection.queryInt64("SELECT COUNT(*) FROM favorite"))
     }
 
     func fingerprints() throws -> [String: FileFingerprint] {
@@ -297,6 +335,7 @@ public actor LibraryStore {
         let before = try count()
         try connection.exec("DELETE FROM videos WHERE path NOT IN (SELECT path FROM temp.seen_paths)")
         try connection.exec("DELETE FROM watch WHERE video_id NOT IN (SELECT id FROM videos)")
+        try connection.exec("DELETE FROM favorite WHERE video_id NOT IN (SELECT id FROM videos)")
         try connection.exec("DELETE FROM video_tag WHERE video_id NOT IN (SELECT id FROM videos)")
         try connection.exec("DELETE FROM tag_fetch WHERE video_id NOT IN (SELECT id FROM videos)")
         try connection.exec("DELETE FROM model_assignment WHERE video_id NOT IN (SELECT id FROM videos)")
@@ -607,7 +646,8 @@ public actor LibraryStore {
     private static let listColumns = """
     v.id, v.path, v.filename, v.title, v.uploader, v.channel, v.upload_date,
     v.file_mtime, v.duration, v.file_size, v.video_id, v.webpage_url,
-    COALESCE(w.status, 'unwatched'), COALESCE(w.position, 0), v.thumbnail_path
+    COALESCE(w.status, 'unwatched'), COALESCE(w.position, 0),
+    CASE WHEN f.video_id IS NULL THEN 0 ELSE 1 END, v.thumbnail_path
     """
 
     private static func readListRow(_ statement: Statement) -> VideoListRow {
@@ -626,7 +666,8 @@ public actor LibraryStore {
             webpageURL: statement.columnString(11),
             watchStatus: WatchStatus(rawValue: statement.columnString(12) ?? "") ?? .unwatched,
             watchPosition: statement.columnDouble(13) ?? 0,
-            thumbnailPath: statement.columnString(14)
+            isFavorite: (statement.columnInt(14) ?? 0) != 0,
+            thumbnailPath: statement.columnString(15)
         )
     }
 }
@@ -640,7 +681,8 @@ extension SQLiteConnection {
                 try exec(Self.watchSchema)
                 try exec(Self.tagSchema)
                 try exec(Self.modelSchema)
-                try exec("PRAGMA user_version = 5")
+                try exec(Self.favoriteSchema)
+                try exec("PRAGMA user_version = 6")
             }
         } else if version == 1 {
             try transaction {
@@ -653,7 +695,7 @@ extension SQLiteConnection {
                 try exec(Self.metadataVersionColumn)
                 try exec("PRAGMA user_version = 3")
             }
-        } else if version > 5 {
+        } else if version > 6 {
             throw StoreError(message: "This index was written by a newer version of the app.")
         }
         if try queryInt64("PRAGMA user_version") == 3 {
@@ -666,6 +708,12 @@ extension SQLiteConnection {
             try transaction {
                 try exec(Self.modelSchema)
                 try exec("PRAGMA user_version = 5")
+            }
+        }
+        if try queryInt64("PRAGMA user_version") == 5 {
+            try transaction {
+                try exec(Self.favoriteSchema)
+                try exec("PRAGMA user_version = 6")
             }
         }
     }
@@ -698,6 +746,14 @@ extension SQLiteConnection {
 
     private static let metadataVersionColumn = """
     ALTER TABLE videos ADD COLUMN metadata_version INTEGER NOT NULL DEFAULT 0;
+    """
+
+    /// Kept off `videos` so marking a favorite does not rewrite the search index.
+    private static let favoriteSchema = """
+    CREATE TABLE IF NOT EXISTS favorite (
+        video_id INTEGER PRIMARY KEY,
+        updated_at REAL
+    );
     """
 
     /// Kept off `videos` so playback updates do not rewrite the search index.

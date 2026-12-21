@@ -11,7 +11,26 @@ final class SQLiteConnection: @unchecked Sendable {
     private var handle: OpaquePointer?
     private let transient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
 
-    init(path: String) throws {
+    convenience init(path: String) throws {
+        try self.init(path: path, prepareNetworkJournal: true)
+    }
+
+    /// `prepareNetworkJournal` copies a WAL index off a network volume and switches it to a
+    /// rollback journal. SQLite cannot open WAL there: the shared-memory file fails with
+    /// "unable to open database file".
+    private init(path: String, prepareNetworkJournal: Bool) throws {
+        if prepareNetworkJournal, !Self.volumeIsLocal(path) {
+            do {
+                try Self.convertToRollbackJournalIfNeeded(path: path)
+            } catch let error as StoreError {
+                throw error
+            } catch {
+                throw StoreError(message: "Couldn't prepare the index on this drive. \(error.localizedDescription)")
+            }
+            if !Self.headerIsWAL(path) {
+                Self.removeJournalSidecars(path)
+            }
+        }
         var opened: OpaquePointer?
         let flags = SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_FULLMUTEX
         let result = path.withCString { sqlite3_open_v2($0, &opened, flags, nil) }
@@ -21,7 +40,7 @@ final class SQLiteConnection: @unchecked Sendable {
             throw StoreError(message: message)
         }
         handle = opened
-        // WAL on a network volume can corrupt the index when another device opens it.
+        // WAL on a network volume cannot be opened, and two devices writing WAL can corrupt it.
         if Self.volumeIsLocal(path) {
             try exec("PRAGMA journal_mode = WAL")
             try exec("PRAGMA synchronous = NORMAL")
@@ -35,7 +54,80 @@ final class SQLiteConnection: @unchecked Sendable {
         try exec("PRAGMA cache_size = -20000")
     }
 
-    private static func volumeIsLocal(_ path: String) -> Bool {
+    /// Makes a network copy openable. A non-empty `-wal` is recovered on local disk first.
+    static func convertToRollbackJournalIfNeeded(path: String) throws {
+        guard FileManager.default.fileExists(atPath: path) else { return }
+        guard headerIsWAL(path) else { return }
+        let source = URL(fileURLWithPath: path)
+        let name = source.lastPathComponent
+        let tempRoot = FileManager.default.temporaryDirectory
+            .appendingPathComponent("ytv-journal-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempRoot, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempRoot) }
+        let tempDB = tempRoot.appendingPathComponent(name)
+        try FileManager.default.copyItem(at: source, to: tempDB)
+        let wal = URL(fileURLWithPath: path + "-wal")
+        if let size = try? wal.resourceValues(forKeys: [.fileSizeKey]).fileSize, size > 0 {
+            try FileManager.default.copyItem(at: wal, to: tempRoot.appendingPathComponent(name + "-wal"))
+        }
+        let local = try SQLiteConnection(path: tempDB.path, prepareNetworkJournal: false)
+        do {
+            try local.exec("PRAGMA wal_checkpoint(TRUNCATE)")
+            try local.exec("PRAGMA journal_mode = DELETE")
+        } catch {
+            local.close()
+            throw error
+        }
+        local.close()
+        for suffix in ["-wal", "-shm"] {
+            let side = tempRoot.appendingPathComponent(name + suffix)
+            if FileManager.default.fileExists(atPath: side.path) {
+                try? FileManager.default.removeItem(at: side)
+            }
+        }
+        try replaceFile(at: source, with: tempDB)
+        removeJournalSidecars(path)
+    }
+
+    private static func headerIsWAL(_ path: String) -> Bool {
+        guard let handle = FileHandle(forReadingAtPath: path) else { return false }
+        defer { try? handle.close() }
+        guard let data = try? handle.read(upToCount: 20), data.count >= 19 else { return false }
+        return data.starts(with: Data("SQLite format 3\u{0}".utf8)) && data[18] == 2
+    }
+
+    private static func removeJournalSidecars(_ path: String) {
+        for suffix in ["-wal", "-shm"] {
+            let side = URL(fileURLWithPath: path + suffix)
+            if FileManager.default.fileExists(atPath: side.path) {
+                try? FileManager.default.removeItem(at: side)
+            }
+        }
+    }
+
+    private static func replaceFile(at destination: URL, with source: URL) throws {
+        do {
+            _ = try FileManager.default.replaceItemAt(destination, withItemAt: source)
+        } catch {
+            let backup = destination.appendingPathExtension("replacing")
+            if FileManager.default.fileExists(atPath: backup.path) {
+                try FileManager.default.removeItem(at: backup)
+            }
+            try FileManager.default.moveItem(at: destination, to: backup)
+            do {
+                try FileManager.default.copyItem(at: source, to: destination)
+                try? FileManager.default.removeItem(at: backup)
+            } catch {
+                if !FileManager.default.fileExists(atPath: destination.path),
+                   FileManager.default.fileExists(atPath: backup.path) {
+                    try? FileManager.default.moveItem(at: backup, to: destination)
+                }
+                throw error
+            }
+        }
+    }
+
+    static func volumeIsLocal(_ path: String) -> Bool {
         var url = URL(fileURLWithPath: path)
         if !FileManager.default.fileExists(atPath: path) {
             url.deleteLastPathComponent()

@@ -1,0 +1,380 @@
+import SwiftUI
+import YouTubeDLViewerCore
+
+struct LibraryScreen: View {
+    @Bindable var model: LibraryModel
+    var showsCollectionsButton: Bool
+    @Environment(\.horizontalSizeClass) private var sizeClass
+
+    var body: some View {
+        Group {
+            switch model.presentation {
+            case .videos:
+                videos
+            case .scanning:
+                ContentUnavailableView(
+                    "Scanning Archive",
+                    systemImage: "timer",
+                    description: Text(model.statusLine)
+                )
+            case .noMatches:
+                ContentUnavailableView(
+                    "No Matches",
+                    systemImage: "magnifyingglass",
+                    description: Text("Try a title, channel, filename, or video id.")
+                )
+            case .filteredEmpty:
+                ContentUnavailableView {
+                    Label(
+                        model.favoritesOnly && model.watchFilter == .all && model.collectionTag == nil
+                            ? "No Favorites" : "Nothing in This Filter",
+                        systemImage: model.favoritesOnly ? "heart" : "line.3.horizontal.decrease.circle"
+                    )
+                } description: {
+                    Text(model.favoritesOnly && model.watchFilter == .all && model.collectionTag == nil
+                         ? "Favorite a video and it shows up here."
+                         : "No videos match the current collection, favorites, or watch filter.")
+                } actions: {
+                    Button("Show All") { model.clearFilters() }
+                }
+            case .noVideos:
+                ContentUnavailableView {
+                    Label("No Videos Yet", systemImage: "film")
+                } description: {
+                    Text(model.folderMissing
+                         ? "The video folder isn't available."
+                         : "Rescan picks up videos in the folder you chose.")
+                } actions: {
+                    Button("Rescan") { model.rescan() }
+                        .disabled(model.isScanning || model.mediaRoot == nil)
+                }
+            }
+        }
+        .navigationTitle(model.folderTitle)
+        .navigationSubtitle(model.statusLine)
+        .searchable(
+            text: $model.searchText,
+            placement: .navigationBarDrawer(displayMode: .always),
+            prompt: "Titles, channels, or filenames"
+        )
+        .searchScopes($model.searchScope) {
+            ForEach(SearchScope.allCases, id: \.self) { scope in
+                Text(scope.label).tag(scope)
+            }
+        }
+        .onChange(of: model.searchText) { _, _ in model.searchChanged() }
+        .onChange(of: model.searchScope) { _, _ in model.searchChanged() }
+        .onChange(of: model.watchFilter) { _, _ in model.watchFilterChanged() }
+        .onChange(of: model.favoritesOnly) { _, _ in model.favoritesChanged() }
+        .toolbar { toolbar }
+    }
+
+    @ViewBuilder
+    private var videos: some View {
+        if model.layout == .grid {
+            ScrollView {
+                LazyVGrid(columns: columns, spacing: 16) {
+                    ForEach(model.rows) { row in
+                        VideoCard(model: model, row: row)
+                    }
+                }
+                .padding(16)
+            }
+        } else {
+            List(model.rows) { row in
+                VideoRow(model: model, row: row)
+                    .listRowInsets(EdgeInsets(top: 8, leading: 16, bottom: 8, trailing: 16))
+            }
+            .listStyle(.plain)
+        }
+    }
+
+    private var columns: [GridItem] {
+        let minimum: CGFloat = sizeClass == .regular ? 210 : 156
+        return [GridItem(.adaptive(minimum: minimum), spacing: 14)]
+    }
+
+    @ToolbarContentBuilder
+    private var toolbar: some ToolbarContent {
+        if showsCollectionsButton {
+            ToolbarItem(placement: .topBarLeading) {
+                Button {
+                    model.showCollections = true
+                } label: {
+                    Image(systemName: "rectangle.stack")
+                }
+                .accessibilityLabel("Collections")
+            }
+        }
+        ToolbarItemGroup(placement: .topBarTrailing) {
+            Button {
+                model.toggleFavorites()
+            } label: {
+                Image(systemName: model.favoritesOnly ? "heart.fill" : "heart")
+            }
+            .foregroundStyle(model.favoritesOnly ? Color.red : Color.primary)
+            .accessibilityIdentifier("favorites-filter")
+            .accessibilityLabel(model.favoritesOnly ? "Showing Favorites" : "Show Favorites")
+
+            Button {
+                model.layout = model.layout == .grid ? .list : .grid
+                model.layoutChanged()
+            } label: {
+                Image(systemName: model.layout == .grid ? "list.bullet" : "square.grid.2x2")
+            }
+            .accessibilityLabel(model.layout == .grid ? "Show List" : "Show Grid")
+
+            Menu {
+                Button {
+                    model.toggleFavorites()
+                } label: {
+                    Label(
+                        model.favoritesOnly ? "Showing Favorites" : "Show Favorites",
+                        systemImage: model.favoritesOnly ? "heart.fill" : "heart"
+                    )
+                }
+                Picker("Watch", selection: $model.watchFilter) {
+                    ForEach(WatchFilter.allCases, id: \.self) { filter in
+                        Text(filter.label).tag(filter)
+                    }
+                }
+                Menu("Sort by \(model.sort.label)") {
+                    ForEach(LibrarySort.allCases) { item in
+                        Button {
+                            if model.sort == item {
+                                model.sortAscending.toggle()
+                            } else {
+                                model.sort = item
+                                model.sortAscending = item != .date
+                            }
+                            model.sortChanged()
+                        } label: {
+                            if model.sort == item {
+                                Label(item.label, systemImage: model.sortAscending ? "chevron.up" : "chevron.down")
+                            } else {
+                                Text(item.label)
+                            }
+                        }
+                    }
+                }
+                Divider()
+                if model.isScanning {
+                    Button("Stop Scan") { model.stopScan() }
+                } else {
+                    Button("Rescan") { model.rescan() }
+                }
+                if model.groupingRunning {
+                    Button("Stop Grouping") { model.stopGroupingSubjects() }
+                } else if model.apiKeyIsSet {
+                    Button("Group Subjects") { model.groupSubjectsNow() }
+                }
+            } label: {
+                Image(systemName: "ellipsis.circle")
+            }
+            .accessibilityLabel("Library Options")
+
+            Button {
+                model.showSettings = true
+            } label: {
+                Image(systemName: "gearshape")
+            }
+            .accessibilityLabel("Settings")
+        }
+    }
+}
+
+private struct VideoCard: View {
+    var model: LibraryModel
+    var row: VideoListRow
+    @Environment(\.openURL) private var openURL
+
+    var body: some View {
+        Button {
+            model.selectedID = row.id
+        } label: {
+            VStack(alignment: .leading, spacing: 8) {
+                ZStack(alignment: .bottomLeading) {
+                    VideoThumbnail(url: model.thumbnailURL(storedPath: row.thumbnailPath), maxPixel: 360)
+                        .aspectRatio(16 / 9, contentMode: .fill)
+                        .frame(maxWidth: .infinity)
+                        .clipped()
+                    if let fraction = row.progressFraction, row.watchStatus == .inProgress {
+                        ProgressView(value: fraction)
+                            .tint(.white)
+                            .padding(8)
+                    }
+                    VStack {
+                        HStack {
+                            if row.isFavorite {
+                                Image(systemName: "heart.circle.fill")
+                                    .symbolRenderingMode(.palette)
+                                    .foregroundStyle(.red, .white)
+                                    .accessibilityHidden(true)
+                            }
+                            Spacer()
+                            if row.watchStatus == .watched {
+                                Image(systemName: "checkmark.circle.fill")
+                                    .symbolRenderingMode(.palette)
+                                    .foregroundStyle(.white, .black.opacity(0.55))
+                                    .accessibilityHidden(true)
+                            }
+                        }
+                        Spacer()
+                        HStack {
+                            Spacer()
+                            if row.durationSort > 0 {
+                                Text(row.durationLabel)
+                                    .font(.caption2.weight(.semibold))
+                                    .monospacedDigit()
+                                    .padding(.horizontal, 6)
+                                    .padding(.vertical, 3)
+                                    .background(.black.opacity(0.62), in: Capsule())
+                            }
+                        }
+                    }
+                    .padding(8)
+                    .foregroundStyle(.white)
+                }
+                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                .overlay {
+                    if model.selectedID == row.id {
+                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                            .strokeBorder(Color.accentColor, lineWidth: 2)
+                    }
+                }
+
+                Text(row.title)
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(.primary)
+                    .lineLimit(2)
+                    .multilineTextAlignment(.leading)
+                Text(subtitle)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            }
+        }
+        .buttonStyle(.plain)
+        .contextMenu { actions }
+        .accessibilityLabel(row.title)
+        .accessibilityHint(subtitle)
+    }
+
+    private var subtitle: String {
+        let channel = row.channel.isEmpty ? row.filename : row.channel
+        if row.dateLabel.isEmpty { return channel }
+        return "\(channel) · \(row.dateLabel)"
+    }
+
+    @ViewBuilder
+    private var actions: some View {
+        Button(row.resumePosition > 0 ? "Resume" : "Play", systemImage: "play.fill") {
+            model.play(id: row.id, fromStart: false)
+        }
+        if row.resumePosition > 0 {
+            Button("Play from Start", systemImage: "gobackward") {
+                model.play(id: row.id, fromStart: true)
+            }
+        }
+        Button(row.watchStatus == .watched ? "Mark as Unwatched" : "Mark as Watched", systemImage: "checkmark") {
+            model.mark(ids: [row.id], watched: row.watchStatus != .watched)
+        }
+        Button(row.isFavorite ? "Unfavorite" : "Favorite", systemImage: row.isFavorite ? "heart.slash" : "heart") {
+            model.setFavorite(ids: [row.id], isFavorite: !row.isFavorite)
+        }
+        if let url = model.webpageURL(for: row) {
+            Button("Source Video", systemImage: "safari") { openURL(url) }
+        }
+    }
+}
+
+private struct VideoRow: View {
+    var model: LibraryModel
+    var row: VideoListRow
+    @Environment(\.openURL) private var openURL
+
+    var body: some View {
+        Button {
+            model.selectedID = row.id
+        } label: {
+            HStack(spacing: 12) {
+                VideoThumbnail(url: model.thumbnailURL(storedPath: row.thumbnailPath), maxPixel: 180)
+                    .frame(width: 112, height: 63)
+                    .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(row.title)
+                        .font(.body.weight(.medium))
+                        .foregroundStyle(.primary)
+                        .lineLimit(2)
+                        .multilineTextAlignment(.leading)
+                    Text(row.channel.isEmpty ? row.filename : row.channel)
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                    HStack(spacing: 8) {
+                        Text(row.dateLabel)
+                        if row.durationSort > 0 {
+                            Text(row.durationLabel).monospacedDigit()
+                        }
+                        Text(row.progressLabel)
+                    }
+                    .font(.caption)
+                    .foregroundStyle(.tertiary)
+                    if let fraction = row.progressFraction, row.watchStatus == .inProgress {
+                        ProgressView(value: fraction)
+                    }
+                }
+                Spacer(minLength: 0)
+                if row.isFavorite {
+                    Image(systemName: "heart.fill")
+                        .font(.caption)
+                        .foregroundStyle(.red)
+                        .accessibilityHidden(true)
+                }
+            }
+        }
+        .buttonStyle(.plain)
+        .listRowBackground(model.selectedID == row.id ? Color.accentColor.opacity(0.12) : Color.clear)
+        .swipeActions(edge: .leading, allowsFullSwipe: true) {
+            Button {
+                model.play(id: row.id, fromStart: false)
+            } label: {
+                Label(row.resumePosition > 0 ? "Resume" : "Play", systemImage: "play.fill")
+            }
+            .tint(.accentColor)
+        }
+        .swipeActions(edge: .trailing, allowsFullSwipe: true) {
+            Button {
+                model.mark(ids: [row.id], watched: row.watchStatus != .watched)
+            } label: {
+                Label(row.watchStatus == .watched ? "Unwatched" : "Watched", systemImage: "checkmark")
+            }
+            .tint(row.watchStatus == .watched ? .gray : .green)
+            Button {
+                model.setFavorite(ids: [row.id], isFavorite: !row.isFavorite)
+            } label: {
+                Label(row.isFavorite ? "Unfavorite" : "Favorite", systemImage: row.isFavorite ? "heart.slash" : "heart")
+            }
+            .tint(.red)
+        }
+        .contextMenu {
+            Button(row.resumePosition > 0 ? "Resume" : "Play", systemImage: "play.fill") {
+                model.play(id: row.id, fromStart: false)
+            }
+            if row.resumePosition > 0 {
+                Button("Play from Start", systemImage: "gobackward") {
+                    model.play(id: row.id, fromStart: true)
+                }
+            }
+            Button(row.watchStatus == .watched ? "Mark as Unwatched" : "Mark as Watched", systemImage: "checkmark") {
+                model.mark(ids: [row.id], watched: row.watchStatus != .watched)
+            }
+            Button(row.isFavorite ? "Unfavorite" : "Favorite", systemImage: row.isFavorite ? "heart.slash" : "heart") {
+                model.setFavorite(ids: [row.id], isFavorite: !row.isFavorite)
+            }
+            if let url = model.webpageURL(for: row) {
+                Button("Source Video", systemImage: "safari") { openURL(url) }
+            }
+        }
+    }
+}
