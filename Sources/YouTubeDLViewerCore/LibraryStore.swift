@@ -1,0 +1,382 @@
+import Foundation
+import os
+
+public actor LibraryStore {
+    private let connection: SQLiteConnection
+    private let log = Logger(subsystem: "local.youtubedl.viewer", category: "index")
+
+    public init(path: String) throws {
+        let connection = try SQLiteConnection(path: path)
+        try connection.migrateLibrarySchema()
+        self.connection = connection
+    }
+
+    public func close() {
+        connection.close()
+    }
+
+    public func count() throws -> Int {
+        Int(try connection.queryInt64("SELECT COUNT(*) FROM videos"))
+    }
+
+    public func scanInfo() throws -> ScanInfo {
+        let statement = try connection.prepare("SELECT root_path, finished_at FROM scan_state WHERE id = 1")
+        guard try statement.step() else { return ScanInfo(rootPath: nil, finishedAt: nil) }
+        let finished = statement.columnDouble(1).map { Date(timeIntervalSince1970: $0) }
+        return ScanInfo(rootPath: statement.columnString(0), finishedAt: finished)
+    }
+
+    public func list(matching rawQuery: String, scope: SearchScope) throws -> [VideoListRow] {
+        let match = SearchQuery.matchExpression(for: rawQuery, scope: scope)
+        let sql: String
+        if match == nil {
+            sql = """
+            SELECT \(Self.listColumns)
+            FROM videos v
+            ORDER BY v.file_mtime DESC, v.path
+            """
+        } else {
+            sql = """
+            SELECT \(Self.listColumns)
+            FROM videos_fts
+            JOIN videos v ON v.id = videos_fts.rowid
+            WHERE videos_fts MATCH ?
+            ORDER BY bm25(videos_fts), v.path
+            """
+        }
+
+        let statement = try connection.prepare(sql)
+        if let match {
+            statement.bind(1, match)
+        }
+        var rows: [VideoListRow] = []
+        do {
+            while try statement.step() {
+                rows.append(Self.readListRow(statement))
+            }
+        } catch {
+            log.error("Search failed for \(match ?? "", privacy: .public): \(String(describing: error), privacy: .public)")
+            throw error
+        }
+        return rows
+    }
+
+    public func detail(id: Int64) throws -> VideoDetail? {
+        let statement = try connection.prepare(
+            """
+            SELECT id, path, filename, relative_directory, title, ext, file_size, file_mtime,
+                   duration, uploader, channel, upload_date, description, video_id, webpage_url,
+                   extractor, tags, playlist, view_count, thumbnail_path, has_info_json
+            FROM videos WHERE id = ?
+            """
+        )
+        statement.bind(1, id)
+        guard try statement.step() else { return nil }
+        let tags = (statement.columnString(16) ?? "")
+            .split(separator: "\n", omittingEmptySubsequences: true)
+            .map(String.init)
+        return VideoDetail(
+            id: statement.columnInt(0) ?? id,
+            path: statement.columnString(1) ?? "",
+            filename: statement.columnString(2) ?? "",
+            relativeDirectory: statement.columnString(3) ?? "",
+            title: statement.columnString(4) ?? "",
+            ext: statement.columnString(5) ?? "",
+            fileSize: statement.columnInt(6) ?? 0,
+            fileModified: Date(timeIntervalSince1970: statement.columnDouble(7) ?? 0),
+            duration: statement.columnDouble(8),
+            uploader: statement.columnString(9) ?? "",
+            channel: statement.columnString(10) ?? "",
+            uploadDate: statement.columnString(11),
+            videoDescription: statement.columnString(12) ?? "",
+            videoID: statement.columnString(13),
+            webpageURL: statement.columnString(14),
+            extractor: statement.columnString(15),
+            tags: tags,
+            playlist: statement.columnString(17) ?? "",
+            viewCount: statement.columnInt(18),
+            thumbnailPath: statement.columnString(19),
+            hasInfoJSON: (statement.columnInt(20) ?? 0) != 0
+        )
+    }
+
+    func fingerprints() throws -> [String: FileFingerprint] {
+        let statement = try connection.prepare(
+            "SELECT path, file_size, file_mtime, info_mtime, info_size FROM videos"
+        )
+        var result: [String: FileFingerprint] = [:]
+        while try statement.step() {
+            guard let path = statement.columnString(0) else { continue }
+            result[path] = FileFingerprint(
+                fileSize: statement.columnInt(1) ?? 0,
+                fileMTime: statement.columnDouble(2) ?? 0,
+                infoMTime: statement.columnDouble(3) ?? 0,
+                infoSize: statement.columnInt(4) ?? 0
+            )
+        }
+        return result
+    }
+
+    func updateRoot(_ path: String) throws {
+        let statement = try connection.prepare("UPDATE scan_state SET root_path = ? WHERE id = 1")
+        statement.bind(1, path)
+        try statement.stepDone()
+    }
+
+    func markFinished(root: String, at date: Date) throws {
+        let statement = try connection.prepare(
+            "UPDATE scan_state SET root_path = ?, finished_at = ? WHERE id = 1"
+        )
+        statement.bind(1, root)
+        statement.bind(2, date.timeIntervalSince1970)
+        try statement.stepDone()
+    }
+
+    func upsert(_ files: [IndexedFile]) throws {
+        guard !files.isEmpty else { return }
+        let sql = """
+        INSERT INTO videos (
+            path, filename, relative_directory, title, ext,
+            file_size, file_mtime, info_mtime, info_size,
+            duration, uploader, channel, upload_date, description,
+            video_id, webpage_url, extractor, tags, playlist,
+            view_count, thumbnail_path, has_info_json, indexed_at
+        ) VALUES (
+            ?, ?, ?, ?, ?,
+            ?, ?, ?, ?,
+            ?, ?, ?, ?, ?,
+            ?, ?, ?, ?, ?,
+            ?, ?, ?, ?
+        )
+        ON CONFLICT(path) DO UPDATE SET
+            filename = excluded.filename,
+            relative_directory = excluded.relative_directory,
+            title = excluded.title,
+            ext = excluded.ext,
+            file_size = excluded.file_size,
+            file_mtime = excluded.file_mtime,
+            info_mtime = excluded.info_mtime,
+            info_size = excluded.info_size,
+            duration = excluded.duration,
+            uploader = excluded.uploader,
+            channel = excluded.channel,
+            upload_date = excluded.upload_date,
+            description = excluded.description,
+            video_id = excluded.video_id,
+            webpage_url = excluded.webpage_url,
+            extractor = excluded.extractor,
+            tags = excluded.tags,
+            playlist = excluded.playlist,
+            view_count = excluded.view_count,
+            thumbnail_path = excluded.thumbnail_path,
+            has_info_json = excluded.has_info_json,
+            indexed_at = excluded.indexed_at
+        """
+        let now = Date().timeIntervalSince1970
+        try connection.transaction {
+            let statement = try connection.prepare(sql)
+            for file in files {
+                statement.reset()
+                var index: Int32 = 1
+                statement.bind(index, file.path); index += 1
+                statement.bind(index, file.filename); index += 1
+                statement.bind(index, file.relativeDirectory); index += 1
+                statement.bind(index, file.title); index += 1
+                statement.bind(index, file.ext); index += 1
+                statement.bind(index, file.fileSize); index += 1
+                statement.bind(index, file.fileMTime); index += 1
+                statement.bind(index, file.infoMTime); index += 1
+                statement.bind(index, file.infoSize); index += 1
+                statement.bind(index, file.duration); index += 1
+                statement.bind(index, file.uploader); index += 1
+                statement.bind(index, file.channel); index += 1
+                statement.bind(index, file.uploadDate); index += 1
+                statement.bind(index, file.videoDescription); index += 1
+                statement.bind(index, file.videoID); index += 1
+                statement.bind(index, file.webpageURL); index += 1
+                statement.bind(index, file.extractor); index += 1
+                statement.bind(index, file.tags.joined(separator: "\n")); index += 1
+                statement.bind(index, file.playlist); index += 1
+                statement.bind(index, file.viewCount); index += 1
+                statement.bind(index, file.thumbnailPath); index += 1
+                statement.bind(index, file.hasInfoJSON ? Int64(1) : Int64(0)); index += 1
+                statement.bind(index, now)
+                try statement.stepDone()
+            }
+        }
+    }
+
+    /// Removes index rows whose files were not seen. Call this only after a complete, readable scan.
+    func prune(keeping paths: Set<String>) throws -> Int {
+        try connection.exec("DROP TABLE IF EXISTS temp.seen_paths")
+        try connection.exec("CREATE TEMP TABLE seen_paths (path TEXT PRIMARY KEY)")
+        try connection.transaction {
+            let statement = try connection.prepare("INSERT OR IGNORE INTO temp.seen_paths(path) VALUES (?)")
+            for path in paths {
+                statement.reset()
+                statement.bind(1, path)
+                try statement.stepDone()
+            }
+        }
+        let before = try count()
+        try connection.exec("DELETE FROM videos WHERE path NOT IN (SELECT path FROM temp.seen_paths)")
+        let after = try count()
+        return before - after
+    }
+
+    private static let listColumns = """
+    v.id, v.path, v.filename, v.title, v.uploader, v.channel, v.upload_date,
+    v.file_mtime, v.duration, v.file_size, v.video_id, v.webpage_url
+    """
+
+    private static func readListRow(_ statement: Statement) -> VideoListRow {
+        VideoListRow.make(
+            id: statement.columnInt(0) ?? 0,
+            path: statement.columnString(1) ?? "",
+            filename: statement.columnString(2) ?? "",
+            title: statement.columnString(3) ?? "",
+            uploader: statement.columnString(4) ?? "",
+            channel: statement.columnString(5) ?? "",
+            uploadDate: statement.columnString(6),
+            fileMTime: statement.columnDouble(7) ?? 0,
+            duration: statement.columnDouble(8),
+            fileSize: statement.columnInt(9) ?? 0,
+            videoID: statement.columnString(10),
+            webpageURL: statement.columnString(11)
+        )
+    }
+}
+
+extension SQLiteConnection {
+    func migrateLibrarySchema() throws {
+        let version = try queryInt64("PRAGMA user_version")
+        if version == 0 {
+            try transaction {
+                try exec(Self.librarySchema)
+                try exec("PRAGMA user_version = 1")
+            }
+        } else if version != 1 {
+            throw StoreError(message: "This index was written by a newer version of the app.")
+        }
+    }
+
+    private static let librarySchema = """
+    CREATE TABLE videos (
+        id INTEGER PRIMARY KEY,
+        path TEXT NOT NULL UNIQUE,
+        filename TEXT NOT NULL,
+        relative_directory TEXT NOT NULL DEFAULT '',
+        title TEXT NOT NULL,
+        ext TEXT NOT NULL DEFAULT '',
+        file_size INTEGER NOT NULL DEFAULT 0,
+        file_mtime REAL NOT NULL DEFAULT 0,
+        info_mtime REAL NOT NULL DEFAULT 0,
+        info_size INTEGER NOT NULL DEFAULT 0,
+        duration REAL,
+        uploader TEXT NOT NULL DEFAULT '',
+        channel TEXT NOT NULL DEFAULT '',
+        upload_date TEXT,
+        description TEXT NOT NULL DEFAULT '',
+        video_id TEXT,
+        webpage_url TEXT,
+        extractor TEXT,
+        tags TEXT NOT NULL DEFAULT '',
+        playlist TEXT NOT NULL DEFAULT '',
+        view_count INTEGER,
+        thumbnail_path TEXT,
+        has_info_json INTEGER NOT NULL DEFAULT 0,
+        indexed_at REAL NOT NULL
+    );
+
+    CREATE INDEX idx_videos_mtime ON videos(file_mtime);
+
+    CREATE VIRTUAL TABLE videos_fts USING fts5(
+        filename,
+        title,
+        uploader,
+        channel,
+        description,
+        tags,
+        video_id,
+        playlist,
+        upload_date,
+        content='videos',
+        content_rowid='id',
+        tokenize = 'unicode61 remove_diacritics 2'
+    );
+
+    CREATE TRIGGER videos_ai AFTER INSERT ON videos BEGIN
+        INSERT INTO videos_fts(
+            rowid, filename, title, uploader, channel, description, tags, video_id, playlist, upload_date
+        ) VALUES (
+            new.id,
+            COALESCE(new.filename, ''),
+            COALESCE(new.title, ''),
+            COALESCE(new.uploader, ''),
+            COALESCE(new.channel, ''),
+            COALESCE(new.description, ''),
+            COALESCE(new.tags, ''),
+            COALESCE(new.video_id, ''),
+            COALESCE(new.playlist, ''),
+            COALESCE(new.upload_date, '')
+        );
+    END;
+
+    CREATE TRIGGER videos_ad AFTER DELETE ON videos BEGIN
+        INSERT INTO videos_fts(
+            videos_fts, rowid, filename, title, uploader, channel, description, tags, video_id, playlist, upload_date
+        ) VALUES (
+            'delete',
+            old.id,
+            COALESCE(old.filename, ''),
+            COALESCE(old.title, ''),
+            COALESCE(old.uploader, ''),
+            COALESCE(old.channel, ''),
+            COALESCE(old.description, ''),
+            COALESCE(old.tags, ''),
+            COALESCE(old.video_id, ''),
+            COALESCE(old.playlist, ''),
+            COALESCE(old.upload_date, '')
+        );
+    END;
+
+    CREATE TRIGGER videos_au AFTER UPDATE ON videos BEGIN
+        INSERT INTO videos_fts(
+            videos_fts, rowid, filename, title, uploader, channel, description, tags, video_id, playlist, upload_date
+        ) VALUES (
+            'delete',
+            old.id,
+            COALESCE(old.filename, ''),
+            COALESCE(old.title, ''),
+            COALESCE(old.uploader, ''),
+            COALESCE(old.channel, ''),
+            COALESCE(old.description, ''),
+            COALESCE(old.tags, ''),
+            COALESCE(old.video_id, ''),
+            COALESCE(old.playlist, ''),
+            COALESCE(old.upload_date, '')
+        );
+        INSERT INTO videos_fts(
+            rowid, filename, title, uploader, channel, description, tags, video_id, playlist, upload_date
+        ) VALUES (
+            new.id,
+            COALESCE(new.filename, ''),
+            COALESCE(new.title, ''),
+            COALESCE(new.uploader, ''),
+            COALESCE(new.channel, ''),
+            COALESCE(new.description, ''),
+            COALESCE(new.tags, ''),
+            COALESCE(new.video_id, ''),
+            COALESCE(new.playlist, ''),
+            COALESCE(new.upload_date, '')
+        );
+    END;
+
+    CREATE TABLE scan_state (
+        id INTEGER PRIMARY KEY CHECK (id = 1),
+        root_path TEXT,
+        finished_at REAL
+    );
+    INSERT INTO scan_state (id, root_path, finished_at) VALUES (1, NULL, NULL);
+    """
+}
