@@ -27,7 +27,12 @@ public actor LibraryStore {
         return ScanInfo(rootPath: statement.columnString(0), finishedAt: finished)
     }
 
-    public func list(matching rawQuery: String, scope: SearchScope, watch: WatchFilter = .all) throws -> [VideoListRow] {
+    public func list(
+        matching rawQuery: String,
+        scope: SearchScope,
+        watch: WatchFilter = .all,
+        collection: String? = nil
+    ) throws -> [VideoListRow] {
         let match = SearchQuery.matchExpression(for: rawQuery, scope: scope)
         var conditions: [String] = []
         if match != nil {
@@ -42,6 +47,11 @@ public actor LibraryStore {
             conditions.append("COALESCE(w.status, 'unwatched') = 'inProgress'")
         case .watched:
             conditions.append("COALESCE(w.status, 'unwatched') = 'watched'")
+        }
+        if collection != nil {
+            conditions.append(
+                "v.id IN (SELECT video_id FROM video_tag WHERE tag = ? AND source = 'model')"
+            )
         }
         let whereSQL = conditions.isEmpty ? "" : "WHERE " + conditions.joined(separator: " AND ")
         let from = match == nil
@@ -60,8 +70,13 @@ public actor LibraryStore {
         """
 
         let statement = try connection.prepare(sql)
+        var bindIndex: Int32 = 1
         if let match {
-            statement.bind(1, match)
+            statement.bind(bindIndex, match)
+            bindIndex += 1
+        }
+        if let collection {
+            statement.bind(bindIndex, collection)
         }
         var rows: [VideoListRow] = []
         do {
@@ -91,9 +106,10 @@ public actor LibraryStore {
         )
         statement.bind(1, id)
         guard try statement.step() else { return nil }
-        let tags = (statement.columnString(16) ?? "")
+        let storedTags = (statement.columnString(16) ?? "")
             .split(separator: "\n", omittingEmptySubsequences: true)
             .map(String.init)
+        let tags = mergeTags(storedTags, try displayTags(videoID: id))
         return VideoDetail(
             id: statement.columnInt(0) ?? id,
             path: statement.columnString(1) ?? "",
@@ -281,8 +297,311 @@ public actor LibraryStore {
         let before = try count()
         try connection.exec("DELETE FROM videos WHERE path NOT IN (SELECT path FROM temp.seen_paths)")
         try connection.exec("DELETE FROM watch WHERE video_id NOT IN (SELECT id FROM videos)")
+        try connection.exec("DELETE FROM video_tag WHERE video_id NOT IN (SELECT id FROM videos)")
+        try connection.exec("DELETE FROM tag_fetch WHERE video_id NOT IN (SELECT id FROM videos)")
+        try connection.exec("DELETE FROM model_assignment WHERE video_id NOT IN (SELECT id FROM videos)")
         let after = try count()
         return before - after
+    }
+
+    /// Rebuilds title, description, and sidecar tags. Fetched YouTube tags are left in place.
+    public func refreshLocalTags() throws {
+        let read = try connection.prepare("SELECT id, title, description, tags FROM videos")
+        let insert = try connection.prepare(
+            "INSERT OR IGNORE INTO video_tag (video_id, tag, display, source) VALUES (?, ?, ?, ?)"
+        )
+        try connection.transaction {
+            try connection.exec("DELETE FROM video_tag WHERE source IN ('derived', 'indexed')")
+            while try read.step() {
+                let id = read.columnInt(0) ?? 0
+                let derived = TopicTags.derived(
+                    title: read.columnString(1) ?? "",
+                    description: read.columnString(2) ?? ""
+                )
+                for tag in derived {
+                    try insertTag(insert, videoID: id, tag: tag, source: "derived")
+                }
+                for tag in TopicTags.storedTags(read.columnString(3) ?? "") {
+                    try insertTag(insert, videoID: id, tag: tag, source: "indexed")
+                }
+            }
+        }
+    }
+
+    public func collections(minimumSize: Int = TopicTags.minimumCollectionSize) throws -> [VideoCollection] {
+        let total = try count()
+        let maximum = max(minimumSize, Int((Double(total) * TopicTags.maximumFraction).rounded(.down)))
+        let statement = try connection.prepare(
+            """
+            SELECT tag, MIN(display), COUNT(DISTINCT video_id)
+            FROM video_tag
+            GROUP BY tag
+            HAVING COUNT(DISTINCT video_id) >= ? AND COUNT(DISTINCT video_id) <= ?
+            ORDER BY COUNT(DISTINCT video_id) DESC, MIN(display)
+            LIMIT 800
+            """
+        )
+        statement.bind(1, Int64(minimumSize))
+        statement.bind(2, Int64(maximum))
+        var rows: [VideoCollection] = []
+        while try statement.step() {
+            rows.append(
+                VideoCollection(
+                    tag: statement.columnString(0) ?? "",
+                    name: statement.columnString(1) ?? "",
+                    count: Int(statement.columnInt(2) ?? 0)
+                )
+            )
+        }
+        return Self.withoutCoveredWords(rows).prefix(300).map { $0 }
+    }
+
+    /// "Pumpkins" is not its own collection when "Smashing Pumpkins" already covers those videos.
+    private static func withoutCoveredWords(_ rows: [VideoCollection]) -> [VideoCollection] {
+        let phrases = rows.filter { $0.tag.contains(" ") }
+        return rows.filter { row in
+            let words = row.tag.split(separator: " ")
+            guard words.count == 1 else { return true }
+            let word = words[0]
+            return !phrases.contains { phrase in
+                phrase.tag.split(separator: " ").contains(word)
+                    && phrase.count * 10 >= row.count * 7
+            }
+        }
+    }
+
+    /// Videos with no sidecar tags and no completed fetch. A transient failure stays in this queue.
+    public func tagFetchQueue() throws -> [TagFetchTarget] {
+        let statement = try connection.prepare(
+            """
+            SELECT v.id, COALESCE(v.video_id, ''), COALESCE(v.webpage_url, '')
+            FROM videos v
+            WHERE trim(COALESCE(v.tags, '')) = ''
+              AND NOT EXISTS (SELECT 1 FROM tag_fetch f WHERE f.video_id = v.id)
+              AND (
+                trim(COALESCE(v.webpage_url, '')) != ''
+                OR trim(COALESCE(v.video_id, '')) != ''
+              )
+            ORDER BY v.id
+            """
+        )
+        var targets: [TagFetchTarget] = []
+        while try statement.step() {
+            targets.append(
+                TagFetchTarget(
+                    id: statement.columnInt(0) ?? 0,
+                    videoID: statement.columnString(1) ?? "",
+                    webpageURL: statement.columnString(2) ?? ""
+                )
+            )
+        }
+        return targets
+    }
+
+    public func saveFetchedTags(videoID: Int64, tags: [String]) throws {
+        var seen: Set<String> = []
+        let normalized = tags.compactMap { tag -> TopicTag? in
+            guard let tag = TopicTags.normalize(tag), seen.insert(tag.key).inserted else { return nil }
+            return tag
+        }
+        let insert = try connection.prepare(
+            "INSERT OR IGNORE INTO video_tag (video_id, tag, display, source) VALUES (?, ?, ?, ?)"
+        )
+        let delete = try connection.prepare("DELETE FROM video_tag WHERE video_id = ? AND source = 'youtube'")
+        let record = try connection.prepare(
+            "INSERT OR REPLACE INTO tag_fetch (video_id, fetched_at, tag_count) VALUES (?, ?, ?)"
+        )
+        try connection.transaction {
+            delete.bind(1, videoID)
+            try delete.stepDone()
+            for tag in normalized {
+                try insertTag(insert, videoID: videoID, tag: tag, source: "youtube")
+            }
+            record.bind(1, videoID)
+            record.bind(2, Date().timeIntervalSince1970)
+            record.bind(3, Int64(normalized.count))
+            try record.stepDone()
+        }
+    }
+
+    /// Videos whose YouTube tags are already known, and whose title or tags have not been grouped yet.
+    /// A video still waiting on yt-dlp stays out, so it is sent once with its tags rather than twice.
+    public func subjectQueue(limit: Int) throws -> [SubjectCandidate] {
+        guard limit > 0 else { return [] }
+        let ready = try connection.prepare(
+            """
+            SELECT v.id, v.title, COALESCE(a.fingerprint, '')
+            FROM videos v
+            LEFT JOIN model_assignment a ON a.video_id = v.id
+            WHERE EXISTS (SELECT 1 FROM tag_fetch f WHERE f.video_id = v.id)
+               OR length(trim(COALESCE(v.tags, ''))) > 0
+               OR (
+                    length(trim(COALESCE(v.webpage_url, ''))) = 0
+                    AND length(trim(COALESCE(v.video_id, ''))) = 0
+                  )
+            ORDER BY v.id
+            """
+        )
+        var pending: [(id: Int64, title: String, stored: String)] = []
+        while try ready.step() {
+            pending.append((ready.columnInt(0) ?? 0, ready.columnString(1) ?? "", ready.columnString(2) ?? ""))
+        }
+        let tags = try tagsByVideo()
+        var queue: [SubjectCandidate] = []
+        for row in pending {
+            let names = tags[row.id] ?? []
+            let fingerprint = SubjectGrouping.fingerprint(title: row.title, tags: names)
+            guard fingerprint != row.stored else { continue }
+            queue.append(SubjectCandidate(id: row.id, title: row.title, tags: names, fingerprint: fingerprint))
+            if queue.count == limit { break }
+        }
+        return queue
+    }
+
+    public func knownSubjectNames(limit: Int) throws -> [String] {
+        guard limit > 0 else { return [] }
+        let statement = try connection.prepare(
+            """
+            SELECT MIN(display)
+            FROM video_tag
+            WHERE source = 'model'
+            GROUP BY tag
+            ORDER BY COUNT(DISTINCT video_id) DESC, MIN(display)
+            LIMIT ?
+            """
+        )
+        statement.bind(1, Int64(limit))
+        var names: [String] = []
+        while try statement.step() {
+            if let name = statement.columnString(0), !name.isEmpty {
+                names.append(name)
+            }
+        }
+        return names
+    }
+
+    public func saveSubjectAssignments(_ assignments: [SubjectAssignment], candidates: [SubjectCandidate]) throws {
+        let byID = Dictionary(uniqueKeysWithValues: candidates.map { ($0.id, $0) })
+        let deleteTags = try connection.prepare("DELETE FROM video_tag WHERE video_id = ? AND source = 'model'")
+        let insert = try connection.prepare(
+            "INSERT OR IGNORE INTO video_tag (video_id, tag, display, source) VALUES (?, ?, ?, ?)"
+        )
+        let record = try connection.prepare(
+            "INSERT OR REPLACE INTO model_assignment (video_id, fingerprint, assigned_at) VALUES (?, ?, ?)"
+        )
+        try connection.transaction {
+            for assignment in assignments {
+                guard let candidate = byID[assignment.id] else { continue }
+                deleteTags.reset()
+                deleteTags.bind(1, assignment.id)
+                try deleteTags.stepDone()
+                var seen: Set<String> = []
+                var saved = 0
+                for raw in assignment.subjects {
+                    guard saved < 3, let tag = SubjectGrouping.subject(from: raw), seen.insert(tag.key).inserted else {
+                        continue
+                    }
+                    try insertTag(insert, videoID: assignment.id, tag: tag, source: "model")
+                    saved += 1
+                }
+                record.reset()
+                record.bind(1, assignment.id)
+                record.bind(2, candidate.fingerprint)
+                record.bind(3, Date().timeIntervalSince1970)
+                try record.stepDone()
+            }
+        }
+    }
+
+    public func subjectCollections(minimumSize: Int = TopicTags.minimumCollectionSize) throws -> [VideoCollection] {
+        let total = try count()
+        let maximum = max(minimumSize, Int((Double(total) * TopicTags.maximumFraction).rounded(.down)))
+        let statement = try connection.prepare(
+            """
+            SELECT tag, MIN(display), COUNT(DISTINCT video_id)
+            FROM video_tag
+            WHERE source = 'model'
+            GROUP BY tag
+            HAVING COUNT(DISTINCT video_id) >= ? AND COUNT(DISTINCT video_id) <= ?
+            ORDER BY COUNT(DISTINCT video_id) DESC, MIN(display)
+            LIMIT 300
+            """
+        )
+        statement.bind(1, Int64(minimumSize))
+        statement.bind(2, Int64(maximum))
+        var rows: [VideoCollection] = []
+        while try statement.step() {
+            rows.append(
+                VideoCollection(
+                    tag: statement.columnString(0) ?? "",
+                    name: statement.columnString(1) ?? "",
+                    count: Int(statement.columnInt(2) ?? 0)
+                )
+            )
+        }
+        return rows
+    }
+
+    public func subjectProgress() throws -> SubjectProgress {
+        SubjectProgress(
+            assigned: Int(try connection.queryInt64("SELECT COUNT(*) FROM model_assignment")),
+            total: Int(try connection.queryInt64("SELECT COUNT(*) FROM videos"))
+        )
+    }
+
+    private func tagsByVideo() throws -> [Int64: [String]] {
+        let statement = try connection.prepare(
+            """
+            SELECT video_id, display FROM video_tag
+            WHERE source IN ('indexed', 'youtube')
+            ORDER BY video_id, rowid
+            """
+        )
+        var tags: [Int64: [String]] = [:]
+        while try statement.step() {
+            let id = statement.columnInt(0) ?? 0
+            let name = statement.columnString(1) ?? ""
+            guard !name.isEmpty else { continue }
+            tags[id, default: []].append(name)
+        }
+        return tags
+    }
+
+    private func displayTags(videoID: Int64) throws -> [String] {
+        let statement = try connection.prepare(
+            """
+            SELECT MIN(display) FROM video_tag
+            WHERE video_id = ? AND source IN ('indexed', 'youtube')
+            GROUP BY tag
+            ORDER BY MIN(display)
+            """
+        )
+        statement.bind(1, videoID)
+        var names: [String] = []
+        while try statement.step() {
+            if let name = statement.columnString(0), !name.isEmpty {
+                names.append(name)
+            }
+        }
+        return names
+    }
+
+    private func mergeTags(_ stored: [String], _ extra: [String]) -> [String] {
+        var merged = stored
+        var seen = Set(stored.map { $0.lowercased() })
+        for name in extra where seen.insert(name.lowercased()).inserted {
+            merged.append(name)
+        }
+        return merged
+    }
+
+    private func insertTag(_ statement: Statement, videoID: Int64, tag: TopicTag, source: String) throws {
+        statement.reset()
+        statement.bind(1, videoID)
+        statement.bind(2, tag.key)
+        statement.bind(3, tag.name)
+        statement.bind(4, source)
+        try statement.stepDone()
     }
 
     private static let listColumns = """
@@ -319,7 +638,9 @@ extension SQLiteConnection {
             try transaction {
                 try exec(Self.librarySchema)
                 try exec(Self.watchSchema)
-                try exec("PRAGMA user_version = 3")
+                try exec(Self.tagSchema)
+                try exec(Self.modelSchema)
+                try exec("PRAGMA user_version = 5")
             }
         } else if version == 1 {
             try transaction {
@@ -332,10 +653,48 @@ extension SQLiteConnection {
                 try exec(Self.metadataVersionColumn)
                 try exec("PRAGMA user_version = 3")
             }
-        } else if version != 3 {
+        } else if version > 5 {
             throw StoreError(message: "This index was written by a newer version of the app.")
         }
+        if try queryInt64("PRAGMA user_version") == 3 {
+            try transaction {
+                try exec(Self.tagSchema)
+                try exec("PRAGMA user_version = 4")
+            }
+        }
+        if try queryInt64("PRAGMA user_version") == 4 {
+            try transaction {
+                try exec(Self.modelSchema)
+                try exec("PRAGMA user_version = 5")
+            }
+        }
     }
+
+    private static let tagSchema = """
+    CREATE TABLE IF NOT EXISTS video_tag (
+        video_id INTEGER NOT NULL,
+        tag TEXT NOT NULL,
+        display TEXT NOT NULL,
+        source TEXT NOT NULL,
+        PRIMARY KEY (video_id, tag, source)
+    );
+    CREATE INDEX IF NOT EXISTS idx_video_tag_tag ON video_tag(tag);
+
+    CREATE TABLE IF NOT EXISTS tag_fetch (
+        video_id INTEGER PRIMARY KEY,
+        fetched_at REAL NOT NULL,
+        tag_count INTEGER NOT NULL DEFAULT 0
+    );
+    """
+
+    /// Records that a video's title and tags were sent. The subject names live in video_tag with source 'model'.
+    private static let modelSchema = """
+    CREATE TABLE IF NOT EXISTS model_assignment (
+        video_id INTEGER PRIMARY KEY,
+        fingerprint TEXT NOT NULL,
+        assigned_at REAL NOT NULL
+    );
+    """
 
     private static let metadataVersionColumn = """
     ALTER TABLE videos ADD COLUMN metadata_version INTEGER NOT NULL DEFAULT 0;

@@ -7,11 +7,14 @@ struct ContentView: View {
 
     var body: some View {
         NavigationSplitView {
+            CollectionSidebar(model: model)
+                .navigationSplitViewColumnWidth(min: 180, ideal: 220, max: 280)
+        } content: {
             listColumn
-                .navigationSplitViewColumnWidth(min: 560, ideal: 720)
+                .navigationSplitViewColumnWidth(min: 520, ideal: 680)
         } detail: {
             DetailView(model: model)
-                .navigationSplitViewColumnWidth(min: 420, ideal: 680)
+                .navigationSplitViewColumnWidth(min: 420, ideal: 640)
         }
         .navigationTitle(model.folderTitle)
         .navigationSubtitle(model.subtitle)
@@ -30,6 +33,9 @@ struct ContentView: View {
         }
         .onChange(of: model.watchFilter) { _, _ in
             model.watchFilterChanged()
+        }
+        .onChange(of: model.collectionTag) { _, _ in
+            model.collectionChanged()
         }
         .onChange(of: model.layout) { _, _ in
             model.layoutChanged()
@@ -54,7 +60,7 @@ struct ContentView: View {
         } message: {
             Text(model.errorMessage ?? "")
         }
-        .frame(minWidth: 1100, minHeight: 640)
+        .frame(minWidth: 1240, minHeight: 640)
     }
 
     private var listColumn: some View {
@@ -134,12 +140,22 @@ struct ContentView: View {
     }
 
     private var filteredEmpty: some View {
-        ContentUnavailableView {
-            Label(model.watchFilter.label, systemImage: "line.3.horizontal.decrease.circle")
-        } description: {
-            Text("Nothing in the library matches this filter. \(Format.decimal(Int64(model.libraryCount))) videos are indexed.")
-        } actions: {
-            Button("Show All") { model.watchFilter = .all }
+        if let name = model.collectionName {
+            ContentUnavailableView {
+                Label(name, systemImage: "rectangle.stack")
+            } description: {
+                Text("Nothing in this collection matches the current search and watch filter. \(Format.decimal(Int64(model.libraryCount))) videos are indexed.")
+            } actions: {
+                Button("Show All Videos") { model.collectionTag = nil }
+            }
+        } else {
+            ContentUnavailableView {
+                Label(model.watchFilter.label, systemImage: "line.3.horizontal.decrease.circle")
+            } description: {
+                Text("Nothing in the library matches this filter. \(Format.decimal(Int64(model.libraryCount))) videos are indexed.")
+            } actions: {
+                Button("Show All") { model.watchFilter = .all }
+            }
         }
     }
 
@@ -475,6 +491,101 @@ private struct VideoGridCard: View {
                 .foregroundStyle(.tertiary)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
+    }
+}
+
+struct CollectionSidebar: View {
+    @Bindable var model: LibraryModel
+
+    var body: some View {
+        VStack(spacing: 0) {
+            List(selection: selection) {
+                Section("Library") {
+                    Label("All Videos", systemImage: "film")
+                        .tag("")
+                }
+                Section("Collections") {
+                    if model.collections.isEmpty {
+                        Text("Subjects shared by at least three videos show up here.")
+                            .font(.callout)
+                            .foregroundStyle(.secondary)
+                    } else {
+                        ForEach(model.collections) { collection in
+                            HStack {
+                                Text(collection.name)
+                                    .lineLimit(1)
+                                Spacer(minLength: 8)
+                                Text(Format.decimal(Int64(collection.count)))
+                                    .foregroundStyle(.secondary)
+                                    .monospacedDigit()
+                            }
+                            .tag(collection.tag)
+                        }
+                    }
+                }
+            }
+            .listStyle(.sidebar)
+            if showsFooter {
+                footer
+            }
+        }
+    }
+
+    private var showsFooter: Bool {
+        model.tagFetchRunning || model.tagFetchNote != nil
+            || model.groupingRunning || model.groupingNote != nil
+            || !model.apiKeyIsSet
+    }
+
+    private var selection: Binding<String> {
+        Binding(
+            get: { model.collectionTag ?? "" },
+            set: { model.collectionTag = $0.isEmpty ? nil : $0 }
+        )
+    }
+
+    @ViewBuilder
+    private var footer: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            if model.tagFetchRunning {
+                ProgressView(value: Double(model.tagFetchCompleted), total: Double(max(model.tagFetchTotal, 1)))
+                Text("Fetching YouTube tags · \(model.tagFetchCompleted) of \(model.tagFetchTotal)")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                Button("Stop Fetch") { model.stopFetchingTags() }
+                    .buttonStyle(.borderless)
+            } else if let note = model.tagFetchNote {
+                Text(note)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                Button("Fetch YouTube Tags") { model.fetchTagsNow() }
+                    .buttonStyle(.borderless)
+                    .disabled(model.folderURL == nil || model.isScanning)
+            }
+            if model.groupingRunning {
+                ProgressView(value: Double(model.groupingCompleted), total: Double(max(model.groupingTotal, 1)))
+                Text("Grouping subjects · \(model.groupingCompleted) of \(model.groupingTotal)")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                Button("Stop Grouping") { model.stopGroupingSubjects() }
+                    .buttonStyle(.borderless)
+            } else if let note = model.groupingNote {
+                Text(note)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                if model.apiKeyIsSet {
+                    Button("Group Subjects") { model.groupSubjectsNow() }
+                        .buttonStyle(.borderless)
+                        .disabled(model.folderURL == nil || model.isScanning)
+                }
+            } else if !model.apiKeyIsSet {
+                Text("Add an xAI API key in Settings to group videos by subject.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(10)
     }
 }
 

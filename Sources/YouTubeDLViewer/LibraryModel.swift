@@ -28,6 +28,19 @@ final class LibraryModel {
     var errorMessage: String?
     var appDataURL: URL
     var appDataIsDefault: Bool
+    var collections: [VideoCollection] = []
+    var collectionTag: String?
+    var tagFetchCompleted = 0
+    var tagFetchTotal = 0
+    var tagFetchRetries = 0
+    var tagFetchRunning = false
+    var tagFetchNote: String?
+    var groupingCompleted = 0
+    var groupingTotal = 0
+    var groupingRunning = false
+    var groupingNote: String?
+    var apiKeyIsSet = false
+    var apiKeyFromEnvironment = false
 
     private var store: LibraryStore?
     private var didStart = false
@@ -45,6 +58,13 @@ final class LibraryModel {
     private var activeObserver: NSObjectProtocol?
     private var persistLibrary = false
     private var appDataAccess: URL?
+    private var tagFetchTask: Task<Void, Never>?
+    private var tagFetchToken = 0
+    private var tagFetchSuppressed = false
+    private let tagFetchBox = TagFetchBox()
+    private var groupingTask: Task<Void, Never>?
+    private var groupingToken = 0
+    private var groupingSuppressed = false
 
     private init() {
         UserDefaults.standard.register(defaults: ["includeSubfolders": true])
@@ -54,6 +74,8 @@ final class LibraryModel {
         watchFilter = WatchFilter(rawValue: filterRaw) ?? .all
         let layoutRaw = UserDefaults.standard.string(forKey: "libraryLayout") ?? LibraryLayout.list.rawValue
         layout = LibraryLayout(rawValue: layoutRaw) ?? .list
+        apiKeyFromEnvironment = APIKeyStore.environmentKey() != nil
+        apiKeyIsSet = APIKeyStore.load() != nil
         if let saved = AppDataPreference.savedRoot() {
             appDataURL = saved
             appDataIsDefault = false
@@ -75,6 +97,9 @@ final class LibraryModel {
         if isScanning { return "Scanning…" }
         if folderURL == nil { return "No archive chosen" }
         if libraryCount == 0 { return "Empty index" }
+        if let collectionName {
+            return "\(Format.decimal(Int64(rows.count))) in \(collectionName)"
+        }
         return "\(Format.decimal(Int64(libraryCount))) videos"
     }
 
@@ -117,7 +142,7 @@ final class LibraryModel {
         if !rows.isEmpty { return .videos }
         if isScanning { return .scanning }
         if !searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return .noMatches }
-        if watchFilter != .all, libraryCount > 0 { return .filteredEmpty }
+        if (collectionTag != nil || watchFilter != .all), libraryCount > 0 { return .filteredEmpty }
         return .noVideos
     }
 
@@ -209,6 +234,8 @@ final class LibraryModel {
 
     func rescan() {
         guard let folderURL, !isScanning else { return }
+        stopTagFetch(suppress: tagFetchSuppressed)
+        stopSubjectGrouping(suppress: groupingSuppressed)
         scanGeneration += 1
         let generation = scanGeneration
         let session = ScanSession()
@@ -224,6 +251,15 @@ final class LibraryModel {
 
     func stopScan() {
         scanSession?.cancel()
+    }
+
+    var collectionName: String? {
+        guard let collectionTag else { return nil }
+        return collections.first { $0.tag == collectionTag }?.name ?? collectionTag
+    }
+
+    func collectionChanged() {
+        scheduleReload()
     }
 
     func searchChanged() {
@@ -364,9 +400,295 @@ final class LibraryModel {
         }
     }
 
+    func fetchTagsNow() {
+        startTagFetch()
+    }
+
+    func stopFetchingTags() {
+        stopTagFetch(suppress: true)
+        tagFetchNote = "Tag fetch stopped. Fetched tags stay in the app data folder."
+    }
+
+    func saveAPIKey(_ raw: String) {
+        do {
+            try APIKeyStore.save(raw)
+            apiKeyIsSet = APIKeyStore.load() != nil
+            guard apiKeyIsSet else { return }
+            groupingNote = nil
+            groupSubjectsNow()
+        } catch {
+            errorMessage = "Couldn't save the API key. \(error.localizedDescription)"
+        }
+    }
+
+    func removeAPIKey() {
+        APIKeyStore.removeFile()
+        apiKeyIsSet = APIKeyStore.load() != nil
+        guard !apiKeyIsSet else { return }
+        stopSubjectGrouping(suppress: true)
+        groupingNote = "Add an xAI API key in Settings to group videos by subject."
+    }
+
+    func groupSubjectsNow() {
+        groupingSuppressed = false
+        startSubjectGrouping()
+    }
+
+    func stopGroupingSubjects() {
+        stopSubjectGrouping(suppress: true)
+        groupingNote = "Grouping stopped. Subjects already saved stay in the app data folder."
+    }
+
+    private func refreshCollections() async {
+        guard let store else {
+            collections = []
+            return
+        }
+        do {
+            try await store.refreshLocalTags()
+            try await reloadSubjectCollections()
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    private func reloadSubjectCollections() async throws {
+        guard let store else {
+            collections = []
+            return
+        }
+        let listed = try await store.subjectCollections()
+        collections = listed
+        if let collectionTag, !listed.contains(where: { $0.tag == collectionTag }) {
+            self.collectionTag = nil
+            scheduleReload()
+        }
+    }
+
+    private func startTagFetch() {
+        tagFetchSuppressed = false
+        guard tagFetchTask == nil, !isScanning, folderURL != nil else { return }
+        let token = tagFetchToken
+        tagFetchTask = Task { await self.runTagFetch(token: token) }
+    }
+
+    private func stopTagFetch(suppress: Bool) {
+        if suppress { tagFetchSuppressed = true }
+        tagFetchToken += 1
+        tagFetchBox.cancel()
+        tagFetchTask?.cancel()
+        tagFetchTask = nil
+        tagFetchRunning = false
+    }
+
+    private func runTagFetch(token: Int) async {
+        defer {
+            if token == tagFetchToken {
+                tagFetchRunning = false
+                tagFetchTask = nil
+            }
+        }
+        guard let store else { return }
+        guard let executable = TagFetcher.executable() else {
+            tagFetchNote = "yt-dlp is not available, so YouTube tags were not fetched."
+            return
+        }
+        let queue: [TagFetchTarget]
+        do {
+            queue = try await store.tagFetchQueue()
+        } catch {
+            tagFetchNote = error.localizedDescription
+            return
+        }
+        guard !queue.isEmpty else {
+            tagFetchNote = nil
+            return
+        }
+        tagFetchCompleted = 0
+        tagFetchRetries = 0
+        tagFetchTotal = queue.count
+        tagFetchRunning = true
+        tagFetchNote = nil
+        for target in queue {
+            if Task.isCancelled || token != tagFetchToken { return }
+            guard let url = TagFetcher.watchURL(videoID: target.videoID, webpageURL: target.webpageURL) else {
+                continue
+            }
+            let outcome = await TagFetcher.fetch(executable: executable, url: url, processBox: tagFetchBox)
+            if Task.isCancelled || token != tagFetchToken { return }
+            let tagsToSave: [String]?
+            switch outcome {
+            case .tags(let tags):
+                tagsToSave = tags
+            case .unavailable:
+                tagsToSave = []
+            case .retry:
+                tagsToSave = nil
+                tagFetchRetries += 1
+            }
+            if let tagsToSave {
+                do {
+                    try await store.saveFetchedTags(videoID: target.id, tags: tagsToSave)
+                } catch {
+                    tagFetchRetries += 1
+                }
+            }
+            tagFetchCompleted += 1
+            if tagFetchCompleted % 5 == 0 {
+                try? await reloadSubjectCollections()
+                if collectionTag != nil {
+                    scheduleReload()
+                }
+            }
+        }
+        try? await reloadSubjectCollections()
+        if token == tagFetchToken {
+            if tagFetchRetries > 0 {
+                tagFetchNote = "YouTube tags saved. \(tagFetchRetries) \(tagFetchRetries == 1 ? "video" : "videos") will be tried again next time."
+            } else {
+                tagFetchNote = "YouTube tags saved."
+            }
+            scheduleReload()
+        }
+    }
+
+    private func startSubjectGrouping() {
+        guard !groupingSuppressed, groupingTask == nil, !isScanning, folderURL != nil else { return }
+        let token = groupingToken
+        groupingTask = Task { await self.runSubjectGrouping(token: token) }
+    }
+
+    private func stopSubjectGrouping(suppress: Bool) {
+        if suppress { groupingSuppressed = true }
+        groupingToken += 1
+        groupingTask?.cancel()
+        groupingTask = nil
+        groupingRunning = false
+    }
+
+    private func runSubjectGrouping(token: Int) async {
+        defer {
+            if token == groupingToken {
+                groupingRunning = false
+                groupingTask = nil
+            }
+        }
+        guard let store else { return }
+        guard APIKeyStore.load() != nil else {
+            apiKeyIsSet = false
+            groupingNote = "Add an xAI API key in Settings to group videos by subject."
+            return
+        }
+        apiKeyIsSet = true
+        groupingRunning = true
+        groupingNote = nil
+        var failures = 0
+        var lastProblem = "Couldn't reach the xAI API."
+        var waitedForTagFetch = false
+        while !Task.isCancelled && token == groupingToken {
+            if let progress = try? await store.subjectProgress() {
+                groupingCompleted = progress.assigned
+                groupingTotal = progress.total
+            }
+            let batch: [SubjectCandidate]
+            do {
+                batch = try await store.subjectQueue(limit: SubjectGrouping.batchSize)
+            } catch {
+                groupingNote = error.localizedDescription
+                return
+            }
+            if batch.isEmpty {
+                let tagsAreArriving = tagFetchRunning || tagFetchTask != nil
+                if tagsAreArriving || !waitedForTagFetch {
+                    waitedForTagFetch = true
+                    do {
+                        try await Task.sleep(nanoseconds: tagsAreArriving ? 2_000_000_000 : 1_000_000_000)
+                    } catch {
+                        return
+                    }
+                    continue
+                }
+                break
+            }
+            waitedForTagFetch = true
+            let names = (try? await store.knownSubjectNames(limit: 120)) ?? []
+            let body: Data
+            do {
+                body = try SubjectGrouping.requestBody(videos: batch, existingSubjects: names)
+            } catch {
+                groupingNote = error.localizedDescription
+                return
+            }
+            guard let key = APIKeyStore.load() else {
+                apiKeyIsSet = false
+                groupingNote = "Add an xAI API key in Settings to group videos by subject."
+                return
+            }
+            let outcome = await SubjectGrouper.complete(apiKey: key, body: body)
+            if Task.isCancelled || token != groupingToken { return }
+            switch outcome {
+            case .assignments(let text):
+                let parsed = SubjectGrouping.assignments(in: text)
+                if parsed.isEmpty {
+                    failures += 1
+                    lastProblem = "The xAI API returned no subject list."
+                } else {
+                    do {
+                        try await store.saveSubjectAssignments(parsed, candidates: batch)
+                        failures = 0
+                        try? await reloadSubjectCollections()
+                        if collectionTag != nil { scheduleReload() }
+                    } catch {
+                        failures += 1
+                        lastProblem = error.localizedDescription
+                    }
+                }
+            case .unauthorized:
+                groupingNote = "The xAI API key was rejected. Check it in Settings."
+                return
+            case .failed(let message):
+                failures += 1
+                lastProblem = message
+            }
+            if failures >= 3 {
+                groupingNote = "Grouping paused. \(lastProblem) Subjects already saved stay in the app data folder."
+                return
+            }
+            if failures > 0 {
+                do {
+                    try await Task.sleep(nanoseconds: UInt64(failures) * 2_000_000_000)
+                } catch {
+                    return
+                }
+            }
+        }
+        guard token == groupingToken else { return }
+        if let progress = try? await store.subjectProgress() {
+            groupingCompleted = progress.assigned
+            groupingTotal = progress.total
+        }
+        if groupingTotal == 0 {
+            groupingNote = nil
+        } else if groupingCompleted >= groupingTotal {
+            groupingNote = "Subjects saved."
+        } else {
+            groupingNote = "Subjects saved for videos whose YouTube tags are in. The rest are grouped after their tags arrive."
+        }
+    }
+
     private func openLibrary(_ url: URL, persist: Bool) async {
+        tagFetchSuppressed = false
+        groupingSuppressed = false
+        stopTagFetch(suppress: false)
+        stopSubjectGrouping(suppress: false)
         persistLibrary = persist
         libraryToken += 1
+        collectionTag = nil
+        collections = []
+        tagFetchNote = nil
+        groupingNote = nil
+        groupingCompleted = 0
+        groupingTotal = 0
         scanGeneration += 1
         scanSession?.cancel()
         playback?.stop()
@@ -399,6 +721,9 @@ final class LibraryModel {
             return
         }
         await reloadAndWait()
+        await refreshCollections()
+        startTagFetch()
+        startSubjectGrouping()
         refreshAvailabilityInBackground()
     }
 
@@ -407,6 +732,8 @@ final class LibraryModel {
             if self.scanGeneration == generation {
                 self.isScanning = false
                 self.scanProgress = nil
+                self.startTagFetch()
+                self.startSubjectGrouping()
             }
         }
         guard let store else { return }
@@ -427,6 +754,7 @@ final class LibraryModel {
             statusBanner = Self.banner(for: summary, started: started)
             await reloadAndWait()
             guard scanGeneration == generation else { return }
+            await refreshCollections()
             if selection.count == 1, let id = selection.first {
                 await loadDetail(id: id)
             }
@@ -483,6 +811,7 @@ final class LibraryModel {
         let query = searchText
         let scope = searchScope
         let watch = watchFilter
+        let collection = collectionTag
         guard let store else {
             rows = []
             libraryCount = 0
@@ -490,11 +819,11 @@ final class LibraryModel {
             return
         }
         do {
-            let listed = try await store.list(matching: query, scope: scope, watch: watch)
+            let listed = try await store.list(matching: query, scope: scope, watch: watch, collection: collection)
             let count = try await store.count()
             let info = try await store.scanInfo()
             guard token == libraryToken else { return }
-            guard query == searchText, scope == searchScope, watch == watchFilter else {
+            guard query == searchText, scope == searchScope, watch == watchFilter, collection == collectionTag else {
                 reloadWanted = true
                 return
             }

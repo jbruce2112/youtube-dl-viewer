@@ -7,7 +7,7 @@ struct YouTubeDLViewerApp: App {
         WindowGroup {
             ContentView(model: LibraryModel.shared)
         }
-        .defaultSize(width: 1180, height: 760)
+        .defaultSize(width: 1440, height: 760)
         .windowToolbarStyle(.unified(showsTitle: true))
         .commands {
             LibraryCommands(model: LibraryModel.shared)
@@ -55,6 +55,7 @@ struct SettingsView: View {
     var model: LibraryModel
     @AppStorage(Players.preferredKey) private var preferredPlayerID = "system"
     @AppStorage("includeSubfolders") private var includeSubfolders = true
+    @State private var apiKeyDraft = ""
 
     var body: some View {
         Form {
@@ -109,9 +110,37 @@ struct SettingsView: View {
             Text("The video index and watch state are stored here. A shared drive lets a Mac, iPhone, iPad, and Apple TV on your network use the same progress. An index already in the folder you choose is kept. This Mac's index is copied only when that folder does not have one yet.")
                 .font(.callout)
                 .foregroundStyle(.secondary)
+
+            SecureField("xAI API key", text: $apiKeyDraft)
+            HStack {
+                Button("Save Key") {
+                    model.saveAPIKey(apiKeyDraft)
+                    apiKeyDraft = ""
+                }
+                .disabled(apiKeyDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                if model.apiKeyIsSet {
+                    Button("Remove Key") {
+                        model.removeAPIKey()
+                        apiKeyDraft = ""
+                    }
+                }
+            }
+            Text(apiKeyHelp)
+                .font(.callout)
+                .foregroundStyle(.secondary)
         }
         .formStyle(.grouped)
         .padding(20)
         .frame(width: 560)
+    }
+
+    private var apiKeyHelp: String {
+        var text = "Collections ask the xAI API to name a subject for each video. The request includes the title and the YouTube tags, and a video is sent again only when those change. The key stays on this Mac. It is not copied into the shared app data folder."
+        if model.apiKeyFromEnvironment {
+            text += " This launch is using the XAI_API_KEY environment variable. A key saved here is what the Dock uses."
+        } else if model.apiKeyIsSet {
+            text += " A key is saved on this Mac."
+        }
+        return text
     }
 }

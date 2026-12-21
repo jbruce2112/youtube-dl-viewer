@@ -14,6 +14,9 @@ Play shows the video in this window, using the VLC engine, so you can keep brows
 - Watch a video in this window while you keep browsing the list
 - Drag the edge under the video to make the picture taller or shorter
 - Keep the index and watch state in a folder you choose, including a shared drive
+- Browse collections of subjects chosen for each video
+
+Collections group videos that share a subject. The xAI API reads the title and the YouTube tags and names one to three subjects. YouTube tags are fetched with yt-dlp when a video has none, saved in the app data index, and sent with the title. A video is sent once unless its title or tags change. The API key stays on this Mac and is not part of the shared index. A subject has to match at least three videos, and not most of the library, before it is listed.
 
 The index is one SQLite file per archive. By default it lives in `~/Library/Application Support/YouTubeDLViewer/libraries/`. Settings can put that folder somewhere else, including a shared drive, so another device on the network can open the same progress. An index already in the folder you choose is kept. This Mac's index is copied only when that folder does not have one yet. The file name comes from the archive's path, so each device has to open the archive at the same path to use the same index. Launching the app does not walk the archive. Rescan does. Watch state is stored in that index and is kept when a file is rescanned.
 
@@ -52,7 +55,6 @@ open "dist/YouTube DL Viewer.app" --args --library /tmp/youtube-dl-viewer-sample
 
 ## Not in this version
 
-- Collections built from topic
 - Comments from the source video
 
 The index already stores the video id, source URL, and thumbnail path the collection and comment features need.

@@ -723,6 +723,31 @@ final class AppDataStoreTests: XCTestCase {
         XCTAssertEqual(after, newer)
     }
 
+    func testDerivedTagsKeepTitlePhrasesAndDropStopwords() {
+        let tags = TopicTags.derived(
+            title: "The Climate Change Explained",
+            description: "A short note about climate and https://example.com/watch"
+        )
+        let keys = Set(tags.map(\.key))
+        XCTAssertTrue(keys.contains("climate"))
+        XCTAssertTrue(keys.contains("climate change"))
+        XCTAssertFalse(keys.contains("the"))
+        XCTAssertFalse(keys.contains("change"))
+        XCTAssertFalse(keys.contains("https"))
+        XCTAssertEqual(TopicTags.normalize("Foo Fighters")?.key, "foo fighters")
+        XCTAssertNil(TopicTags.normalize("https://youtu.be/abc"))
+    }
+
+    func testYouTubeTagLineParsesJSONAndNA() {
+        let parsed = YouTubeTagLine.parse("abc\t[\"Foo Fighters\",\"live\"]")
+        XCTAssertEqual(parsed?.id, "abc")
+        XCTAssertEqual(parsed?.tags, ["Foo Fighters", "live"])
+        XCTAssertEqual(YouTubeTagLine.parse("abc\tNA")?.tags, [])
+        XCTAssertNil(YouTubeTagLine.parse("not a tag line"))
+        XCTAssertTrue(YouTubeTagLine.isPermanentFailure("ERROR: [youtube] abc: Video unavailable"))
+        XCTAssertFalse(YouTubeTagLine.isPermanentFailure("ERROR: unable to download webpage"))
+    }
+
     func testLocalIndexUsesWriteAheadLogging() throws {
         let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".sqlite")
         defer { try? FileManager.default.removeItem(at: url) }
@@ -731,6 +756,128 @@ final class AppDataStoreTests: XCTestCase {
         let statement = try connection.prepare("PRAGMA journal_mode")
         XCTAssertTrue(try statement.step())
         XCTAssertEqual(statement.columnString(0)?.lowercased(), "wal")
+    }
+}
+
+final class CollectionStoreTests: XCTestCase {
+    func testCollectionsGroupSharedSubjectsAndKeepFetchedTags() async throws {
+        let harness = try TestHarness()
+        defer { harness.destroy() }
+        try harness.write("Climate Change One [aaaaaaaaaaa].mp4", "x")
+        try harness.write("Climate Change Two [bbbbbbbbbbb].mp4", "x")
+        try harness.write("Cooking Pasta [ccccccccccc].mp4", "x")
+        _ = try await harness.scan()
+        try await harness.store.refreshLocalTags()
+
+        let collections = try await harness.store.collections(minimumSize: 2)
+        let climate = collections.first { $0.tag == "climate change" }
+        XCTAssertEqual(climate?.count, 2)
+        XCTAssertNil(collections.first { $0.tag == "pasta" })
+
+        let rows = try await harness.rows(matching: "", scope: .all)
+        let cooking = try XCTUnwrap(rows.first { $0.title.contains("Cooking") })
+        try await harness.store.saveFetchedTags(videoID: cooking.id, tags: ["Italian cooking", "https://example.com"])
+        let again = try await harness.store.collections(minimumSize: 1)
+        XCTAssertTrue(again.contains { $0.tag == "italian cooking" })
+
+        let queue = try await harness.store.tagFetchQueue()
+        XCTAssertFalse(queue.contains { $0.id == cooking.id })
+        XCTAssertEqual(queue.count, 2)
+
+        try harness.remove("Climate Change One [aaaaaaaaaaa].mp4")
+        try harness.remove("Climate Change Two [bbbbbbbbbbb].mp4")
+        try harness.remove("Cooking Pasta [ccccccccccc].mp4")
+        _ = try await harness.scan()
+        let remainingTags = try await harness.store.collections(minimumSize: 1)
+        XCTAssertTrue(remainingTags.isEmpty)
+    }
+}
+
+final class SubjectGroupingTests: XCTestCase {
+    func testFingerprintIgnoresTagOrderAndGenericWords() {
+        let band = SubjectGrouping.fingerprint(title: "Tonight", tags: ["Smashing Pumpkins", "music"])
+        XCTAssertEqual(band, SubjectGrouping.fingerprint(title: "Tonight", tags: ["music", "Smashing Pumpkins"]))
+        XCTAssertNotEqual(
+            band,
+            SubjectGrouping.fingerprint(title: "Tonight", tags: ["Smashing Pumpkins", "Billy Corgan"])
+        )
+        XCTAssertNil(SubjectGrouping.subject(from: "Music"))
+        XCTAssertNil(SubjectGrouping.subject(from: "Official Video"))
+        XCTAssertEqual(SubjectGrouping.subject(from: "Smashing Pumpkins")?.key, "smashing pumpkins")
+    }
+
+    func testRequestSendsTitleAndYouTubeTags() throws {
+        let video = SubjectCandidate(
+            id: 12,
+            title: "Tonight, Tonight",
+            tags: ["Smashing Pumpkins", "music", "https://example.com/a"],
+            fingerprint: "abc"
+        )
+        let data = try SubjectGrouping.requestBody(videos: [video], existingSubjects: ["Billy Corgan"])
+        let json = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        XCTAssertEqual(json["model"] as? String, "grok-4.3")
+        XCTAssertEqual(json["store"] as? Bool, false)
+        let reasoning = try XCTUnwrap(json["reasoning"] as? [String: Any])
+        XCTAssertEqual(reasoning["effort"] as? String, "none")
+        let input = try XCTUnwrap(json["input"] as? [[String: Any]])
+        let user = try XCTUnwrap(input.last?["content"] as? String)
+        XCTAssertTrue(user.contains("Tonight, Tonight"))
+        XCTAssertTrue(user.contains("Smashing Pumpkins"))
+        XCTAssertTrue(user.contains("music"))
+        XCTAssertTrue(user.contains("Billy Corgan"))
+        XCTAssertFalse(user.contains("https://example.com"))
+        XCTAssertFalse(user.contains("abc"))
+    }
+
+    func testResponseParserReadsAssignmentText() throws {
+        let body = """
+        {"output":[
+          {"type":"reasoning","encrypted_content":"hidden"},
+          {"type":"message","content":[{"type":"output_text","text":"{\\"assignments\\":[{\\"id\\":7,\\"subjects\\":[\\"Smashing Pumpkins\\"]}]}"}]}
+        ]}
+        """
+        let text = try XCTUnwrap(SubjectGrouping.outputText(in: Data(body.utf8)))
+        XCTAssertEqual(
+            SubjectGrouping.assignments(in: text),
+            [SubjectAssignment(id: 7, subjects: ["Smashing Pumpkins"])]
+        )
+        let direct = #"{"output_text":"{\"assignments\":[{\"id\":3,\"subjects\":[\"Tesla\"]}]}"}"#
+        let directText = try XCTUnwrap(SubjectGrouping.outputText(in: Data(direct.utf8)))
+        XCTAssertEqual(SubjectGrouping.assignments(in: directText).map(\.id), [3])
+    }
+
+    func testSubjectQueueWaitsForYouTubeTagsAndKeepsTheAssignment() async throws {
+        let harness = try TestHarness()
+        defer { harness.destroy() }
+        try harness.write("Tonight Tonight [aaaaaaaaaaa].mp4", "x")
+        try harness.write("No Source Title.mp4", "x")
+        _ = try await harness.scan()
+
+        var queue = try await harness.store.subjectQueue(limit: 10)
+        XCTAssertEqual(queue.map(\.title), ["No Source Title"])
+
+        let rows = try await harness.rows(matching: "", scope: .all)
+        let tonight = try XCTUnwrap(rows.first { $0.filename.contains("Tonight") })
+        XCTAssertFalse(queue.contains { $0.id == tonight.id })
+
+        try await harness.store.saveFetchedTags(videoID: tonight.id, tags: ["Smashing Pumpkins", "music"])
+        queue = try await harness.store.subjectQueue(limit: 10)
+        let ready = try XCTUnwrap(queue.first { $0.id == tonight.id })
+        XCTAssertTrue(ready.tags.contains("Smashing Pumpkins"))
+
+        try await harness.store.saveSubjectAssignments(
+            [SubjectAssignment(id: tonight.id, subjects: ["Smashing Pumpkins", "Music", "Official Video"])],
+            candidates: [ready]
+        )
+        let after = try await harness.store.subjectQueue(limit: 10)
+        XCTAssertFalse(after.contains { $0.id == tonight.id })
+
+        let collections = try await harness.store.subjectCollections(minimumSize: 1)
+        XCTAssertEqual(collections.map(\.tag), ["smashing pumpkins"])
+        let listed = try await harness.store.list(matching: "", scope: .all, collection: "smashing pumpkins")
+        XCTAssertEqual(listed.map(\.id), [tonight.id])
+        let names = try await harness.store.knownSubjectNames(limit: 10)
+        XCTAssertEqual(names, ["Smashing Pumpkins"])
     }
 }
 
