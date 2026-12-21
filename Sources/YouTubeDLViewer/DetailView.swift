@@ -2,22 +2,45 @@ import AppKit
 import SwiftUI
 import YouTubeDLViewerCore
 
+/// Saved height of the in-app video. The detail column stays usable underneath.
+private enum PlayerChrome {
+    static let heightKey = "inlinePlayerHeight"
+    static let defaultHeight: Double = 360
+    static let minHeight: CGFloat = 180
+    static let minDetail: CGFloat = 120
+    static let handleHeight: CGFloat = 14
+
+    static func maxHeight(in available: CGFloat) -> CGFloat {
+        max(minHeight, available - minDetail - handleHeight)
+    }
+
+    static func clamped(_ saved: Double, maxHeight: CGFloat) -> CGFloat {
+        min(max(CGFloat(saved), minHeight), maxHeight)
+    }
+}
+
 struct DetailView: View {
     var model: LibraryModel
+    @AppStorage(PlayerChrome.heightKey) private var savedHeight = PlayerChrome.defaultHeight
 
     var body: some View {
         if model.folderURL == nil {
             welcome
-        } else {
-            VStack(spacing: 0) {
-                if model.viewer.isActive {
+        } else if model.viewer.isActive {
+            GeometryReader { geo in
+                let maxHeight = PlayerChrome.maxHeight(in: geo.size.height)
+                let height = PlayerChrome.clamped(savedHeight, maxHeight: maxHeight)
+                VStack(spacing: 0) {
                     InlinePlayerPane(viewer: model.viewer)
                         .frame(maxWidth: .infinity)
-                        .frame(minHeight: 220, idealHeight: 360, maxHeight: 480)
-                        .padding(.bottom, 8)
+                        .frame(height: height)
+                    PlayerResizeHandle(height: $savedHeight, displayed: height, maxHeight: maxHeight)
+                    selectionBody
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
-                selectionBody
             }
+        } else {
+            selectionBody
         }
     }
 
@@ -237,6 +260,58 @@ struct DetailView: View {
             return "YouTube"
         }
         return "Source"
+    }
+}
+
+private struct PlayerResizeHandle: View {
+    @Binding var height: Double
+    var displayed: CGFloat
+    var maxHeight: CGFloat
+    @State private var dragOrigin: CGFloat?
+
+    var body: some View {
+        ZStack {
+            Rectangle()
+                .fill(Color(nsColor: .separatorColor))
+                .frame(height: 1)
+            Capsule()
+                .fill(Color.secondary.opacity(0.55))
+                .frame(width: 36, height: 4)
+        }
+        .frame(height: PlayerChrome.handleHeight)
+        .frame(maxWidth: .infinity)
+        .contentShape(Rectangle())
+        .pointerStyle(.rowResize)
+        .help("Drag to resize the video. Double-click to reset.")
+        .accessibilityLabel("Resize video")
+        .accessibilityValue("\(Int(displayed.rounded())) points")
+        .accessibilityAdjustableAction { direction in
+            let step = 40.0
+            switch direction {
+            case .increment:
+                height = min(height + step, Double(maxHeight))
+            case .decrement:
+                height = max(height - step, Double(PlayerChrome.minHeight))
+            @unknown default:
+                break
+            }
+        }
+        .gesture(
+            DragGesture(minimumDistance: 2)
+                .onChanged { value in
+                    if dragOrigin == nil {
+                        dragOrigin = displayed
+                    }
+                    let proposed = (dragOrigin ?? displayed) + value.translation.height
+                    height = Double(min(max(proposed, PlayerChrome.minHeight), maxHeight))
+                }
+                .onEnded { _ in
+                    dragOrigin = nil
+                }
+        )
+        .onTapGesture(count: 2) {
+            height = PlayerChrome.defaultHeight
+        }
     }
 }
 

@@ -71,6 +71,18 @@ final class InlineViewer {
         try? player.seek(to: .seconds(seconds))
     }
 
+    func skip(by seconds: TimeInterval) {
+        guard seconds.isFinite, seconds != 0 else { return }
+        let position = Self.seconds(player.currentTime)
+        guard position.isFinite else { return }
+        var target = position + seconds
+        if target < 0 { target = 0 }
+        if let length = player.duration.map(Self.seconds), length.isFinite, length > 0 {
+            target = min(target, length)
+        }
+        seek(to: target)
+    }
+
     private func startLoop() {
         loop?.cancel()
         loop = Task { [weak self] in
@@ -136,12 +148,28 @@ struct InlinePlayerPane: View {
         let position = InlineViewer.seconds(viewer.player.currentTime)
         return HStack(spacing: 10) {
             Button {
+                viewer.skip(by: -10)
+            } label: {
+                Image(systemName: "gobackward.10")
+            }
+            .buttonStyle(.borderless)
+            .help("Back 10 seconds")
+
+            Button {
                 viewer.togglePaused()
             } label: {
                 Image(systemName: viewer.player.isPlaybackRequestedActive ? "pause.fill" : "play.fill")
             }
             .buttonStyle(.borderless)
             .help(viewer.player.isPlaybackRequestedActive ? "Pause" : "Play")
+
+            Button {
+                viewer.skip(by: 10)
+            } label: {
+                Image(systemName: "goforward.10")
+            }
+            .buttonStyle(.borderless)
+            .help("Forward 10 seconds")
 
             Text(Format.duration(scrubbing ? scrub : position))
                 .font(.caption.monospacedDigit())

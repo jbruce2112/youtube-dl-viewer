@@ -12,6 +12,7 @@ Play shows the video in this window, using the VLC engine, so you can keep brows
 - Double-click a video to play it, reveal it in Finder, or open the source video in a browser when the metadata has a link
 - Resume in VLC from the saved position, and mark videos watched or still to watch
 - Watch a video in this window while you keep browsing the list
+- Drag the edge under the video to make the picture taller or shorter
 
 The index is one SQLite file per folder, under `~/Library/Application Support/YouTubeDLViewer/libraries/`. Launching the app does not walk the archive. Rescan does. Watch state is stored in that index and is kept when a file is rescanned.
 
@@ -50,9 +51,8 @@ open "dist/YouTube DL Viewer.app" --args --library /tmp/youtube-dl-viewer-sample
 
 ## Not in this version
 
+- A configurable folder for the index, watch state, and other app data, so several Macs can share one copy
 - Collections built from topic
 - Comments from the source video
-- A configurable folder for the index, watch state, and other app data, so several Macs can share one copy
-- Ability to resize the in-app player video
 
 The index already stores the video id, source URL, and thumbnail path the collection and comment features need.
