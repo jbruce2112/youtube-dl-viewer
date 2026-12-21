@@ -66,7 +66,7 @@ struct SettingsView: View {
             Button("Choose Another App…") {
                 model.chooseDefaultApp()
             }
-            Text("Double-click a video, or press ⌘↩, to open it with this app.")
+            Text("Play shows the video in this window. Open in External Player uses the app chosen here.")
                 .font(.callout)
                 .foregroundStyle(.secondary)
 

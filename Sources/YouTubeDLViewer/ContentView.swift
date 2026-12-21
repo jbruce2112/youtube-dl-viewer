@@ -11,7 +11,7 @@ struct ContentView: View {
                 .navigationSplitViewColumnWidth(min: 560, ideal: 720)
         } detail: {
             DetailView(model: model)
-                .navigationSplitViewColumnWidth(min: 320, ideal: 400)
+                .navigationSplitViewColumnWidth(min: 420, ideal: 680)
         }
         .navigationTitle(model.folderTitle)
         .navigationSubtitle(model.subtitle)
@@ -54,7 +54,7 @@ struct ContentView: View {
         } message: {
             Text(model.errorMessage ?? "")
         }
-        .frame(minWidth: 900, minHeight: 540)
+        .frame(minWidth: 1100, minHeight: 640)
     }
 
     private var listColumn: some View {
@@ -218,7 +218,7 @@ struct ContentView: View {
             } label: {
                 Label(model.playTitle, systemImage: "play.fill")
             }
-            .help(model.playTitle == "Resume" ? "Resume the selected video" : "Open the selected video")
+            .help(model.playTitle == "Resume" ? "Resume in this window" : "Play in this window")
             .disabled(model.selection.isEmpty)
         }
     }
@@ -275,7 +275,7 @@ struct VideoTable: View {
         .contextMenu(forSelectionType: Int64.self) { ids in
             tableMenu(ids)
         } primaryAction: { ids in
-            model.open(ids: ids, playerID: model.preferredPlayerID)
+            model.playInline(ids: ids)
         }
     }
 
@@ -286,10 +286,11 @@ struct VideoTable: View {
             Button("Rescan Archive") { model.rescan() }
                 .disabled(model.folderURL == nil || model.isScanning)
         } else {
-            Button(playLabel(for: ids)) { model.open(ids: ids, playerID: model.preferredPlayerID) }
+            Button(playLabel(for: ids)) { model.playInline(ids: ids) }
             if ids.count == 1, model.rows.first(where: { $0.id == ids.first })?.resumePosition ?? 0 > 0 {
-                Button("Play from Start") { model.open(ids: ids, playerID: model.preferredPlayerID, fromStart: true) }
+                Button("Play from Start") { model.playInline(ids: ids, fromStart: true) }
             }
+            Button("Open in External Player") { model.open(ids: ids, playerID: model.preferredPlayerID) }
             Button("Open with Default App") { model.open(ids: ids, playerID: "system") }
             Menu("Open With") {
                 ForEach(Players.options().filter { $0.id != "system" }) { player in
@@ -358,7 +359,7 @@ struct VideoGrid: View {
                 ForEach(model.rows) { row in
                     VideoGridCard(row: row, selected: model.selection.contains(row.id))
                         .onTapGesture(count: 2) {
-                            model.open(ids: [row.id], playerID: model.preferredPlayerID)
+                            model.playInline(ids: [row.id])
                         }
                         .onTapGesture {
                             select(row.id)
@@ -388,13 +389,14 @@ struct VideoGrid: View {
     private func gridMenu(_ row: VideoListRow) -> some View {
         let ids = model.selection.contains(row.id) && model.selection.count > 1 ? model.selection : [row.id]
         Button(row.resumePosition > 0 && ids.count == 1 ? "Resume" : "Play") {
-            model.open(ids: ids, playerID: model.preferredPlayerID)
+            model.playInline(ids: ids)
         }
         if ids.count == 1, row.resumePosition > 0 {
             Button("Play from Start") {
-                model.open(ids: ids, playerID: model.preferredPlayerID, fromStart: true)
+                model.playInline(ids: ids, fromStart: true)
             }
         }
+        Button("Open in External Player") { model.open(ids: ids, playerID: model.preferredPlayerID) }
         Divider()
         Button("Mark as Watched") { model.mark(ids, watched: true) }
         Button("Mark as Unwatched") { model.mark(ids, watched: false) }

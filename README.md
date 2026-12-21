@@ -2,7 +2,7 @@
 
 A macOS app for a folder full of videos saved with youtube-dl or yt-dlp. Listing that folder in Finder is slow, so the app keeps an index on this Mac and opens the saved list on the next launch.
 
-Playback opens the file in VLC when it is installed, or in another app you choose. The app does not read the video payload and does not delete files. It does read the file header: the channel youtube-dl stores there, and the duration stored by the container.
+Play shows the video in this window, using the VLC engine, so you can keep browsing the list. You can still open a file in the VLC app or another player. The app does not read the video payload while indexing, and it does not delete files. It does read the file header: the channel youtube-dl stores there, and the duration stored by the container.
 
 ## What you can do
 
@@ -11,10 +11,11 @@ Playback opens the file in VLC when it is installed, or in another app you choos
 - Browse a text list or a thumbnail grid, sorted by date, title, channel, duration, size, or progress
 - Double-click a video to play it, reveal it in Finder, or open the source video in a browser when the metadata has a link
 - Resume in VLC from the saved position, and mark videos watched or still to watch
+- Watch a video in this window while you keep browsing the list
 
 The index is one SQLite file per folder, under `~/Library/Application Support/YouTubeDLViewer/libraries/`. Launching the app does not walk the archive. Rescan does. Watch state is stored in that index and is kept when a file is rescanned.
 
-VLC is asked for the playhead after you press Play. The first time, macOS may ask for permission to control VLC. Other players still open the file; use Mark as Watched when they cannot report a position. A video counts as watched at 95% or in the last 15 seconds, whichever is later. Quitting in the first few seconds leaves the saved state alone.
+Play records the position from the player in this window. Open in External Player still asks the VLC app for the playhead. The first time, macOS may ask for permission to control VLC. Other players open the file without reporting a position; use Mark as Watched for those. A video counts as watched at 95% or in the last 15 seconds, whichever is later. Quitting in the first few seconds leaves the saved state alone.
 
 ## Metadata
 
@@ -28,7 +29,7 @@ A `.description` file is indexed when there is no `.info.json`. The YouTube id i
 
 ## Build
 
-Requires macOS 14 or later.
+Requires macOS 15 or later. The in-app player bundles libVLC, so the built app is large.
 
 ```bash
 swift test
@@ -51,5 +52,7 @@ open "dist/YouTube DL Viewer.app" --args --library /tmp/youtube-dl-viewer-sample
 
 - Collections built from topic
 - Comments from the source video
+- A configurable folder for the index, watch state, and other app data, so several Macs can share one copy
+- Ability to resize the in-app player video
 
-The index already stores the video id, source URL, and thumbnail path those features need.
+The index already stores the video id, source URL, and thumbnail path the collection and comment features need.

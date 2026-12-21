@@ -8,13 +8,34 @@ struct DetailView: View {
     var body: some View {
         if model.folderURL == nil {
             welcome
-        } else if model.selection.count > 1 {
+        } else {
+            VStack(spacing: 0) {
+                if model.viewer.isActive {
+                    InlinePlayerPane(viewer: model.viewer)
+                        .frame(maxWidth: .infinity)
+                        .frame(minHeight: 220, idealHeight: 360, maxHeight: 480)
+                        .padding(.bottom, 8)
+                }
+                selectionBody
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var selectionBody: some View {
+        if model.selection.count > 1 {
             multiSelect
         } else if let detail = model.detail {
             detailBody(detail)
         } else if model.selection.count == 1 {
             ProgressView()
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
+        } else if model.viewer.isActive {
+            ContentUnavailableView(
+                "Playing",
+                systemImage: "play.rectangle",
+                description: Text("Select another video to read its details. This one keeps playing.")
+            )
         } else if model.isScanning, model.libraryCount == 0 {
             ContentUnavailableView(
                 "Scanning Archive",
@@ -25,7 +46,7 @@ struct DetailView: View {
             ContentUnavailableView(
                 "No Video Selected",
                 systemImage: "play.rectangle",
-                description: Text("Select a video. Double-click it to play.")
+                description: Text("Select a video. Double-click it to play it here.")
             )
         }
     }
@@ -35,7 +56,7 @@ struct DetailView: View {
             Text("A local index for a big folder")
                 .font(.title3.weight(.semibold))
             Text("Finder spends a long time drawing a folder full of videos. This app lists it when you ask, saves the index on this Mac, and opens that saved list the next time.")
-            Text("Search covers filenames, titles, channels, descriptions, and tags. Play opens the file in VLC, or in whichever app you pick in Settings. When VLC is the player, the next launch resumes where you stopped.")
+            Text("Search covers filenames, titles, channels, descriptions, and tags. Play shows the video in this window and resumes where you stopped. Open in External Player still sends the file to VLC or another app.")
             Text("Titles and descriptions come from the .info.json files yt-dlp writes next to each video (--write-info-json). A .description file is used when that's all you have.")
                 .foregroundStyle(.secondary)
         }
@@ -48,7 +69,7 @@ struct DetailView: View {
         ContentUnavailableView {
             Label("\(model.selection.count) Videos Selected", systemImage: "film.stack")
         } description: {
-            Text("Play opens the whole selection.")
+            Text("Play starts the first selected video in this window.")
         } actions: {
             Button("Play") { model.playSelected() }
                 .buttonStyle(.borderedProminent)
@@ -59,7 +80,7 @@ struct DetailView: View {
     private func detailBody(_ detail: VideoDetail) -> some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
-                if let thumbnail = model.thumbnail {
+                if !model.viewer.isActive, let thumbnail = model.thumbnail {
                     Image(nsImage: thumbnail)
                         .resizable()
                         .scaledToFit()

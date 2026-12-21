@@ -36,6 +36,7 @@ final class LibraryModel {
     private var reloadWanted = false
     private var reloadTask: Task<Void, Never>?
     private var accessedURL: URL?
+    let viewer = InlineViewer()
     private var playback: PlaybackMonitor?
     private var lastNoted: [String: WatchProgress] = [:]
     private var toldAboutVLCControl = false
@@ -49,6 +50,9 @@ final class LibraryModel {
         watchFilter = WatchFilter(rawValue: filterRaw) ?? .all
         let layoutRaw = UserDefaults.standard.string(forKey: "libraryLayout") ?? LibraryLayout.list.rawValue
         layout = LibraryLayout(rawValue: layoutRaw) ?? .list
+        viewer.onSample = { path, progress in
+            _ = await self.notePlayback(path: path, progress: progress)
+        }
     }
 
     var folderTitle: String {
@@ -208,7 +212,21 @@ final class LibraryModel {
     }
 
     func playSelected(fromStart: Bool = false) {
-        open(ids: selection, playerID: preferredPlayerID, fromStart: fromStart)
+        playInline(ids: selection, fromStart: fromStart)
+    }
+
+    /// Plays one video in this window. A multi-selection starts with the first file.
+    func playInline(ids: Set<Int64>, fromStart: Bool = false) {
+        let row = rows.first { ids.contains($0.id) }
+        guard let row else { return }
+        let url = URL(fileURLWithPath: row.path)
+        guard !available([url]).isEmpty else { return }
+        let resume = resumeSeconds(for: [row.id], fromStart: fromStart)
+        do {
+            try viewer.play(url: url, resume: resume)
+        } catch {
+            errorMessage = "Couldn't play that video."
+        }
     }
 
     func open(ids: Set<Int64>, playerID: String, fromStart: Bool = false) {
@@ -305,6 +323,7 @@ final class LibraryModel {
         scanGeneration += 1
         scanSession?.cancel()
         playback?.stop()
+        viewer.stop()
         lastNoted = [:]
         isScanning = false
         scanProgress = nil

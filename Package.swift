@@ -4,9 +4,12 @@ import PackageDescription
 
 let package = Package(
     name: "YouTubeDLViewer",
-    platforms: [.macOS(.v14)],
+    platforms: [.macOS(.v15)],
     products: [
         .executable(name: "YouTubeDLViewer", targets: ["YouTubeDLViewer"])
+    ],
+    dependencies: [
+        .package(url: "https://github.com/harflabs/SwiftVLC.git", from: "1.1.0")
     ],
     targets: [
         .target(
@@ -17,7 +20,10 @@ let package = Package(
         ),
         .executableTarget(
             name: "YouTubeDLViewer",
-            dependencies: ["YouTubeDLViewerCore"]
+            dependencies: [
+                "YouTubeDLViewerCore",
+                .product(name: "SwiftVLC", package: "SwiftVLC"),
+            ]
         ),
         .testTarget(
             name: "YouTubeDLViewerCoreTests",
