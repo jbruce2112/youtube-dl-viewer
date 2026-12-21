@@ -13,6 +13,8 @@ final class LibraryModel {
     var thumbnail: NSImage?
     var searchText = ""
     var searchScope: SearchScope
+    var watchFilter: WatchFilter
+    var layout: LibraryLayout
     var sortOrder: [KeyPathComparator<VideoListRow>] = [
         KeyPathComparator(\.dateSort, order: .reverse)
     ]
@@ -34,11 +36,19 @@ final class LibraryModel {
     private var reloadWanted = false
     private var reloadTask: Task<Void, Never>?
     private var accessedURL: URL?
+    private var playback: PlaybackMonitor?
+    private var lastNoted: [String: WatchProgress] = [:]
+    private var toldAboutVLCControl = false
+    private var activeObserver: NSObjectProtocol?
 
     private init() {
         UserDefaults.standard.register(defaults: ["includeSubfolders": true])
         let raw = UserDefaults.standard.string(forKey: "searchScope") ?? SearchScope.all.rawValue
         searchScope = SearchScope(rawValue: raw) ?? .all
+        let filterRaw = UserDefaults.standard.string(forKey: "watchFilter") ?? WatchFilter.all.rawValue
+        watchFilter = WatchFilter(rawValue: filterRaw) ?? .all
+        let layoutRaw = UserDefaults.standard.string(forKey: "libraryLayout") ?? LibraryLayout.list.rawValue
+        layout = LibraryLayout(rawValue: layoutRaw) ?? .list
     }
 
     var folderTitle: String {
@@ -67,11 +77,17 @@ final class LibraryModel {
             return "Scanning… \(videos) videos · \(seen) items · \(scanProgress.currentFile)"
         }
         let trimmed = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !trimmed.isEmpty {
-            let matches = Format.decimal(Int64(rows.count))
+        if !trimmed.isEmpty || watchFilter != .all {
+            let shown = Format.decimal(Int64(rows.count))
             let total = Format.decimal(Int64(libraryCount))
+            if trimmed.isEmpty {
+                return "\(shown) \(watchFilter.label.lowercased()) · \(total) in the library"
+            }
             let noun = searchScope == .all ? "matches" : "\(searchScope.label.lowercased()) matches"
-            return "\(matches) \(noun) · \(total) in the library"
+            if watchFilter == .all {
+                return "\(shown) \(noun) · \(total) in the library"
+            }
+            return "\(shown) \(noun) · \(watchFilter.label.lowercased()) · \(total) in the library"
         }
         if let statusBanner { return statusBanner }
         if let lastScan {
@@ -83,10 +99,20 @@ final class LibraryModel {
 
     var listPresentation: ListPresentation {
         if folderURL == nil { return .welcome }
-        if !rows.isEmpty { return .table }
+        if !rows.isEmpty { return .videos }
         if isScanning { return .scanning }
         if !searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return .noMatches }
+        if watchFilter != .all, libraryCount > 0 { return .filteredEmpty }
         return .noVideos
+    }
+
+    var playTitle: String {
+        guard selection.count == 1,
+              let id = selection.first,
+              let row = rows.first(where: { $0.id == id }),
+              row.resumePosition > 0
+        else { return "Play" }
+        return "Resume"
     }
 
     func startup() async {
@@ -95,12 +121,24 @@ final class LibraryModel {
         Players.ensureDefaultPreference()
         NSApplication.shared.activate()
         Self.bringMainWindowOnScreen()
+        if activeObserver == nil {
+            activeObserver = NotificationCenter.default.addObserver(
+                forName: NSApplication.didBecomeActiveNotification,
+                object: nil,
+                queue: .main
+            ) { _ in
+                Task { @MainActor in
+                    LibraryModel.shared.samplePlaybackIfVLCIsOpen()
+                }
+            }
+        }
         if let override = Self.libraryOverride() {
             await openLibrary(override, persist: false)
-            return
-        }
-        if let saved = Self.savedLibraryURL() {
+        } else if let saved = Self.savedLibraryURL() {
             await openLibrary(saved, persist: false)
+        }
+        if CommandLine.arguments.contains("--rescan"), folderURL != nil {
+            rescan()
         }
     }
 
@@ -143,6 +181,15 @@ final class LibraryModel {
         scheduleReload()
     }
 
+    func watchFilterChanged() {
+        UserDefaults.standard.set(watchFilter.rawValue, forKey: "watchFilter")
+        scheduleReload()
+    }
+
+    func layoutChanged() {
+        UserDefaults.standard.set(layout.rawValue, forKey: "libraryLayout")
+    }
+
     func applySort() {
         let comparators = sortOrder.isEmpty
             ? [KeyPathComparator(\VideoListRow.dateSort, order: .reverse)]
@@ -160,27 +207,49 @@ final class LibraryModel {
         }
     }
 
-    func playSelected() {
-        open(ids: selection, playerID: preferredPlayerID)
+    func playSelected(fromStart: Bool = false) {
+        open(ids: selection, playerID: preferredPlayerID, fromStart: fromStart)
     }
 
-    func open(ids: Set<Int64>, playerID: String) {
+    func open(ids: Set<Int64>, playerID: String, fromStart: Bool = false) {
         let urls = fileURLs(for: ids)
+        let resume = resumeSeconds(for: ids, fromStart: fromStart)
         if playerID == "system" {
-            openWithDefaultApp(urls)
+            openWithDefaultApp(urls, resumeSeconds: resume)
             return
         }
         guard let appURL = Players.applicationURL(for: playerID) else {
             errorMessage = "That player isn't available. Opening with the default app."
-            openWithDefaultApp(urls)
+            openWithDefaultApp(urls, resumeSeconds: resume)
             return
         }
-        open(urls: urls, appURL: appURL)
+        open(urls: urls, appURL: appURL, resumeSeconds: resume)
     }
 
     func chooseAppAndOpen(ids: Set<Int64>) {
         guard let appURL = pickApplication() else { return }
-        open(urls: fileURLs(for: ids), appURL: appURL)
+        open(urls: fileURLs(for: ids), appURL: appURL, resumeSeconds: resumeSeconds(for: ids, fromStart: false))
+    }
+
+    func mark(_ ids: Set<Int64>, watched: Bool) {
+        let progress = watched ? WatchRules.markWatched() : WatchRules.markUnwatched()
+        Task {
+            guard let store else { return }
+            do {
+                for id in ids {
+                    try await store.setWatch(videoID: id, progress: progress)
+                    if let path = rows.first(where: { $0.id == id })?.path {
+                        lastNoted[LibraryPath.normalize(path)] = progress
+                    }
+                }
+            } catch {
+                errorMessage = error.localizedDescription
+            }
+            await reloadAndWait()
+            if selection.count == 1, let id = selection.first {
+                await loadDetail(id: id)
+            }
+        }
     }
 
     func chooseDefaultApp() {
@@ -235,6 +304,8 @@ final class LibraryModel {
         libraryToken += 1
         scanGeneration += 1
         scanSession?.cancel()
+        playback?.stop()
+        lastNoted = [:]
         isScanning = false
         scanProgress = nil
         statusBanner = nil
@@ -342,6 +413,7 @@ final class LibraryModel {
         let token = libraryToken
         let query = searchText
         let scope = searchScope
+        let watch = watchFilter
         guard let store else {
             rows = []
             libraryCount = 0
@@ -349,11 +421,11 @@ final class LibraryModel {
             return
         }
         do {
-            let listed = try await store.list(matching: query, scope: scope)
+            let listed = try await store.list(matching: query, scope: scope, watch: watch)
             let count = try await store.count()
             let info = try await store.scanInfo()
             guard token == libraryToken else { return }
-            guard query == searchText, scope == searchScope else {
+            guard query == searchText, scope == searchScope, watch == watchFilter else {
                 reloadWanted = true
                 return
             }
@@ -421,24 +493,114 @@ final class LibraryModel {
         return present
     }
 
-    private func openWithDefaultApp(_ urls: [URL]) {
+    private func openWithDefaultApp(_ urls: [URL], resumeSeconds: TimeInterval?) {
         let present = available(urls)
         guard !present.isEmpty else { return }
+        beginVLCTracking(present, appURL: nil, resumeSeconds: resumeSeconds)
         let failed = present.contains { !NSWorkspace.shared.open($0) }
         if failed {
             errorMessage = "The system couldn't open the selection."
         }
     }
 
-    private func open(urls: [URL], appURL: URL) {
+    private func open(urls: [URL], appURL: URL, resumeSeconds: TimeInterval?) {
         let present = available(urls)
         guard !present.isEmpty else { return }
+        beginVLCTracking(present, appURL: appURL, resumeSeconds: resumeSeconds)
         let configuration = NSWorkspace.OpenConfiguration()
         NSWorkspace.shared.open(present, withApplicationAt: appURL, configuration: configuration) { _, error in
             guard let message = error?.localizedDescription else { return }
             Task { @MainActor in
                 self.errorMessage = message
             }
+        }
+    }
+
+    private func resumeSeconds(for ids: Set<Int64>, fromStart: Bool) -> TimeInterval? {
+        guard !fromStart, ids.count == 1, let id = ids.first else { return nil }
+        guard let seconds = rows.first(where: { $0.id == id })?.resumePosition, seconds > 0 else { return nil }
+        return seconds
+    }
+
+    private func beginVLCTracking(_ urls: [URL], appURL: URL?, resumeSeconds: TimeInterval?) {
+        let application: URL?
+        if let appURL {
+            application = appURL
+        } else if let first = urls.first {
+            application = NSWorkspace.shared.urlForApplication(toOpen: first)
+        } else {
+            application = nil
+        }
+        guard let application, Bundle(url: application)?.bundleIdentifier == VLCScript.bundleID else { return }
+        let resume = urls.count == 1 ? resumeSeconds : nil
+        ensurePlayback().track(resumePath: urls.first?.path, resumeSeconds: resume)
+    }
+
+    private func ensurePlayback() -> PlaybackMonitor {
+        if let playback { return playback }
+        let monitor = PlaybackMonitor(
+            onSample: { path, progress in
+                await LibraryModel.shared.notePlayback(path: path, progress: progress)
+            },
+            onControlDenied: {
+                LibraryModel.shared.reportVLCControlDenied()
+            }
+        )
+        playback = monitor
+        return monitor
+    }
+
+    private func samplePlaybackIfVLCIsOpen() {
+        guard VLCScript.isRunning() else { return }
+        ensurePlayback().sampleOnce()
+    }
+
+    private func reportVLCControlDenied() {
+        guard !toldAboutVLCControl else { return }
+        toldAboutVLCControl = true
+        statusBanner = "Couldn't read the playback position from VLC. You can still mark videos watched."
+    }
+
+    /// Returns true when the path is in this library, even if the position did not move enough to store again.
+    private func notePlayback(path: String, progress: WatchProgress) async -> Bool {
+        guard let store else { return false }
+        let normalized = LibraryPath.normalize(path)
+        do {
+            guard try await store.videoID(forPath: normalized) != nil else { return false }
+            if let previous = lastNoted[normalized],
+               previous.status == progress.status,
+               abs(previous.position - progress.position) < 5 {
+                return true
+            }
+            guard try await store.setWatch(path: normalized, progress: progress) else { return false }
+        } catch {
+            return false
+        }
+        lastNoted[normalized] = progress
+        if matchesFilter(progress.status),
+           let index = rows.firstIndex(where: { LibraryPath.normalize($0.path) == normalized }) {
+            rows[index].watchStatus = progress.status
+            rows[index].watchPosition = progress.position
+            applySort()
+        } else if let index = rows.firstIndex(where: { LibraryPath.normalize($0.path) == normalized }) {
+            rows.remove(at: index)
+        } else if matchesFilter(progress.status) {
+            scheduleReload()
+        }
+        if var current = detail, LibraryPath.normalize(current.path) == normalized {
+            current.watchStatus = progress.status
+            current.watchPosition = progress.position
+            detail = current
+        }
+        return true
+    }
+
+    private func matchesFilter(_ status: WatchStatus) -> Bool {
+        switch watchFilter {
+        case .all: true
+        case .unfinished: status != .watched
+        case .inProgress: status == .inProgress
+        case .watched: status == .watched
         }
     }
 
@@ -563,5 +725,11 @@ enum ListPresentation {
     case scanning
     case noVideos
     case noMatches
-    case table
+    case filteredEmpty
+    case videos
+}
+
+enum LibraryLayout: String, CaseIterable, Sendable, Hashable {
+    case list
+    case grid
 }

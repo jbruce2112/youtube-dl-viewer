@@ -337,6 +337,286 @@ final class LibraryScannerTests: XCTestCase {
     }
 }
 
+final class WatchProgressTests: XCTestCase {
+    private let now = Date(timeIntervalSince1970: 1_700_000_000)
+
+    func testIgnoresTheOpeningSeconds() {
+        XCTAssertNil(WatchRules.record(position: 7.9, duration: 100, now: now))
+        XCTAssertNil(WatchRules.record(position: 0, duration: nil, now: now))
+    }
+
+    func testRecordsTheMiddleAsInProgress() {
+        let progress = WatchRules.record(position: 50, duration: 100, now: now)
+        XCTAssertEqual(progress, WatchProgress(status: .inProgress, position: 50, updatedAt: now))
+        XCTAssertEqual(progress?.resumePosition, 50)
+    }
+
+    func testShortVideoFinishesAtNinetyFivePercent() {
+        XCTAssertEqual(WatchRules.record(position: 94, duration: 100, now: now)?.status, .inProgress)
+        let done = WatchRules.record(position: 95, duration: 100, now: now)
+        XCTAssertEqual(done?.status, .watched)
+        XCTAssertEqual(done?.position, 0)
+        XCTAssertEqual(done?.resumePosition, 0)
+    }
+
+    func testLongVideoFinishesInTheLastFifteenSeconds() {
+        XCTAssertEqual(WatchRules.record(position: 7184, duration: 7200, now: now)?.status, .inProgress)
+        XCTAssertEqual(WatchRules.record(position: 7185, duration: 7200, now: now)?.status, .watched)
+    }
+
+    func testMissingDurationStaysInProgress() {
+        let progress = WatchRules.record(position: 1000, duration: nil, now: now)
+        XCTAssertEqual(progress?.status, .inProgress)
+        XCTAssertEqual(progress?.position, 1000)
+    }
+}
+
+final class WatchStoreTests: XCTestCase {
+    func testWatchProgressSurvivesRescanAndPrune() async throws {
+        let harness = try TestHarness()
+        defer { harness.destroy() }
+        try harness.write("Clip.mp4", "clip")
+        try harness.write("Other.mp4", "other")
+        _ = try await harness.scan()
+        let clips = try await harness.rows(matching: "Clip", scope: .filename)
+        XCTAssertEqual(clips.count, 1)
+        let id = clips[0].id
+        let progress = WatchProgress(status: .inProgress, position: 42, updatedAt: Date(timeIntervalSince1970: 100))
+        try await harness.store.setWatch(videoID: id, progress: progress)
+
+        let unfinished = try await harness.store.list(matching: "", scope: .all, watch: .unfinished)
+        XCTAssertEqual(unfinished.count, 2)
+        let started = try await harness.store.list(matching: "", scope: .all, watch: .inProgress)
+        XCTAssertEqual(started.map(\.title), ["Clip"])
+        let detail = try await harness.detail(id)
+        XCTAssertEqual(detail.watchStatus, .inProgress)
+        XCTAssertEqual(detail.watchPosition, 42)
+
+        try harness.write("Clip.mp4", "clip changed so the scan rewrites the row")
+        _ = try await harness.scan()
+        let again = try await harness.detail(id)
+        XCTAssertEqual(again.watchStatus, .inProgress)
+        XCTAssertEqual(again.watchPosition, 42)
+
+        let saved = WatchRules.markWatched(now: Date(timeIntervalSince1970: 200))
+        let wrote = try await harness.store.setWatch(path: clips[0].path, progress: saved)
+        XCTAssertTrue(wrote)
+        let watched = try await harness.store.list(matching: "", scope: .all, watch: .watched)
+        XCTAssertEqual(watched.map(\.id), [id])
+        let stillToWatch = try await harness.store.list(matching: "", scope: .all, watch: .unfinished)
+        XCTAssertEqual(stillToWatch.count, 1)
+
+        try harness.remove("Clip.mp4")
+        _ = try await harness.scan()
+        let remaining = try await harness.count()
+        XCTAssertEqual(remaining, 1)
+        let watchRows = try await harness.store.watchCount()
+        XCTAssertEqual(watchRows, 0)
+        let unknown = try await harness.store.setWatch(path: clips[0].path, progress: saved)
+        XCTAssertFalse(unknown)
+        await harness.store.close()
+    }
+
+    func testVersionOneIndexGainsAWatchTable() async throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("ytviewer-mig-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let path = root.appendingPathComponent("index.sqlite").path
+        let connection = try SQLiteConnection(path: path)
+        try connection.exec(
+            """
+            CREATE TABLE videos (
+                id INTEGER PRIMARY KEY,
+                path TEXT NOT NULL UNIQUE,
+                filename TEXT NOT NULL,
+                relative_directory TEXT NOT NULL DEFAULT '',
+                title TEXT NOT NULL,
+                ext TEXT NOT NULL DEFAULT '',
+                file_size INTEGER NOT NULL DEFAULT 0,
+                file_mtime REAL NOT NULL DEFAULT 0,
+                info_mtime REAL NOT NULL DEFAULT 0,
+                info_size INTEGER NOT NULL DEFAULT 0,
+                duration REAL,
+                uploader TEXT NOT NULL DEFAULT '',
+                channel TEXT NOT NULL DEFAULT '',
+                upload_date TEXT,
+                description TEXT NOT NULL DEFAULT '',
+                video_id TEXT,
+                webpage_url TEXT,
+                extractor TEXT,
+                tags TEXT NOT NULL DEFAULT '',
+                playlist TEXT NOT NULL DEFAULT '',
+                view_count INTEGER,
+                thumbnail_path TEXT,
+                has_info_json INTEGER NOT NULL DEFAULT 0,
+                indexed_at REAL NOT NULL
+            );
+            INSERT INTO videos (path, filename, title, indexed_at) VALUES ('/tmp/a.mp4', 'a.mp4', 'Alpha', 1);
+            PRAGMA user_version = 1;
+            """
+        )
+        connection.close()
+
+        let store = try LibraryStore(path: path)
+        let rows = try await store.list(matching: "", scope: .all)
+        XCTAssertEqual(rows.map(\.title), ["Alpha"])
+        XCTAssertEqual(rows[0].watchStatus, .unwatched)
+        try await store.setWatch(videoID: rows[0].id, progress: WatchRules.markWatched(now: Date(timeIntervalSince1970: 50)))
+        let watched = try await store.list(matching: "", scope: .all, watch: .watched)
+        XCTAssertEqual(watched.count, 1)
+        let unfinished = try await store.list(matching: "", scope: .all, watch: .unfinished)
+        XCTAssertEqual(unfinished.count, 0)
+        await store.close()
+    }
+}
+
+final class ContainerTagTests: XCTestCase {
+    func testMatroskaTagsStopBeforeTheCluster() throws {
+        let url = FileManager.default.temporaryDirectory
+            .appendingPathComponent("ytviewer-tags-\(UUID().uuidString).mkv")
+        defer { try? FileManager.default.removeItem(at: url) }
+        try matroskaFixture().write(to: url)
+        let tags = ContainerTags.read(url: url)
+        XCTAssertEqual(tags.artist, "edit_your_friends")
+        XCTAssertEqual(tags.channel, "edit_your_friends")
+        XCTAssertEqual(tags.uploadDate, "20160223")
+        XCTAssertEqual(tags.webpageURL, "https://www.youtube.com/watch?v=yj_48w1pfIk")
+        XCTAssertEqual(tags.videoDescription, "Sad but true.")
+        XCTAssertEqual(tags.title, "Expectations")
+        XCTAssertEqual(tags.duration ?? 0, 212, accuracy: 0.001)
+    }
+
+    func testMP4ArtistIsReadFromTheIlst() throws {
+        let url = FileManager.default.temporaryDirectory
+            .appendingPathComponent("ytviewer-tags-\(UUID().uuidString).mp4")
+        defer { try? FileManager.default.removeItem(at: url) }
+        try mp4Fixture(artist: "Smashing Pumpkins").write(to: url)
+        let tags = ContainerTags.read(url: url)
+        XCTAssertEqual(tags.artist, "Smashing Pumpkins")
+        XCTAssertEqual(tags.channel, "Smashing Pumpkins")
+        XCTAssertEqual(tags.duration ?? 0, 90, accuracy: 0.001)
+    }
+
+    func testScanUsesEmbeddedChannelUnlessInfoJSONHasOne() async throws {
+        let harness = try TestHarness()
+        defer { harness.destroy() }
+        let video = harness.archive.appendingPathComponent("Show.mkv")
+        try matroskaFixture().write(to: video)
+        let indexed = try await harness.scan()
+        XCTAssertEqual(indexed.updated, 1)
+        let rows = try await harness.rows(matching: "Expectations", scope: .all)
+        XCTAssertEqual(rows.count, 1)
+        XCTAssertEqual(rows[0].channel, "edit_your_friends")
+        let detail = try await harness.detail(rows[0].id)
+        XCTAssertEqual(detail.uploadDate, "20160223")
+        XCTAssertEqual(detail.webpageURL, "https://www.youtube.com/watch?v=yj_48w1pfIk")
+        XCTAssertEqual(detail.videoDescription, "Sad but true.")
+        XCTAssertEqual(detail.duration ?? 0, 212, accuracy: 0.001)
+
+        let again = try await harness.scan()
+        XCTAssertEqual(again.updated, 0)
+        XCTAssertEqual(again.unchanged, 1)
+
+        try harness.write("Show.info.json", """
+        {"id":"yyyyyyyyyyy","title":"From JSON","channel":"JSON Channel","uploader":"JSON Uploader","duration":10,"extractor_key":"Youtube"}
+        """)
+        let refreshed = try await harness.scan()
+        XCTAssertEqual(refreshed.updated, 1)
+        let jsonRows = try await harness.rows(matching: "From JSON", scope: .metadata)
+        XCTAssertEqual(jsonRows.first?.channel, "JSON Channel")
+        XCTAssertEqual(jsonRows.first?.durationLabel, "0:10")
+        await harness.store.close()
+    }
+
+    func testRealYouTubeDLHeaderWhenPresent() throws {
+        let path = "/Volumes/media/videos/youtube-dl/500 days of Summer (Expectations VS Reality).mkv"
+        guard FileManager.default.fileExists(atPath: path) else { return }
+        let tags = ContainerTags.read(url: URL(fileURLWithPath: path))
+        XCTAssertEqual(tags.artist, "edit_your_friends")
+        XCTAssertEqual(tags.uploadDate, "20160223")
+        XCTAssertEqual(tags.webpageURL, "https://www.youtube.com/watch?v=yj_48w1pfIk")
+        XCTAssertFalse(tags.videoDescription?.isEmpty ?? true)
+        XCTAssertEqual(tags.duration ?? 0, 170.908, accuracy: 0.001)
+    }
+}
+
+private func matroskaFixture() -> Data {
+    let tags = ebml(id: Data([0x12, 0x54, 0xC3, 0x67]), payload:
+        ebml(id: Data([0x73, 0x73]), payload:
+            simple("ARTIST", "edit_your_friends")
+            + simple("DATE", "20160223")
+            + simple("PURL", "https://www.youtube.com/watch?v=yj_48w1pfIk")
+            + simple("DESCRIPTION", "Sad but true.")
+            + simple("TITLE", "Expectations")
+        )
+    )
+    // 212_000 ticks at the default 1 ms scale is 212 seconds. The cluster must not override it.
+    let info = ebml(id: Data([0x15, 0x49, 0xA9, 0x66]), payload:
+        ebml(id: Data([0x2A, 0xD7, 0xB1]), payload: Data([0x0F, 0x42, 0x40]))
+        + ebmlFloat64(Data([0x44, 0x89]), 212_000)
+    )
+    let cluster = ebml(id: Data([0x1F, 0x43, 0xB6, 0x75]), payload: Data("ARTIST=not this".utf8))
+    let segment = ebml(id: Data([0x18, 0x53, 0x80, 0x67]), payload: info + tags + cluster)
+    let header = ebml(id: Data([0x1A, 0x45, 0xDF, 0xA3]), payload: Data())
+    return header + segment
+}
+
+private func simple(_ name: String, _ value: String) -> Data {
+    ebml(id: Data([0x67, 0xC8]), payload:
+        ebml(id: Data([0x45, 0xA3]), payload: Data(name.utf8))
+        + ebml(id: Data([0x44, 0x87]), payload: Data(value.utf8))
+    )
+}
+
+private func ebml(id: Data, payload: Data) -> Data {
+    id + ebmlSize(payload.count) + payload
+}
+
+private func ebmlFloat64(_ id: Data, _ value: Double) -> Data {
+    var bits = value.bitPattern.bigEndian
+    return ebml(id: id, payload: Data(bytes: &bits, count: 8))
+}
+
+private func ebmlSize(_ value: Int) -> Data {
+    if value < 0x7F {
+        return Data([0x80 | UInt8(value)])
+    }
+    let raw = UInt16(0x4000 | value)
+    return Data([UInt8(raw >> 8), UInt8(raw & 0xFF)])
+}
+
+private func mp4Fixture(artist: String) -> Data {
+    func atom(_ type: Data, _ payload: Data) -> Data {
+        var size = UInt32(8 + payload.count).bigEndian
+        var data = Data(bytes: &size, count: 4)
+        data.append(type)
+        data.append(payload)
+        return data
+    }
+    func fourcc(_ text: String) -> Data { Data(text.utf8) }
+    let text = Data(artist.utf8)
+    var dataPayload = Data(count: 8)
+    dataPayload.append(text)
+    let dataAtom = atom(fourcc("data"), dataPayload)
+    let art = atom(Data([0xA9, 0x41, 0x52, 0x54]), dataAtom)
+    let ilst = atom(fourcc("ilst"), art)
+    var meta = Data(count: 4)
+    meta.append(ilst)
+    let metaAtom = atom(fourcc("meta"), meta)
+    let udta = atom(fourcc("udta"), metaAtom)
+    // Version 0 movie header: timescale 1000, duration 90_000 ticks → 90 seconds.
+    var movieHeader = Data(count: 4)
+    movieHeader.append(Data(count: 8))
+    movieHeader.append(contentsOf: [0x00, 0x00, 0x03, 0xE8])
+    movieHeader.append(contentsOf: [0x00, 0x01, 0x5F, 0x90])
+    let mvhd = atom(fourcc("mvhd"), movieHeader)
+    let moov = atom(fourcc("moov"), mvhd + udta)
+    let mdat = atom(fourcc("mdat"), Data(repeating: 0xAB, count: 32))
+    let ftyp = atom(fourcc("ftyp"), Data("mp42".utf8))
+    return ftyp + mdat + moov
+}
+
 private final class TestHarness {
     let root: URL
     let store: LibraryStore

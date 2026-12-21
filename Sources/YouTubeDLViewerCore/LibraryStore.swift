@@ -26,24 +26,37 @@ public actor LibraryStore {
         return ScanInfo(rootPath: statement.columnString(0), finishedAt: finished)
     }
 
-    public func list(matching rawQuery: String, scope: SearchScope) throws -> [VideoListRow] {
+    public func list(matching rawQuery: String, scope: SearchScope, watch: WatchFilter = .all) throws -> [VideoListRow] {
         let match = SearchQuery.matchExpression(for: rawQuery, scope: scope)
-        let sql: String
-        if match == nil {
-            sql = """
-            SELECT \(Self.listColumns)
-            FROM videos v
-            ORDER BY v.file_mtime DESC, v.path
-            """
-        } else {
-            sql = """
-            SELECT \(Self.listColumns)
+        var conditions: [String] = []
+        if match != nil {
+            conditions.append("videos_fts MATCH ?")
+        }
+        switch watch {
+        case .all:
+            break
+        case .unfinished:
+            conditions.append("COALESCE(w.status, 'unwatched') != 'watched'")
+        case .inProgress:
+            conditions.append("COALESCE(w.status, 'unwatched') = 'inProgress'")
+        case .watched:
+            conditions.append("COALESCE(w.status, 'unwatched') = 'watched'")
+        }
+        let whereSQL = conditions.isEmpty ? "" : "WHERE " + conditions.joined(separator: " AND ")
+        let from = match == nil
+            ? "FROM videos v LEFT JOIN watch w ON w.video_id = v.id"
+            : """
             FROM videos_fts
             JOIN videos v ON v.id = videos_fts.rowid
-            WHERE videos_fts MATCH ?
-            ORDER BY bm25(videos_fts), v.path
+            LEFT JOIN watch w ON w.video_id = v.id
             """
-        }
+        let order = match == nil ? "ORDER BY v.file_mtime DESC, v.path" : "ORDER BY bm25(videos_fts), v.path"
+        let sql = """
+        SELECT \(Self.listColumns)
+        \(from)
+        \(whereSQL)
+        \(order)
+        """
 
         let statement = try connection.prepare(sql)
         if let match {
@@ -64,10 +77,15 @@ public actor LibraryStore {
     public func detail(id: Int64) throws -> VideoDetail? {
         let statement = try connection.prepare(
             """
-            SELECT id, path, filename, relative_directory, title, ext, file_size, file_mtime,
-                   duration, uploader, channel, upload_date, description, video_id, webpage_url,
-                   extractor, tags, playlist, view_count, thumbnail_path, has_info_json
-            FROM videos WHERE id = ?
+            SELECT videos.id, videos.path, videos.filename, videos.relative_directory, videos.title,
+                   videos.ext, videos.file_size, videos.file_mtime, videos.duration, videos.uploader,
+                   videos.channel, videos.upload_date, videos.description, videos.video_id,
+                   videos.webpage_url, videos.extractor, videos.tags, videos.playlist, videos.view_count,
+                   videos.thumbnail_path, videos.has_info_json,
+                   COALESCE(w.status, 'unwatched'), COALESCE(w.position, 0)
+            FROM videos
+            LEFT JOIN watch w ON w.video_id = videos.id
+            WHERE videos.id = ?
             """
         )
         statement.bind(1, id)
@@ -96,13 +114,51 @@ public actor LibraryStore {
             playlist: statement.columnString(17) ?? "",
             viewCount: statement.columnInt(18),
             thumbnailPath: statement.columnString(19),
-            hasInfoJSON: (statement.columnInt(20) ?? 0) != 0
+            hasInfoJSON: (statement.columnInt(20) ?? 0) != 0,
+            watchStatus: WatchStatus(rawValue: statement.columnString(21) ?? "") ?? .unwatched,
+            watchPosition: statement.columnDouble(22) ?? 0
         )
+    }
+
+    public func setWatch(videoID: Int64, progress: WatchProgress) throws {
+        let statement = try connection.prepare(
+            """
+            INSERT INTO watch (video_id, status, position, updated_at)
+            VALUES (?, ?, ?, ?)
+            ON CONFLICT(video_id) DO UPDATE SET
+                status = excluded.status,
+                position = excluded.position,
+                updated_at = excluded.updated_at
+            """
+        )
+        statement.bind(1, videoID)
+        statement.bind(2, progress.status.rawValue)
+        statement.bind(3, progress.position)
+        statement.bind(4, progress.updatedAt?.timeIntervalSince1970)
+        try statement.stepDone()
+    }
+
+    /// Stores progress for a library path. Returns false when that file is not in the index.
+    public func setWatch(path: String, progress: WatchProgress) throws -> Bool {
+        guard let videoID = try videoID(forPath: LibraryPath.normalize(path)) else { return false }
+        try setWatch(videoID: videoID, progress: progress)
+        return true
+    }
+
+    public func videoID(forPath path: String) throws -> Int64? {
+        let statement = try connection.prepare("SELECT id FROM videos WHERE path = ?")
+        statement.bind(1, LibraryPath.normalize(path))
+        guard try statement.step() else { return nil }
+        return statement.columnInt(0)
+    }
+
+    func watchCount() throws -> Int {
+        Int(try connection.queryInt64("SELECT COUNT(*) FROM watch"))
     }
 
     func fingerprints() throws -> [String: FileFingerprint] {
         let statement = try connection.prepare(
-            "SELECT path, file_size, file_mtime, info_mtime, info_size FROM videos"
+            "SELECT path, file_size, file_mtime, info_mtime, info_size, metadata_version FROM videos"
         )
         var result: [String: FileFingerprint] = [:]
         while try statement.step() {
@@ -111,7 +167,8 @@ public actor LibraryStore {
                 fileSize: statement.columnInt(1) ?? 0,
                 fileMTime: statement.columnDouble(2) ?? 0,
                 infoMTime: statement.columnDouble(3) ?? 0,
-                infoSize: statement.columnInt(4) ?? 0
+                infoSize: statement.columnInt(4) ?? 0,
+                metadataVersion: Int(statement.columnInt(5) ?? 0)
             )
         }
         return result
@@ -140,13 +197,13 @@ public actor LibraryStore {
             file_size, file_mtime, info_mtime, info_size,
             duration, uploader, channel, upload_date, description,
             video_id, webpage_url, extractor, tags, playlist,
-            view_count, thumbnail_path, has_info_json, indexed_at
+            view_count, thumbnail_path, has_info_json, metadata_version, indexed_at
         ) VALUES (
             ?, ?, ?, ?, ?,
             ?, ?, ?, ?,
             ?, ?, ?, ?, ?,
             ?, ?, ?, ?, ?,
-            ?, ?, ?, ?
+            ?, ?, ?, ?, ?
         )
         ON CONFLICT(path) DO UPDATE SET
             filename = excluded.filename,
@@ -170,6 +227,7 @@ public actor LibraryStore {
             view_count = excluded.view_count,
             thumbnail_path = excluded.thumbnail_path,
             has_info_json = excluded.has_info_json,
+            metadata_version = excluded.metadata_version,
             indexed_at = excluded.indexed_at
         """
         let now = Date().timeIntervalSince1970
@@ -200,6 +258,7 @@ public actor LibraryStore {
                 statement.bind(index, file.viewCount); index += 1
                 statement.bind(index, file.thumbnailPath); index += 1
                 statement.bind(index, file.hasInfoJSON ? Int64(1) : Int64(0)); index += 1
+                statement.bind(index, Int64(file.metadataVersion)); index += 1
                 statement.bind(index, now)
                 try statement.stepDone()
             }
@@ -220,13 +279,15 @@ public actor LibraryStore {
         }
         let before = try count()
         try connection.exec("DELETE FROM videos WHERE path NOT IN (SELECT path FROM temp.seen_paths)")
+        try connection.exec("DELETE FROM watch WHERE video_id NOT IN (SELECT id FROM videos)")
         let after = try count()
         return before - after
     }
 
     private static let listColumns = """
     v.id, v.path, v.filename, v.title, v.uploader, v.channel, v.upload_date,
-    v.file_mtime, v.duration, v.file_size, v.video_id, v.webpage_url
+    v.file_mtime, v.duration, v.file_size, v.video_id, v.webpage_url,
+    COALESCE(w.status, 'unwatched'), COALESCE(w.position, 0), v.thumbnail_path
     """
 
     private static func readListRow(_ statement: Statement) -> VideoListRow {
@@ -242,7 +303,10 @@ public actor LibraryStore {
             duration: statement.columnDouble(8),
             fileSize: statement.columnInt(9) ?? 0,
             videoID: statement.columnString(10),
-            webpageURL: statement.columnString(11)
+            webpageURL: statement.columnString(11),
+            watchStatus: WatchStatus(rawValue: statement.columnString(12) ?? "") ?? .unwatched,
+            watchPosition: statement.columnDouble(13) ?? 0,
+            thumbnailPath: statement.columnString(14)
         )
     }
 }
@@ -253,12 +317,38 @@ extension SQLiteConnection {
         if version == 0 {
             try transaction {
                 try exec(Self.librarySchema)
-                try exec("PRAGMA user_version = 1")
+                try exec(Self.watchSchema)
+                try exec("PRAGMA user_version = 3")
             }
-        } else if version != 1 {
+        } else if version == 1 {
+            try transaction {
+                try exec(Self.watchSchema)
+                try exec(Self.metadataVersionColumn)
+                try exec("PRAGMA user_version = 3")
+            }
+        } else if version == 2 {
+            try transaction {
+                try exec(Self.metadataVersionColumn)
+                try exec("PRAGMA user_version = 3")
+            }
+        } else if version != 3 {
             throw StoreError(message: "This index was written by a newer version of the app.")
         }
     }
+
+    private static let metadataVersionColumn = """
+    ALTER TABLE videos ADD COLUMN metadata_version INTEGER NOT NULL DEFAULT 0;
+    """
+
+    /// Kept off `videos` so playback updates do not rewrite the search index.
+    private static let watchSchema = """
+    CREATE TABLE IF NOT EXISTS watch (
+        video_id INTEGER PRIMARY KEY,
+        status TEXT NOT NULL DEFAULT 'unwatched',
+        position REAL NOT NULL DEFAULT 0,
+        updated_at REAL
+    );
+    """
 
     private static let librarySchema = """
     CREATE TABLE videos (
@@ -285,6 +375,7 @@ extension SQLiteConnection {
         view_count INTEGER,
         thumbnail_path TEXT,
         has_info_json INTEGER NOT NULL DEFAULT 0,
+        metadata_version INTEGER NOT NULL DEFAULT 0,
         indexed_at REAL NOT NULL
     );
 

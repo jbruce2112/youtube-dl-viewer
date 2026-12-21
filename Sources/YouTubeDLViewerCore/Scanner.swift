@@ -109,7 +109,7 @@ public enum LibraryScanner {
             currentFile = url.lastPathComponent
             if session.isCancelled { return }
             // Network volumes sometimes omit isRegularFile. The extension is enough;
-            // directories are filtered by the caller. Video bytes are never read.
+            // directories are filtered by the caller. The media payload is never read.
             guard VideoFiles.matches(url) else {
                 report()
                 return
@@ -125,7 +125,8 @@ public enum LibraryScanner {
                 fileSize: fileSize,
                 fileMTime: fileMTime,
                 infoMTime: sidecars.infoMTime,
-                infoSize: sidecars.infoSize
+                infoSize: sidecars.infoSize,
+                metadataVersion: ContainerTags.metadataVersion
             )
             if let previous = existing[path], same(previous, fingerprint) {
                 unchanged += 1
@@ -323,20 +324,21 @@ public enum LibraryScanner {
                 .error("Skipping large info json for \(filename, privacy: .public)")
         }
 
+        let container = ContainerTags.read(url: url)
         var about = parsed?.videoDescription ?? ""
         if about.isEmpty, let descriptionURL = sidecars.descriptionURL,
            let text = readText(descriptionURL, maxBytes: 1_000_000) {
             about = String(text.prefix(Metadata.maxDescriptionCharacters))
         }
-
-        let title: String
-        if let parsedTitle = parsed?.title, !parsedTitle.isEmpty {
-            title = parsedTitle
-        } else {
-            title = Metadata.titleFromFilename(filename)
+        if about.isEmpty, let embedded = container.videoDescription {
+            about = embedded
         }
-        let videoID = parsed?.videoID ?? Metadata.videoID(fromFilename: filename)
-        var webpage = parsed?.webpageURL
+
+        let title = nonempty(parsed?.title) ?? nonempty(container.title) ?? Metadata.titleFromFilename(filename)
+        let videoID = parsed?.videoID
+            ?? Metadata.videoID(fromFilename: filename)
+            ?? container.webpageURL.flatMap(SearchQuery.youtubeID(in:))
+        var webpage = nonempty(parsed?.webpageURL) ?? container.webpageURL
         if webpage == nil, let videoID, Metadata.isYouTubeExtractor(parsed?.extractor) {
             webpage = "https://www.youtube.com/watch?v=\(videoID)"
         }
@@ -351,10 +353,10 @@ public enum LibraryScanner {
             fileMTime: fileMTime,
             infoMTime: sidecars.infoMTime,
             infoSize: sidecars.infoSize,
-            duration: parsed?.duration,
-            uploader: parsed?.uploader ?? "",
-            channel: parsed?.channel ?? "",
-            uploadDate: parsed?.uploadDate,
+            duration: parsed?.duration ?? container.duration,
+            uploader: nonempty(parsed?.uploader) ?? nonempty(container.artist) ?? "",
+            channel: nonempty(parsed?.channel) ?? nonempty(container.channel) ?? nonempty(container.artist) ?? "",
+            uploadDate: parsed?.uploadDate ?? container.uploadDate,
             videoDescription: about,
             videoID: videoID,
             webpageURL: webpage,
@@ -363,8 +365,15 @@ public enum LibraryScanner {
             playlist: parsed?.playlist ?? "",
             viewCount: parsed?.viewCount,
             thumbnailPath: sidecars.thumbnailURL.map { LibraryPath.normalize($0.path) },
-            hasInfoJSON: parsed != nil
+            hasInfoJSON: parsed != nil,
+            metadataVersion: ContainerTags.metadataVersion
         )
+    }
+
+    private static func nonempty(_ text: String?) -> String? {
+        guard let text else { return nil }
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? nil : trimmed
     }
 
     private static func readText(_ url: URL, maxBytes: Int) -> String? {
@@ -376,7 +385,8 @@ public enum LibraryScanner {
     }
 
     private static func same(_ lhs: FileFingerprint, _ rhs: FileFingerprint) -> Bool {
-        lhs.fileSize == rhs.fileSize
+        lhs.metadataVersion == rhs.metadataVersion
+            && lhs.fileSize == rhs.fileSize
             && lhs.infoSize == rhs.infoSize
             && abs(lhs.fileMTime - rhs.fileMTime) < 0.001
             && abs(lhs.infoMTime - rhs.infoMTime) < 0.001

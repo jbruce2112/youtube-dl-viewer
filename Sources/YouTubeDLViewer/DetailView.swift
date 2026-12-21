@@ -35,7 +35,7 @@ struct DetailView: View {
             Text("A local index for a big folder")
                 .font(.title3.weight(.semibold))
             Text("Finder spends a long time drawing a folder full of videos. This app lists it when you ask, saves the index on this Mac, and opens that saved list the next time.")
-            Text("Search covers filenames, titles, channels, descriptions, and tags. Play opens the file in VLC, or in whichever app you pick in Settings.")
+            Text("Search covers filenames, titles, channels, descriptions, and tags. Play opens the file in VLC, or in whichever app you pick in Settings. When VLC is the player, the next launch resumes where you stopped.")
             Text("Titles and descriptions come from the .info.json files yt-dlp writes next to each video (--write-info-json). A .description file is used when that's all you have.")
                 .foregroundStyle(.secondary)
         }
@@ -72,10 +72,18 @@ struct DetailView: View {
                     .textSelection(.enabled)
                     .frame(maxWidth: .infinity, alignment: .leading)
 
+                if let fraction = detail.progressFraction, detail.watchStatus != .unwatched {
+                    ProgressView(value: fraction)
+                        .help(progressText(detail))
+                }
+                Text(progressText(detail))
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+
                 actionRow(detail)
 
                 if !detail.hasInfoJSON {
-                    Text("No .info.json beside this file. Filename search still works. yt-dlp writes titles, channels, and descriptions with --write-info-json.")
+                    Text("No .info.json beside this file. Channel, date, duration, and description are read from the file header. yt-dlp writes a richer sidecar with --write-info-json.")
                         .font(.callout)
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
@@ -143,30 +151,57 @@ struct DetailView: View {
     }
 
     private func actionRow(_ detail: VideoDetail) -> some View {
-        HStack(spacing: 8) {
-            Button {
-                model.playSelected()
-            } label: {
-                Label("Play", systemImage: "play.fill")
-            }
-            .buttonStyle(.borderedProminent)
-
-            Button {
-                model.revealSelected()
-            } label: {
-                Label("Finder", systemImage: "folder")
-            }
-
-            if let raw = detail.webpageURL, let url = URL(string: raw) {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 8) {
                 Button {
-                    model.openYouTube(url)
+                    model.playSelected()
                 } label: {
-                    Label(sourceButtonTitle(url), systemImage: "arrow.up.right.square")
+                    Label(detail.resumePosition > 0 ? "Resume" : "Play", systemImage: "play.fill")
                 }
-                Button("Copy Link") {
-                    model.copy(raw)
+                .buttonStyle(.borderedProminent)
+
+                if detail.resumePosition > 0 {
+                    Button("Play from Start") { model.playSelected(fromStart: true) }
+                }
+
+                Button {
+                    model.revealSelected()
+                } label: {
+                    Label("Finder", systemImage: "folder")
+                }
+
+                if let raw = detail.webpageURL, let url = URL(string: raw) {
+                    Button {
+                        model.openYouTube(url)
+                    } label: {
+                        Label(sourceButtonTitle(url), systemImage: "arrow.up.right.square")
+                    }
                 }
             }
+            HStack(spacing: 8) {
+                if detail.watchStatus == .watched {
+                    Button("Mark as Unwatched") { model.mark([detail.id], watched: false) }
+                } else {
+                    Button("Mark as Watched") { model.mark([detail.id], watched: true) }
+                }
+                if let raw = detail.webpageURL {
+                    Button("Copy Link") { model.copy(raw) }
+                }
+            }
+        }
+    }
+
+    private func progressText(_ detail: VideoDetail) -> String {
+        switch detail.watchStatus {
+        case .unwatched:
+            return "Unwatched"
+        case .watched:
+            return "Watched"
+        case .inProgress:
+            if let duration = detail.duration, duration > 0 {
+                return "In progress · \(Format.duration(detail.watchPosition)) of \(Format.duration(duration))"
+            }
+            return "In progress · \(Format.duration(detail.watchPosition))"
         }
     }
 

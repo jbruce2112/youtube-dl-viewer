@@ -33,8 +33,48 @@ public struct VideoListRow: Identifiable, Sendable {
     public let sizeSort: Int64
     public let videoID: String?
     public let webpageURL: String?
+    public var watchStatus: WatchStatus
+    public var watchPosition: TimeInterval
+    public let thumbnailPath: String?
     public let titleSort: FinderString
     public let channelSort: FinderString
+
+    public var progressLabel: String {
+        switch watchStatus {
+        case .unwatched: "—"
+        case .inProgress: Format.duration(watchPosition)
+        case .watched: "Watched"
+        }
+    }
+
+    /// Unwatched, then in-progress by fraction, then watched.
+    public var progressSort: Double {
+        switch watchStatus {
+        case .unwatched:
+            0
+        case .inProgress:
+            durationSort > 0 ? 1 + min(watchPosition / durationSort, 0.999) : 1
+        case .watched:
+            3
+        }
+    }
+
+    public var resumePosition: TimeInterval {
+        WatchProgress(status: watchStatus, position: watchPosition, updatedAt: nil).resumePosition
+    }
+
+    /// Fraction of the file that has been played, when the duration is known.
+    public var progressFraction: Double? {
+        switch watchStatus {
+        case .unwatched:
+            return nil
+        case .watched:
+            return 1
+        case .inProgress:
+            guard durationSort > 0 else { return nil }
+            return min(max(watchPosition / durationSort, 0), 1)
+        }
+    }
 
     public static func make(
         id: Int64,
@@ -48,7 +88,10 @@ public struct VideoListRow: Identifiable, Sendable {
         duration: Double?,
         fileSize: Int64,
         videoID: String?,
-        webpageURL: String?
+        webpageURL: String?,
+        watchStatus: WatchStatus,
+        watchPosition: TimeInterval,
+        thumbnailPath: String?
     ) -> VideoListRow {
         let displayChannel = Metadata.preferredChannel(channel: channel, uploader: uploader)
         let date = Format.sortDate(uploadDate: uploadDate, fileMTime: fileMTime)
@@ -67,6 +110,9 @@ public struct VideoListRow: Identifiable, Sendable {
             sizeSort: fileSize,
             videoID: videoID,
             webpageURL: webpageURL,
+            watchStatus: watchStatus,
+            watchPosition: watchPosition,
+            thumbnailPath: thumbnailPath,
             titleSort: FinderString(title),
             channelSort: FinderString(displayChannel)
         )
@@ -95,6 +141,24 @@ public struct VideoDetail: Identifiable, Sendable {
     public let viewCount: Int64?
     public let thumbnailPath: String?
     public let hasInfoJSON: Bool
+    public var watchStatus: WatchStatus
+    public var watchPosition: TimeInterval
+
+    public var resumePosition: TimeInterval {
+        WatchProgress(status: watchStatus, position: watchPosition, updatedAt: nil).resumePosition
+    }
+
+    public var progressFraction: Double? {
+        switch watchStatus {
+        case .unwatched:
+            return nil
+        case .watched:
+            return 1
+        case .inProgress:
+            guard let duration, duration > 0 else { return nil }
+            return min(max(watchPosition / duration, 0), 1)
+        }
+    }
 }
 
 struct FileFingerprint: Equatable, Sendable {
@@ -102,6 +166,7 @@ struct FileFingerprint: Equatable, Sendable {
     var fileMTime: TimeInterval
     var infoMTime: TimeInterval
     var infoSize: Int64
+    var metadataVersion: Int
 }
 
 struct IndexedFile: Sendable {
@@ -127,6 +192,7 @@ struct IndexedFile: Sendable {
     var viewCount: Int64?
     var thumbnailPath: String?
     var hasInfoJSON: Bool
+    var metadataVersion: Int
 }
 
 public struct ScanProgress: Sendable, Equatable {

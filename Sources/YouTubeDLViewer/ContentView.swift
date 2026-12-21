@@ -28,6 +28,12 @@ struct ContentView: View {
         .onChange(of: model.searchScope) { _, _ in
             model.searchChanged()
         }
+        .onChange(of: model.watchFilter) { _, _ in
+            model.watchFilterChanged()
+        }
+        .onChange(of: model.layout) { _, _ in
+            model.layoutChanged()
+        }
         .onChange(of: model.selection) { _, newValue in
             Task { await model.selectionChanged(newValue) }
         }
@@ -58,14 +64,20 @@ struct ContentView: View {
             }
             Group {
                 switch model.listPresentation {
-                case .table:
-                    VideoTable(model: model)
+                case .videos:
+                    if model.layout == .grid {
+                        VideoGrid(model: model)
+                    } else {
+                        VideoTable(model: model)
+                    }
                 case .welcome:
                     welcome
                 case .scanning:
                     scanning
                 case .noMatches:
                     ContentUnavailableView.search(text: model.searchText)
+                case .filteredEmpty:
+                    filteredEmpty
                 case .noVideos:
                     noVideos
                 }
@@ -121,6 +133,16 @@ struct ContentView: View {
         }
     }
 
+    private var filteredEmpty: some View {
+        ContentUnavailableView {
+            Label(model.watchFilter.label, systemImage: "line.3.horizontal.decrease.circle")
+        } description: {
+            Text("Nothing in the library matches this filter. \(Format.decimal(Int64(model.libraryCount))) videos are indexed.")
+        } actions: {
+            Button("Show All") { model.watchFilter = .all }
+        }
+    }
+
     private var statusBar: some View {
         HStack(spacing: 12) {
             if model.isScanning {
@@ -172,13 +194,31 @@ struct ContentView: View {
                 .disabled(model.folderURL == nil)
             }
         }
+        ToolbarItemGroup(placement: .automatic) {
+            Picker("Show", selection: $model.watchFilter) {
+                ForEach(WatchFilter.allCases, id: \.self) { filter in
+                    Text(filter.label).tag(filter)
+                }
+            }
+            .pickerStyle(.menu)
+            .help("Filter by watch state")
+            .disabled(model.folderURL == nil)
+
+            Picker("Layout", selection: $model.layout) {
+                Label("List", systemImage: "list.bullet").tag(LibraryLayout.list)
+                Label("Grid", systemImage: "square.grid.2x2").tag(LibraryLayout.grid)
+            }
+            .pickerStyle(.segmented)
+            .help("List or thumbnail grid")
+            .disabled(model.folderURL == nil)
+        }
         ToolbarItem(placement: .primaryAction) {
             Button {
                 model.playSelected()
             } label: {
-                Label("Play", systemImage: "play.fill")
+                Label(model.playTitle, systemImage: "play.fill")
             }
-            .help("Open the selected video")
+            .help(model.playTitle == "Resume" ? "Resume the selected video" : "Open the selected video")
             .disabled(model.selection.isEmpty)
         }
     }
@@ -195,6 +235,11 @@ struct VideoTable: View {
                     .help(row.filename)
             }
             .width(min: 200, ideal: 360)
+
+            TableColumn("Progress", value: \.progressSort) { row in
+                progressCell(row)
+            }
+            .width(min: 72, ideal: 96, max: 120)
 
             TableColumn("Channel", value: \.channelSort) { row in
                 Text(row.channel.isEmpty ? "—" : row.channel)
@@ -241,7 +286,10 @@ struct VideoTable: View {
             Button("Rescan Archive") { model.rescan() }
                 .disabled(model.folderURL == nil || model.isScanning)
         } else {
-            Button("Play") { model.open(ids: ids, playerID: model.preferredPlayerID) }
+            Button(playLabel(for: ids)) { model.open(ids: ids, playerID: model.preferredPlayerID) }
+            if ids.count == 1, model.rows.first(where: { $0.id == ids.first })?.resumePosition ?? 0 > 0 {
+                Button("Play from Start") { model.open(ids: ids, playerID: model.preferredPlayerID, fromStart: true) }
+            }
             Button("Open with Default App") { model.open(ids: ids, playerID: "system") }
             Menu("Open With") {
                 ForEach(Players.options().filter { $0.id != "system" }) { player in
@@ -250,6 +298,9 @@ struct VideoTable: View {
                 Divider()
                 Button("Choose App…") { model.chooseAppAndOpen(ids: ids) }
             }
+            Divider()
+            Button("Mark as Watched") { model.mark(ids, watched: true) }
+            Button("Mark as Unwatched") { model.mark(ids, watched: false) }
             Divider()
             Button("Reveal in Finder") { model.reveal(ids: ids) }
             if let url = model.youtubeURL(for: ids) {
@@ -260,11 +311,189 @@ struct VideoTable: View {
         }
     }
 
+    @ViewBuilder
+    private func progressCell(_ row: VideoListRow) -> some View {
+        switch row.watchStatus {
+        case .unwatched:
+            Text("—")
+                .foregroundStyle(.tertiary)
+        case .inProgress:
+            Text(row.progressLabel)
+                .monospacedDigit()
+                .foregroundStyle(.secondary)
+                .help("Stopped at \(row.progressLabel)")
+        case .watched:
+            Image(systemName: "checkmark")
+                .foregroundStyle(.secondary)
+                .help("Watched")
+        }
+    }
+
+    private func playLabel(for ids: Set<Int64>) -> String {
+        guard ids.count == 1,
+              let id = ids.first,
+              let row = model.rows.first(where: { $0.id == id }),
+              row.resumePosition > 0
+        else { return "Play" }
+        return "Resume"
+    }
+
     private func sourceMenuTitle(_ url: URL) -> String {
         let host = url.host?.lowercased() ?? ""
         if host.contains("youtube") || host.contains("youtu.be") {
             return "Open on YouTube"
         }
         return "Open Source Video"
+    }
+}
+
+struct VideoGrid: View {
+    @Bindable var model: LibraryModel
+
+    private let columns = [GridItem(.adaptive(minimum: 220, maximum: 300), spacing: 16)]
+
+    var body: some View {
+        ScrollView {
+            LazyVGrid(columns: columns, spacing: 16) {
+                ForEach(model.rows) { row in
+                    VideoGridCard(row: row, selected: model.selection.contains(row.id))
+                        .onTapGesture(count: 2) {
+                            model.open(ids: [row.id], playerID: model.preferredPlayerID)
+                        }
+                        .onTapGesture {
+                            select(row.id)
+                        }
+                        .contextMenu {
+                            gridMenu(row)
+                        }
+                }
+            }
+            .padding(16)
+        }
+    }
+
+    private func select(_ id: Int64) {
+        if NSEvent.modifierFlags.contains(.command) {
+            if model.selection.contains(id) {
+                model.selection.remove(id)
+            } else {
+                model.selection.insert(id)
+            }
+        } else {
+            model.selection = [id]
+        }
+    }
+
+    @ViewBuilder
+    private func gridMenu(_ row: VideoListRow) -> some View {
+        let ids = model.selection.contains(row.id) && model.selection.count > 1 ? model.selection : [row.id]
+        Button(row.resumePosition > 0 && ids.count == 1 ? "Resume" : "Play") {
+            model.open(ids: ids, playerID: model.preferredPlayerID)
+        }
+        if ids.count == 1, row.resumePosition > 0 {
+            Button("Play from Start") {
+                model.open(ids: ids, playerID: model.preferredPlayerID, fromStart: true)
+            }
+        }
+        Divider()
+        Button("Mark as Watched") { model.mark(ids, watched: true) }
+        Button("Mark as Unwatched") { model.mark(ids, watched: false) }
+        Divider()
+        Button("Reveal in Finder") { model.reveal(ids: ids) }
+        if let url = model.youtubeURL(for: ids) {
+            Button("Open on YouTube") { model.openYouTube(url) }
+        }
+    }
+}
+
+private struct VideoGridCard: View {
+    var row: VideoListRow
+    var selected: Bool
+    @State private var image: NSImage?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            ZStack(alignment: .bottom) {
+                thumbnail
+                    .frame(maxWidth: .infinity)
+                    .aspectRatio(16 / 9, contentMode: .fill)
+                    .frame(maxWidth: .infinity)
+                    .clipped()
+                    .background(Color(nsColor: .controlBackgroundColor))
+                    .clipShape(RoundedRectangle(cornerRadius: 8))
+                if let fraction = row.progressFraction, row.watchStatus == .inProgress {
+                    ProgressView(value: fraction)
+                        .padding(.horizontal, 8)
+                        .padding(.bottom, 6)
+                }
+                if row.watchStatus == .watched {
+                    Image(systemName: "checkmark.circle.fill")
+                        .symbolRenderingMode(.palette)
+                        .foregroundStyle(.white, .black.opacity(0.55))
+                        .font(.title3)
+                        .padding(8)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
+                }
+            }
+            Text(row.title)
+                .font(.callout.weight(.medium))
+                .lineLimit(2)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            HStack {
+                Text(row.channel.isEmpty ? row.filename : row.channel)
+                    .lineLimit(1)
+                Spacer(minLength: 8)
+                Text(row.watchStatus == .unwatched ? row.durationLabel : row.progressLabel)
+                    .monospacedDigit()
+            }
+            .font(.caption)
+            .foregroundStyle(.secondary)
+        }
+        .padding(8)
+        .background(selected ? Color.accentColor.opacity(0.16) : Color.clear, in: RoundedRectangle(cornerRadius: 12))
+        .overlay {
+            RoundedRectangle(cornerRadius: 12)
+                .strokeBorder(selected ? Color.accentColor : Color.clear, lineWidth: 2)
+        }
+        .contentShape(RoundedRectangle(cornerRadius: 12))
+        .task(id: row.thumbnailPath) {
+            image = await ThumbnailCache.shared.image(at: row.thumbnailPath)
+        }
+    }
+
+    @ViewBuilder
+    private var thumbnail: some View {
+        if let image {
+            Image(nsImage: image)
+                .resizable()
+                .scaledToFill()
+        } else {
+            Image(systemName: "film")
+                .font(.largeTitle)
+                .foregroundStyle(.tertiary)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+    }
+}
+
+@MainActor
+private final class ThumbnailCache {
+    static let shared = ThumbnailCache()
+    private let cache = NSCache<NSString, NSImage>()
+
+    init() {
+        cache.countLimit = 300
+    }
+
+    func image(at path: String?) async -> NSImage? {
+        guard let path, !path.isEmpty else { return nil }
+        let key = path as NSString
+        if let hit = cache.object(forKey: key) { return hit }
+        let data = await Task.detached(priority: .utility) {
+            try? Data(contentsOf: URL(fileURLWithPath: path))
+        }.value
+        guard let data, let image = NSImage(data: data) else { return nil }
+        cache.setObject(image, forKey: key)
+        return image
     }
 }
