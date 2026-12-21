@@ -90,6 +90,10 @@ struct SettingsScreen: View {
                     Text("Videos in this folder play from the share.")
                         .font(.callout)
                         .foregroundStyle(.secondary)
+                } else if model.playbackArchiveRoot() != nil {
+                    Text("Videos play from the server recorded for this archive. Save a username and password if the share asks for one.")
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
                 } else if !model.smbArchiveRoot.isEmpty, model.indexRoot != nil {
                     Text("This address is saved for another folder. Save it again to use it here.")
                         .font(.callout)
@@ -249,8 +253,8 @@ struct SettingsScreen: View {
 
     private var playbackFooter: String {
         var text = playbackChoices.isEmpty
-            ? "Open this archive on the Mac once. The phone then lists the server for that folder. The password stays on this iPhone."
-            : "Pick the server that has this archive. Playback reads each video from that share as it plays. The password stays on this iPhone."
+            ? "Open this archive on the Mac once. The phone then plays from that server. Add a username and password if the share asks for one. The password stays on this iPhone."
+            : "Videos play from this server. A saved username and password are used when the share asks for them. The password stays on this iPhone."
         if model.smbPasswordIsSet {
             text += " Leave the password blank to keep the one already saved."
         }

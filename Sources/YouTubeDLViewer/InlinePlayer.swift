@@ -136,12 +136,17 @@ struct InlinePlayerPane: View {
     var viewer: InlineViewer
     var fullScreen = false
     var onFullScreen: () -> Void
-    var onClose: (() -> Void)?
     @State private var scrub: Double = 0
     @State private var scrubbing = false
+    @State private var hovering = false
+
+    /// On the picture while paused, and while the pointer is over it during playback.
+    private var showsControls: Bool {
+        scrubbing || hovering || viewer.playbackError != nil || !viewer.player.isPlaybackRequestedActive
+    }
 
     var body: some View {
-        VStack(spacing: 8) {
+        ZStack(alignment: .bottom) {
             VideoView(viewer.player)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .background(.black)
@@ -150,12 +155,29 @@ struct InlinePlayerPane: View {
                         .contentShape(Rectangle())
                         .onTapGesture(count: 2) { onFullScreen() }
                 }
-            controls
-            if let playbackError = viewer.playbackError {
-                Text(playbackError)
-                    .font(.callout)
-                    .foregroundStyle(.red)
-                    .frame(maxWidth: .infinity, alignment: .leading)
+            VStack(alignment: .leading, spacing: 6) {
+                if let playbackError = viewer.playbackError {
+                    Text(playbackError)
+                        .font(.callout)
+                        .foregroundStyle(.red)
+                        .padding(.horizontal, 10)
+                }
+                controls
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 8)
+                    .background(.black.opacity(0.62), in: RoundedRectangle(cornerRadius: 10))
+                    .padding(.horizontal, 10)
+                    .padding(.bottom, fullScreen ? 16 : 10)
+            }
+            .opacity(showsControls ? 1 : 0)
+            .allowsHitTesting(showsControls)
+            .accessibilityHidden(!showsControls)
+            .animation(.easeOut(duration: 0.18), value: showsControls)
+        }
+        .onContinuousHover { phase in
+            hovering = switch phase {
+            case .active: true
+            default: false
             }
         }
     }
@@ -204,11 +226,12 @@ struct InlinePlayerPane: View {
                     viewer.seek(to: scrub)
                 }
             }
+            .tint(.white)
             .disabled(length <= 0)
 
             Text(Format.duration(length > 0 ? length : nil))
                 .font(.caption.monospacedDigit())
-                .foregroundStyle(fullScreen ? Color.white.opacity(0.75) : Color.secondary)
+                .foregroundStyle(.white.opacity(0.75))
                 .frame(width: 52, alignment: .leading)
 
             Button(action: onFullScreen) {
@@ -219,22 +242,8 @@ struct InlinePlayerPane: View {
             .buttonStyle(.borderless)
             .help(fullScreen ? "Leave full screen" : "Full screen")
             .accessibilityLabel(fullScreen ? "Leave full screen" : "Full screen")
-
-            Button {
-                if let onClose {
-                    onClose()
-                } else {
-                    viewer.stop()
-                }
-            } label: {
-                Image(systemName: "xmark")
-            }
-            .buttonStyle(.borderless)
-            .help("Close the player")
         }
-        .foregroundStyle(fullScreen ? Color.white : Color.primary)
-        .padding(.horizontal, 8)
-        .padding(.bottom, fullScreen ? 12 : 0)
+        .foregroundStyle(.white)
     }
 }
 

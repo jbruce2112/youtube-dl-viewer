@@ -25,15 +25,9 @@ struct LibraryScreen: View {
                 )
             case .filteredEmpty:
                 ContentUnavailableView {
-                    Label(
-                        model.favoritesOnly && model.watchFilter == .all && model.collectionTag == nil
-                            ? "No Favorites" : "Nothing in This Filter",
-                        systemImage: model.favoritesOnly ? "heart" : "line.3.horizontal.decrease.circle"
-                    )
+                    Label(filteredEmptyTitle, systemImage: filteredEmptySymbol)
                 } description: {
-                    Text(model.favoritesOnly && model.watchFilter == .all && model.collectionTag == nil
-                         ? "Favorite a video and it shows up here."
-                         : "No videos match the current collection, favorites, or watch filter.")
+                    Text(filteredEmptyDetail)
                 } actions: {
                     Button("Show All") { model.clearFilters() }
                 }
@@ -66,7 +60,34 @@ struct LibraryScreen: View {
         .onChange(of: model.searchScope) { _, _ in model.searchChanged() }
         .onChange(of: model.watchFilter) { _, _ in model.watchFilterChanged() }
         .onChange(of: model.favoritesOnly) { _, _ in model.favoritesChanged() }
+        .onChange(of: model.recentOnly) { _, _ in model.recentChanged() }
         .toolbar { toolbar }
+    }
+
+    private var recentEmpty: Bool {
+        model.recentOnly && model.watchFilter == .all && model.collectionTag == nil
+    }
+
+    private var favoritesEmpty: Bool {
+        model.favoritesOnly && model.watchFilter == .all && model.collectionTag == nil
+    }
+
+    private var filteredEmptyTitle: String {
+        if recentEmpty { return "No Recent Videos" }
+        if favoritesEmpty { return "No Favorites" }
+        return "Nothing in This Filter"
+    }
+
+    private var filteredEmptySymbol: String {
+        if model.recentOnly { return "clock" }
+        if model.favoritesOnly { return "heart" }
+        return "line.3.horizontal.decrease.circle"
+    }
+
+    private var filteredEmptyDetail: String {
+        if recentEmpty { return "Play a video and it shows up here." }
+        if favoritesEmpty { return "Favorite a video and it shows up here." }
+        return "No videos match the current collection, favorites, recent views, or watch filter."
     }
 
     @ViewBuilder

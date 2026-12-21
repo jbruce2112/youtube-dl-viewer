@@ -16,6 +16,11 @@ public actor LibraryStore {
         connection.close()
     }
 
+    /// Writes a file-provider index back to the shared folder. A local index has nothing to copy.
+    public func flush() throws {
+        try connection.publishMirror()
+    }
+
     public func count() throws -> Int {
         Int(try connection.queryInt64("SELECT COUNT(*) FROM videos"))
     }
@@ -32,7 +37,8 @@ public actor LibraryStore {
         scope: SearchScope,
         watch: WatchFilter = .all,
         collection: String? = nil,
-        favoritesOnly: Bool = false
+        favoritesOnly: Bool = false,
+        recentOnly: Bool = false
     ) throws -> [VideoListRow] {
         let match = SearchQuery.matchExpression(for: rawQuery, scope: scope)
         var conditions: [String] = []
@@ -52,21 +58,35 @@ public actor LibraryStore {
         if favoritesOnly {
             conditions.append("f.video_id IS NOT NULL")
         }
+        if recentOnly {
+            conditions.append("r.video_id IS NOT NULL")
+        }
         if collection != nil {
             conditions.append(
                 "v.id IN (SELECT video_id FROM video_tag WHERE tag = ? AND source = 'model')"
             )
         }
         let whereSQL = conditions.isEmpty ? "" : "WHERE " + conditions.joined(separator: " AND ")
+        let joins = """
+        LEFT JOIN watch w ON w.video_id = v.id
+        LEFT JOIN favorite f ON f.video_id = v.id
+        LEFT JOIN recent_view r ON r.video_id = v.id
+        """
         let from = match == nil
-            ? "FROM videos v LEFT JOIN watch w ON w.video_id = v.id LEFT JOIN favorite f ON f.video_id = v.id"
+            ? "FROM videos v\n\(joins)"
             : """
             FROM videos_fts
             JOIN videos v ON v.id = videos_fts.rowid
-            LEFT JOIN watch w ON w.video_id = v.id
-            LEFT JOIN favorite f ON f.video_id = v.id
+            \(joins)
             """
-        let order = match == nil ? "ORDER BY v.file_mtime DESC, v.path" : "ORDER BY bm25(videos_fts), v.path"
+        let order: String
+        if recentOnly {
+            order = "ORDER BY r.viewed_at DESC, v.path"
+        } else if match == nil {
+            order = "ORDER BY v.file_mtime DESC, v.path"
+        } else {
+            order = "ORDER BY bm25(videos_fts), v.path"
+        }
         let sql = """
         SELECT \(Self.listColumns)
         \(from)
@@ -117,6 +137,7 @@ public actor LibraryStore {
             .split(separator: "\n", omittingEmptySubsequences: true)
             .map(String.init)
         let tags = mergeTags(storedTags, try displayTags(videoID: id))
+        let subjects = try modelSubjects(videoID: id)
         return VideoDetail(
             id: statement.columnInt(0) ?? id,
             path: statement.columnString(1) ?? "",
@@ -135,6 +156,7 @@ public actor LibraryStore {
             webpageURL: statement.columnString(14),
             extractor: statement.columnString(15),
             tags: tags,
+            subjects: subjects,
             playlist: statement.columnString(17) ?? "",
             viewCount: statement.columnInt(18),
             thumbnailPath: statement.columnString(19),
@@ -209,6 +231,32 @@ public actor LibraryStore {
 
     public func favoriteCount() throws -> Int {
         Int(try connection.queryInt64("SELECT COUNT(*) FROM favorite"))
+    }
+
+    /// Remembers that this video was played. The newest 100 stay.
+    public func recordView(videoID: Int64, at: Date = Date()) throws {
+        let statement = try connection.prepare(
+            """
+            INSERT INTO recent_view (video_id, viewed_at)
+            VALUES (?, ?)
+            ON CONFLICT(video_id) DO UPDATE SET viewed_at = excluded.viewed_at
+            """
+        )
+        statement.bind(1, videoID)
+        statement.bind(2, at.timeIntervalSince1970)
+        try statement.stepDone()
+        try connection.exec(
+            """
+            DELETE FROM recent_view
+            WHERE video_id NOT IN (
+                SELECT video_id FROM recent_view ORDER BY viewed_at DESC LIMIT 100
+            )
+            """
+        )
+    }
+
+    public func recentCount() throws -> Int {
+        Int(try connection.queryInt64("SELECT COUNT(*) FROM recent_view"))
     }
 
     func fingerprints() throws -> [String: FileFingerprint] {
@@ -336,6 +384,7 @@ public actor LibraryStore {
         try connection.exec("DELETE FROM videos WHERE path NOT IN (SELECT path FROM temp.seen_paths)")
         try connection.exec("DELETE FROM watch WHERE video_id NOT IN (SELECT id FROM videos)")
         try connection.exec("DELETE FROM favorite WHERE video_id NOT IN (SELECT id FROM videos)")
+        try connection.exec("DELETE FROM recent_view WHERE video_id NOT IN (SELECT id FROM videos)")
         try connection.exec("DELETE FROM video_tag WHERE video_id NOT IN (SELECT id FROM videos)")
         try connection.exec("DELETE FROM tag_fetch WHERE video_id NOT IN (SELECT id FROM videos)")
         try connection.exec("DELETE FROM model_assignment WHERE video_id NOT IN (SELECT id FROM videos)")
@@ -606,6 +655,25 @@ public actor LibraryStore {
         return tags
     }
 
+    private func modelSubjects(videoID: Int64) throws -> [DetailSubject] {
+        let statement = try connection.prepare(
+            """
+            SELECT tag, MIN(display) FROM video_tag
+            WHERE video_id = ? AND source = 'model'
+            GROUP BY tag
+            ORDER BY MIN(display)
+            """
+        )
+        statement.bind(1, videoID)
+        var subjects: [DetailSubject] = []
+        while try statement.step() {
+            guard let tag = statement.columnString(0), !tag.isEmpty else { continue }
+            let name = statement.columnString(1) ?? tag
+            subjects.append(DetailSubject(tag: tag, name: name.isEmpty ? tag : name))
+        }
+        return subjects
+    }
+
     private func displayTags(videoID: Int64) throws -> [String] {
         let statement = try connection.prepare(
             """
@@ -647,7 +715,7 @@ public actor LibraryStore {
     v.id, v.path, v.filename, v.title, v.uploader, v.channel, v.upload_date,
     v.file_mtime, v.duration, v.file_size, v.video_id, v.webpage_url,
     COALESCE(w.status, 'unwatched'), COALESCE(w.position, 0),
-    CASE WHEN f.video_id IS NULL THEN 0 ELSE 1 END, v.thumbnail_path
+    CASE WHEN f.video_id IS NULL THEN 0 ELSE 1 END, v.thumbnail_path, r.viewed_at
     """
 
     private static func readListRow(_ statement: Statement) -> VideoListRow {
@@ -667,7 +735,8 @@ public actor LibraryStore {
             watchStatus: WatchStatus(rawValue: statement.columnString(12) ?? "") ?? .unwatched,
             watchPosition: statement.columnDouble(13) ?? 0,
             isFavorite: (statement.columnInt(14) ?? 0) != 0,
-            thumbnailPath: statement.columnString(15)
+            thumbnailPath: statement.columnString(15),
+            viewedAt: statement.columnDouble(16)
         )
     }
 }
@@ -716,6 +785,9 @@ extension SQLiteConnection {
                 try exec("PRAGMA user_version = 6")
             }
         }
+        // Extra table on a version-6 index. Older apps ignore it, so the phone
+        // can still open a library this Mac has already played from.
+        try exec(Self.recentSchema)
     }
 
     private static let tagSchema = """
@@ -754,6 +826,15 @@ extension SQLiteConnection {
         video_id INTEGER PRIMARY KEY,
         updated_at REAL
     );
+    """
+
+    /// Last time a video was played. Kept off `videos` so playback does not rewrite the search index.
+    private static let recentSchema = """
+    CREATE TABLE IF NOT EXISTS recent_view (
+        video_id INTEGER PRIMARY KEY,
+        viewed_at REAL NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_recent_view_at ON recent_view(viewed_at);
     """
 
     /// Kept off `videos` so playback updates do not rewrite the search index.

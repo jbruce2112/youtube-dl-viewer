@@ -15,6 +15,7 @@ final class LibraryModel {
     var searchScope: SearchScope
     var watchFilter: WatchFilter
     var favoritesOnly: Bool
+    var recentOnly: Bool
     var layout: LibraryLayout
     var sortOrder: [KeyPathComparator<VideoListRow>] = [
         KeyPathComparator(\.dateSort, order: .reverse)
@@ -25,6 +26,7 @@ final class LibraryModel {
     var scanProgress: ScanProgress?
     var libraryCount = 0
     var favoriteCount = 0
+    var recentCount = 0
     var lastScan: Date?
     var statusBanner: String?
     var errorMessage: String?
@@ -75,7 +77,9 @@ final class LibraryModel {
         searchScope = SearchScope(rawValue: raw) ?? .all
         let filterRaw = UserDefaults.standard.string(forKey: "watchFilter") ?? WatchFilter.all.rawValue
         watchFilter = WatchFilter(rawValue: filterRaw) ?? .all
-        favoritesOnly = UserDefaults.standard.bool(forKey: "favoritesOnly")
+        let savedRecent = UserDefaults.standard.bool(forKey: "recentOnly")
+        favoritesOnly = savedRecent ? false : UserDefaults.standard.bool(forKey: "favoritesOnly")
+        recentOnly = savedRecent
         let layoutRaw = UserDefaults.standard.string(forKey: "libraryLayout") ?? LibraryLayout.list.rawValue
         layout = LibraryLayout(rawValue: layoutRaw) ?? .list
         apiKeyFromEnvironment = APIKeyStore.environmentKey() != nil
@@ -104,6 +108,9 @@ final class LibraryModel {
         if let collectionName {
             return "\(Format.decimal(Int64(rows.count))) in \(collectionName)"
         }
+        if recentOnly {
+            return "\(Format.decimal(Int64(rows.count))) recent"
+        }
         if favoritesOnly {
             return "\(Format.decimal(Int64(rows.count))) favorites"
         }
@@ -124,10 +131,16 @@ final class LibraryModel {
             return "Scanning… \(videos) videos · \(seen) items · \(scanProgress.currentFile)"
         }
         let trimmed = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !trimmed.isEmpty || watchFilter != .all || favoritesOnly {
+        if !trimmed.isEmpty || watchFilter != .all || favoritesOnly || recentOnly {
             let shown = Format.decimal(Int64(rows.count))
             let total = Format.decimal(Int64(libraryCount))
             if trimmed.isEmpty {
+                if recentOnly, watchFilter == .all {
+                    return "\(shown) recent · \(total) in the library"
+                }
+                if recentOnly {
+                    return "\(shown) recent · \(watchFilter.label.lowercased()) · \(total) in the library"
+                }
                 if favoritesOnly, watchFilter == .all {
                     return "\(shown) favorites · \(total) in the library"
                 }
@@ -137,6 +150,12 @@ final class LibraryModel {
                 return "\(shown) \(watchFilter.label.lowercased()) · \(total) in the library"
             }
             let noun = searchScope == .all ? "matches" : "\(searchScope.label.lowercased()) matches"
+            if recentOnly, watchFilter == .all {
+                return "\(shown) \(noun) · recent · \(total) in the library"
+            }
+            if recentOnly {
+                return "\(shown) \(noun) · recent · \(watchFilter.label.lowercased()) · \(total) in the library"
+            }
             if watchFilter == .all, !favoritesOnly {
                 return "\(shown) \(noun) · \(total) in the library"
             }
@@ -161,7 +180,7 @@ final class LibraryModel {
         if !rows.isEmpty { return .videos }
         if isScanning { return .scanning }
         if !searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return .noMatches }
-        if (collectionTag != nil || watchFilter != .all || favoritesOnly), libraryCount > 0 { return .filteredEmpty }
+        if (collectionTag != nil || watchFilter != .all || favoritesOnly || recentOnly), libraryCount > 0 { return .filteredEmpty }
         return .noVideos
     }
 
@@ -336,13 +355,20 @@ final class LibraryModel {
         scheduleReload()
     }
 
-    /// Clears the watch filter, the favorites view, and the open collection.
+    func recentChanged() {
+        UserDefaults.standard.set(recentOnly, forKey: "recentOnly")
+        scheduleReload()
+    }
+
+    /// Clears the watch filter, favorites, recent, and the open collection.
     func showEntireLibrary() {
         watchFilter = .all
         favoritesOnly = false
+        recentOnly = false
         collectionTag = nil
         UserDefaults.standard.set(watchFilter.rawValue, forKey: "watchFilter")
         UserDefaults.standard.set(false, forKey: "favoritesOnly")
+        UserDefaults.standard.set(false, forKey: "recentOnly")
         scheduleReload()
     }
 
@@ -351,6 +377,13 @@ final class LibraryModel {
     }
 
     func applySort() {
+        if recentOnly {
+            rows.sort { lhs, rhs in
+                if lhs.viewedSort == rhs.viewedSort { return lhs.id < rhs.id }
+                return lhs.viewedSort > rhs.viewedSort
+            }
+            return
+        }
         let comparators = sortOrder.isEmpty
             ? [KeyPathComparator(\VideoListRow.dateSort, order: .reverse)]
             : sortOrder
@@ -380,12 +413,35 @@ final class LibraryModel {
         let resume = resumeSeconds(for: [row.id], fromStart: fromStart)
         do {
             try viewer.play(url: url, resume: resume)
+            noteViewed([row.id])
         } catch {
             errorMessage = "Couldn't play that video."
         }
     }
 
+    /// The first id is the most recently viewed.
+    private func noteViewed(_ ids: [Int64]) {
+        guard !ids.isEmpty else { return }
+        Task {
+            guard let store else { return }
+            let now = Date()
+            do {
+                for (index, id) in ids.enumerated() {
+                    try await store.recordView(videoID: id, at: now.addingTimeInterval(-Double(index)))
+                }
+                if recentOnly {
+                    await reloadAndWait()
+                } else {
+                    recentCount = try await store.recentCount()
+                }
+            } catch {
+                errorMessage = error.localizedDescription
+            }
+        }
+    }
+
     func open(ids: Set<Int64>, playerID: String, fromStart: Bool = false) {
+        noteViewed(rows.filter { ids.contains($0.id) }.map(\.id))
         let urls = fileURLs(for: ids)
         let resume = resumeSeconds(for: ids, fromStart: fromStart)
         if playerID == "system" {
@@ -402,6 +458,7 @@ final class LibraryModel {
 
     func chooseAppAndOpen(ids: Set<Int64>) {
         guard let appURL = pickApplication() else { return }
+        noteViewed(rows.filter { ids.contains($0.id) }.map(\.id))
         open(urls: fileURLs(for: ids), appURL: appURL, resumeSeconds: resumeSeconds(for: ids, fromStart: false))
     }
 
@@ -944,10 +1001,12 @@ final class LibraryModel {
         let watch = watchFilter
         let collection = collectionTag
         let favorites = favoritesOnly
+        let recent = recentOnly
         guard let store else {
             rows = []
             libraryCount = 0
             favoriteCount = 0
+            recentCount = 0
             lastScan = nil
             return
         }
@@ -957,14 +1016,16 @@ final class LibraryModel {
                 scope: scope,
                 watch: watch,
                 collection: collection,
-                favoritesOnly: favorites
+                favoritesOnly: favorites,
+                recentOnly: recent
             )
             let count = try await store.count()
             let favoritesTotal = try await store.favoriteCount()
+            let recentTotal = try await store.recentCount()
             let info = try await store.scanInfo()
             guard token == libraryToken else { return }
             guard query == searchText, scope == searchScope, watch == watchFilter,
-                  collection == collectionTag, favorites == favoritesOnly else {
+                  collection == collectionTag, favorites == favoritesOnly, recent == recentOnly else {
                 reloadWanted = true
                 return
             }
@@ -972,6 +1033,7 @@ final class LibraryModel {
             applySort()
             libraryCount = count
             favoriteCount = favoritesTotal
+            recentCount = recentTotal
             lastScan = info.finishedAt
             pruneSelectionIfBrowsing()
         } catch {

@@ -95,7 +95,8 @@ struct MiniPlayer: View {
 
     private var miniStatus: String {
         if let playbackError = model.player.playbackError { return playbackError }
-        return model.player.player.isPlaybackRequestedActive ? "Playing" : "Paused"
+        let whereFrom = model.player.playsFromShare ? " from the share" : ""
+        return model.player.player.isPlaybackRequestedActive ? "Playing\(whereFrom)" : "Paused"
     }
 
     private var title: String {
@@ -137,6 +138,12 @@ struct PlayerControls: View {
                 ) { player.togglePaused() }
                 transportButton("goforward.10", "Forward 10 seconds") { player.skip(by: 10) }
                 Spacer(minLength: 8)
+                if player.playsFromShare {
+                    Text("Share")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                        .padding(.trailing, 8)
+                }
                 Text("\(Format.duration(scrubbing ? scrub : position)) / \(Format.duration(length > 0 ? length : nil))")
                     .font(.caption.monospacedDigit())
                     .foregroundStyle(.secondary)

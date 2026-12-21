@@ -20,15 +20,9 @@ struct RootView: View {
                 PhoneShell(model: model)
             }
         }
-        .fileImporter(
-            isPresented: Binding(
-                get: { model.folderRequest != nil },
-                set: { if !$0 { model.folderRequest = nil } }
-            ),
-            allowedContentTypes: [.folder],
-            allowsMultipleSelection: false,
-            onCompletion: model.completePick
-        )
+        .background {
+            FolderImporterPresenter(model: model)
+        }
         .sheet(isPresented: $model.showSettings) {
             NavigationStack {
                 SettingsScreen(model: model)
@@ -125,46 +119,45 @@ struct WelcomeView: View {
 
     var body: some View {
         NavigationStack {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 20) {
-                    Image(systemName: "play.rectangle.fill")
-                        .font(.system(size: 56))
-                        .foregroundStyle(.primary)
-                        .padding(.top, 12)
-                    Text("A library for the videos you keep")
-                        .font(.largeTitle.weight(.semibold))
-                    Text("Choose the folder of videos saved with yt-dlp. Search, collections, and playback all use the index, so opening the app does not walk the archive.")
-                    Text("To share watch progress and favorites with the Mac app, also choose that Mac's app-data folder. The video folder on this iPhone can live at a different path. The shared catalog keeps the archive's original path, and a rescan writes that path back.")
-                        .foregroundStyle(.secondary)
-                    VStack(spacing: 12) {
-                        Button {
-                            model.beginPick(.videos)
-                        } label: {
-                            Label("Choose Videos", systemImage: "folder")
-                                .frame(maxWidth: .infinity)
-                        }
-                        .buttonStyle(.borderedProminent)
-                        .controlSize(.large)
-
-                        Button {
-                            model.beginPick(.appData)
-                        } label: {
-                            Label("Choose Shared Index", systemImage: "externaldrive")
-                                .frame(maxWidth: .infinity)
-                        }
-                        .buttonStyle(.bordered)
-                        .controlSize(.large)
+            Form {
+                Section {
+                    Text("Choose the video folder, then choose where the index lives. The library opens after that.")
+                }
+                Section {
+                    Text(model.setupVideoURL?.path ?? model.setupFolderStatus ?? "Not chosen")
+                        .font(.callout)
+                        .foregroundStyle(model.setupVideoURL == nil ? .secondary : .primary)
+                        .textSelection(.enabled)
+                    Button("Choose Video Folder") { model.beginPick(.videos) }
+                } header: {
+                    Text("Videos")
+                } footer: {
+                    Text("This folder can sit at a different path than the one on the Mac. The shared catalog keeps the archive's original path.")
+                }
+                Section {
+                    Text(model.appDataIsDefault ? "On this iPhone" : model.appDataURL.path)
+                        .font(.callout)
+                        .foregroundStyle(model.appDataIsDefault ? .secondary : .primary)
+                        .textSelection(.enabled)
+                    Button(model.appDataIsDefault ? "Choose the Mac's App Data Folder" : "Choose a Different App Data Folder") {
+                        model.beginPick(.appData)
                     }
                     if !model.appDataIsDefault {
-                        Text("Shared index: \(model.appDataURL.path)")
-                            .font(.footnote)
-                            .foregroundStyle(.secondary)
-                            .textSelection(.enabled)
+                        Button("Use the Index on This iPhone") {
+                            Task { await model.useDeviceAppData() }
+                        }
                     }
+                } header: {
+                    Text("Index")
+                } footer: {
+                    Text("Watch progress, favorites, and recent videos are stored here. Choose the folder the Mac uses to share them, or leave the index on this iPhone.")
                 }
-                .padding(24)
-                .frame(maxWidth: 640, alignment: .leading)
-                .frame(maxWidth: .infinity)
+                Section {
+                    Button("Open Library") {
+                        Task { await model.openSetupLibrary() }
+                    }
+                    .disabled(model.setupVideoURL == nil)
+                }
             }
             .navigationTitle("YouTube DL Viewer")
             .toolbar {
@@ -178,6 +171,25 @@ struct WelcomeView: View {
                 }
             }
         }
+    }
+}
+
+/// A fresh importer each time. SwiftUI's folder picker ignores a second request on the same modifier.
+private struct FolderImporterPresenter: View {
+    @Bindable var model: LibraryModel
+
+    var body: some View {
+        Color.clear
+            .fileImporter(
+                isPresented: Binding(
+                    get: { model.folderRequest != nil },
+                    set: { model.setFolderImporterPresented($0) }
+                ),
+                allowedContentTypes: [.folder],
+                allowsMultipleSelection: false,
+                onCompletion: model.completePick
+            )
+            .id(model.folderPickerID)
     }
 }
 

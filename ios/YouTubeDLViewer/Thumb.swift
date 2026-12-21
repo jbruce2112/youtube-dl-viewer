@@ -1,6 +1,25 @@
 import ImageIO
+import os
 import SwiftUI
 import UIKit
+
+/// Playback and a grid of folder thumbnails share one network link. The gate stays off the main actor so a decode can wait without hopping back.
+private final class ThumbnailGate: @unchecked Sendable {
+    static let shared = ThumbnailGate()
+    private let readingPaused = OSAllocatedUnfairLock(initialState: false)
+    private let slots = DispatchSemaphore(value: 2)
+
+    func setReadingPaused(_ paused: Bool) {
+        readingPaused.withLock { $0 = paused }
+    }
+
+    func isPaused() -> Bool {
+        readingPaused.withLock { $0 }
+    }
+
+    func wait() { slots.wait() }
+    func signal() { slots.signal() }
+}
 
 @MainActor
 final class ThumbnailLoader {
@@ -9,6 +28,10 @@ final class ThumbnailLoader {
 
     init() {
         cache.countLimit = 400
+    }
+
+    static func setReadingPaused(_ paused: Bool) {
+        ThumbnailGate.shared.setReadingPaused(paused)
     }
 
     func image(at url: URL?, maxPixel: CGFloat) async -> UIImage? {
@@ -25,6 +48,11 @@ final class ThumbnailLoader {
     }
 
     nonisolated private static func decode(_ url: URL, maxPixel: CGFloat) -> CGImage? {
+        let gate = ThumbnailGate.shared
+        if gate.isPaused() { return nil }
+        gate.wait()
+        defer { gate.signal() }
+        if gate.isPaused() { return nil }
         let sourceOptions = [kCGImageSourceShouldCache: false] as CFDictionary
         guard let source = CGImageSourceCreateWithURL(url as CFURL, sourceOptions) else { return nil }
         let options = [

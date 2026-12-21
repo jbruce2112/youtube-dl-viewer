@@ -53,6 +53,9 @@ struct ContentView: View {
         .onChange(of: model.favoritesOnly) { _, _ in
             model.favoritesChanged()
         }
+        .onChange(of: model.recentOnly) { _, _ in
+            model.recentChanged()
+        }
         .onChange(of: model.collectionTag) { _, _ in
             model.collectionChanged()
         }
@@ -195,9 +198,18 @@ struct ContentView: View {
         }
     }
 
+    @ViewBuilder
     private var filteredEmpty: some View {
-        if model.favoritesOnly, model.collectionTag == nil, model.watchFilter == .all,
-           model.searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+        let searchIsEmpty = model.searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        if model.recentOnly, model.collectionTag == nil, model.watchFilter == .all, searchIsEmpty {
+            ContentUnavailableView {
+                Label("No Recent Videos", systemImage: "clock")
+            } description: {
+                Text("Play a video and it shows up here. \(Format.decimal(Int64(model.libraryCount))) videos are indexed.")
+            } actions: {
+                Button("Show All Videos") { model.showEntireLibrary() }
+            }
+        } else if model.favoritesOnly, model.collectionTag == nil, model.watchFilter == .all, searchIsEmpty {
             ContentUnavailableView {
                 Label("No Favorites", systemImage: "heart")
             } description: {
@@ -216,8 +228,8 @@ struct ContentView: View {
         } else {
             ContentUnavailableView {
                 Label(
-                    model.favoritesOnly ? "Favorites" : model.watchFilter.label,
-                    systemImage: model.favoritesOnly ? "heart" : "line.3.horizontal.decrease.circle"
+                    model.recentOnly ? "Recent" : (model.favoritesOnly ? "Favorites" : model.watchFilter.label),
+                    systemImage: model.recentOnly ? "clock" : (model.favoritesOnly ? "heart" : "line.3.horizontal.decrease.circle")
                 )
             } description: {
                 Text("Nothing in the library matches this filter. \(Format.decimal(Int64(model.libraryCount))) videos are indexed.")
@@ -314,6 +326,7 @@ struct ContentView: View {
                     model.favoritesOnly = false
                 } else {
                     model.favoritesOnly = true
+                    model.recentOnly = false
                     model.collectionTag = nil
                 }
             } label: {
@@ -396,45 +409,9 @@ struct VideoTable: View {
             .width(min: 72, ideal: 88, max: 120)
         }
         .contextMenu(forSelectionType: Int64.self) { ids in
-            tableMenu(ids)
+            LibrarySelectionMenu(model: model, ids: ids)
         } primaryAction: { ids in
             model.playInline(ids: ids)
-        }
-    }
-
-    @ViewBuilder
-    private func tableMenu(_ ids: Set<Int64>) -> some View {
-        if ids.isEmpty {
-            Button("Choose Archive Folder…") { model.chooseFolder() }
-            Button("Rescan Archive") { model.rescan() }
-                .disabled(model.folderURL == nil || model.isScanning)
-        } else {
-            Button(playLabel(for: ids)) { model.playInline(ids: ids) }
-            if ids.count == 1, model.rows.first(where: { $0.id == ids.first })?.resumePosition ?? 0 > 0 {
-                Button("Play from Start") { model.playInline(ids: ids, fromStart: true) }
-            }
-            Button("Open in External Player") { model.open(ids: ids, playerID: model.preferredPlayerID) }
-            Button("Open with Default App") { model.open(ids: ids, playerID: "system") }
-            Menu("Open With") {
-                ForEach(Players.options().filter { $0.id != "system" }) { player in
-                    Button(player.title) { model.open(ids: ids, playerID: player.id) }
-                }
-                Divider()
-                Button("Choose App…") { model.chooseAppAndOpen(ids: ids) }
-            }
-            Divider()
-            Button("Mark as Watched") { model.mark(ids, watched: true) }
-            Button("Mark as Unwatched") { model.mark(ids, watched: false) }
-            Button(allFavorited(ids) ? "Unfavorite" : "Favorite") {
-                model.setFavorite(ids, isFavorite: !allFavorited(ids))
-            }
-            Divider()
-            Button("Reveal in Finder") { model.reveal(ids: ids) }
-            if let url = model.youtubeURL(for: ids) {
-                Button(sourceMenuTitle(url)) { model.openYouTube(url) }
-                Button("Copy Link") { model.copy(url.absoluteString) }
-            }
-            Button("Copy File Path") { model.copyPaths(ids: ids) }
         }
     }
 
@@ -456,12 +433,54 @@ struct VideoTable: View {
         }
     }
 
-    private func allFavorited(_ ids: Set<Int64>) -> Bool {
+}
+
+/// The list and the grid share this menu, including a multi-video selection.
+private struct LibrarySelectionMenu: View {
+    var model: LibraryModel
+    var ids: Set<Int64>
+
+    var body: some View {
+        if ids.isEmpty {
+            Button("Choose Archive Folder…") { model.chooseFolder() }
+            Button("Rescan Archive") { model.rescan() }
+                .disabled(model.folderURL == nil || model.isScanning)
+        } else {
+            Button(playLabel) { model.playInline(ids: ids) }
+            if ids.count == 1, model.rows.first(where: { $0.id == ids.first })?.resumePosition ?? 0 > 0 {
+                Button("Play from Start") { model.playInline(ids: ids, fromStart: true) }
+            }
+            Button("Open in External Player") { model.open(ids: ids, playerID: model.preferredPlayerID) }
+            Button("Open with Default App") { model.open(ids: ids, playerID: "system") }
+            Menu("Open With") {
+                ForEach(Players.options().filter { $0.id != "system" }) { player in
+                    Button(player.title) { model.open(ids: ids, playerID: player.id) }
+                }
+                Divider()
+                Button("Choose App…") { model.chooseAppAndOpen(ids: ids) }
+            }
+            Divider()
+            Button("Mark as Watched") { model.mark(ids, watched: true) }
+            Button("Mark as Unwatched") { model.mark(ids, watched: false) }
+            Button(allFavorited ? "Unfavorite" : "Favorite") {
+                model.setFavorite(ids, isFavorite: !allFavorited)
+            }
+            Divider()
+            Button("Reveal in Finder") { model.reveal(ids: ids) }
+            if let url = model.youtubeURL(for: ids) {
+                Button(sourceMenuTitle(url)) { model.openYouTube(url) }
+                Button("Copy Link") { model.copy(url.absoluteString) }
+            }
+            Button("Copy File Path") { model.copyPaths(ids: ids) }
+        }
+    }
+
+    private var allFavorited: Bool {
         let chosen = model.rows.filter { ids.contains($0.id) }
         return !chosen.isEmpty && chosen.allSatisfy(\.isFavorite)
     }
 
-    private func playLabel(for ids: Set<Int64>) -> String {
+    private var playLabel: String {
         guard ids.count == 1,
               let id = ids.first,
               let row = model.rows.first(where: { $0.id == id }),
@@ -481,6 +500,7 @@ struct VideoTable: View {
 
 struct VideoGrid: View {
     @Bindable var model: LibraryModel
+    @State private var selectionAnchor: Int64?
 
     private let columns = [GridItem(.adaptive(minimum: 220, maximum: 300), spacing: 16)]
 
@@ -490,13 +510,15 @@ struct VideoGrid: View {
                 ForEach(model.rows) { row in
                     VideoGridCard(row: row, selected: model.selection.contains(row.id))
                         .onTapGesture(count: 2) {
+                            model.selection = [row.id]
+                            selectionAnchor = row.id
                             model.playInline(ids: [row.id])
                         }
                         .onTapGesture {
                             select(row.id)
                         }
                         .contextMenu {
-                            gridMenu(row)
+                            LibrarySelectionMenu(model: model, ids: menuIDs(for: row.id))
                         }
                 }
             }
@@ -504,45 +526,37 @@ struct VideoGrid: View {
         }
     }
 
-    private func allFavorited(_ ids: Set<Int64>) -> Bool {
-        let chosen = model.rows.filter { ids.contains($0.id) }
-        return !chosen.isEmpty && chosen.allSatisfy(\.isFavorite)
+    /// Right-click keeps a multi-selection when the card is already in it.
+    /// Otherwise the menu is for that card alone, matching the list.
+    private func menuIDs(for id: Int64) -> Set<Int64> {
+        if model.selection.contains(id) {
+            return model.selection
+        }
+        return [id]
     }
 
     private func select(_ id: Int64) {
-        if NSEvent.modifierFlags.contains(.command) {
+        let flags = NSEvent.modifierFlags
+        if flags.contains(.shift),
+           let anchor = selectionAnchor,
+           let start = model.rows.firstIndex(where: { $0.id == anchor }),
+           let end = model.rows.firstIndex(where: { $0.id == id }) {
+            let range = model.rows[min(start, end)...max(start, end)].map(\.id)
+            if flags.contains(.command) {
+                for rowID in range { model.selection.insert(rowID) }
+            } else {
+                model.selection = Set(range)
+            }
+        } else if flags.contains(.command) {
             if model.selection.contains(id) {
                 model.selection.remove(id)
             } else {
                 model.selection.insert(id)
             }
+            selectionAnchor = id
         } else {
             model.selection = [id]
-        }
-    }
-
-    @ViewBuilder
-    private func gridMenu(_ row: VideoListRow) -> some View {
-        let ids = model.selection.contains(row.id) && model.selection.count > 1 ? model.selection : [row.id]
-        Button(row.resumePosition > 0 && ids.count == 1 ? "Resume" : "Play") {
-            model.playInline(ids: ids)
-        }
-        if ids.count == 1, row.resumePosition > 0 {
-            Button("Play from Start") {
-                model.playInline(ids: ids, fromStart: true)
-            }
-        }
-        Button("Open in External Player") { model.open(ids: ids, playerID: model.preferredPlayerID) }
-        Divider()
-        Button("Mark as Watched") { model.mark(ids, watched: true) }
-        Button("Mark as Unwatched") { model.mark(ids, watched: false) }
-        Button(allFavorited(ids) ? "Unfavorite" : "Favorite") {
-            model.setFavorite(ids, isFavorite: !allFavorited(ids))
-        }
-        Divider()
-        Button("Reveal in Finder") { model.reveal(ids: ids) }
-        if let url = model.youtubeURL(for: ids) {
-            Button("Open on YouTube") { model.openYouTube(url) }
+            selectionAnchor = id
         }
     }
 }
@@ -554,51 +568,42 @@ private struct VideoGridCard: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            ZStack(alignment: .bottom) {
-                thumbnail
-                    .frame(maxWidth: .infinity)
-                    .aspectRatio(16 / 9, contentMode: .fill)
-                    .frame(maxWidth: .infinity)
-                    .clipped()
-                    .background(Color(nsColor: .controlBackgroundColor))
-                    .clipShape(RoundedRectangle(cornerRadius: 8))
-                if let fraction = row.progressFraction, row.watchStatus == .inProgress {
-                    ProgressView(value: fraction)
-                        .padding(.horizontal, 8)
-                        .padding(.bottom, 6)
+            // The 16:9 color is the layout size. The photo is an overlay, so a
+            // tall image cannot grow the cell and cover the cards around it.
+            Color(nsColor: .controlBackgroundColor)
+                .aspectRatio(16 / 9, contentMode: .fit)
+                .overlay { thumbnail }
+                .overlay(alignment: .bottom) { thumbnailFacts }
+                .overlay(alignment: .topTrailing) {
+                    if row.watchStatus == .watched {
+                        Image(systemName: "checkmark.circle.fill")
+                            .symbolRenderingMode(.palette)
+                            .foregroundStyle(.white, .black.opacity(0.55))
+                            .font(.title3)
+                            .padding(8)
+                            .accessibilityLabel("Watched")
+                    }
                 }
-                if row.watchStatus == .watched {
-                    Image(systemName: "checkmark.circle.fill")
-                        .symbolRenderingMode(.palette)
-                        .foregroundStyle(.white, .black.opacity(0.55))
-                        .font(.title3)
-                        .padding(8)
-                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
-                        .accessibilityHidden(true)
+                .overlay(alignment: .topLeading) {
+                    if row.isFavorite {
+                        Image(systemName: "heart.circle.fill")
+                            .symbolRenderingMode(.palette)
+                            .foregroundStyle(.red, .white)
+                            .font(.title3)
+                            .padding(8)
+                            .accessibilityHidden(true)
+                    }
                 }
-                if row.isFavorite {
-                    Image(systemName: "heart.circle.fill")
-                        .symbolRenderingMode(.palette)
-                        .foregroundStyle(.red, .white)
-                        .font(.title3)
-                        .padding(8)
-                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-                        .accessibilityHidden(true)
-                }
-            }
+                .clipShape(RoundedRectangle(cornerRadius: 8))
             Text(row.title)
                 .font(.callout.weight(.medium))
                 .lineLimit(2)
                 .frame(maxWidth: .infinity, alignment: .leading)
-            HStack {
-                Text(row.channel.isEmpty ? row.filename : row.channel)
-                    .lineLimit(1)
-                Spacer(minLength: 8)
-                Text(row.watchStatus == .unwatched ? row.durationLabel : row.progressLabel)
-                    .monospacedDigit()
-            }
-            .font(.caption)
-            .foregroundStyle(.secondary)
+            Text(row.channel.isEmpty ? row.filename : row.channel)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+                .frame(maxWidth: .infinity, alignment: .leading)
         }
         .padding(8)
         .background(selected ? Color.accentColor.opacity(0.16) : Color.clear, in: RoundedRectangle(cornerRadius: 12))
@@ -612,6 +617,40 @@ private struct VideoGridCard: View {
         }
     }
 
+    /// Duration stays on the picture. Watch progress sits beside it, with a bar while a video is in progress.
+    private var thumbnailFacts: some View {
+        VStack(spacing: 4) {
+            HStack(alignment: .bottom, spacing: 6) {
+                if row.watchStatus == .inProgress {
+                    thumbnailBadge(row.progressLabel)
+                        .help("Stopped at \(row.progressLabel)")
+                }
+                Spacer(minLength: 0)
+                if row.durationLabel != "—" {
+                    thumbnailBadge(row.durationLabel)
+                        .help("Duration \(row.durationLabel)")
+                }
+            }
+            if let fraction = row.progressFraction, row.watchStatus == .inProgress {
+                ProgressView(value: fraction)
+                    .tint(.white)
+                    .padding(.horizontal, 4)
+                    .padding(.vertical, 3)
+                    .background(.black.opacity(0.55), in: RoundedRectangle(cornerRadius: 3))
+            }
+        }
+        .padding(6)
+    }
+
+    private func thumbnailBadge(_ text: String) -> some View {
+        Text(text)
+            .font(.caption2.weight(.semibold).monospacedDigit())
+            .foregroundStyle(.white)
+            .padding(.horizontal, 5)
+            .padding(.vertical, 2)
+            .background(.black.opacity(0.72), in: RoundedRectangle(cornerRadius: 4))
+    }
+
     @ViewBuilder
     private var thumbnail: some View {
         if let image {
@@ -622,7 +661,6 @@ private struct VideoGridCard: View {
             Image(systemName: "film")
                 .font(.largeTitle)
                 .foregroundStyle(.tertiary)
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
     }
 }
@@ -644,6 +682,14 @@ struct CollectionSidebar: View {
                             .monospacedDigit()
                     }
                     .tag(Self.favoritesTag)
+                    HStack {
+                        Label("Recent", systemImage: model.recentOnly ? "clock.fill" : "clock")
+                        Spacer(minLength: 8)
+                        Text(Format.decimal(Int64(model.recentCount)))
+                            .foregroundStyle(.secondary)
+                            .monospacedDigit()
+                    }
+                    .tag(Self.recentTag)
                 }
                 Section("Collections") {
                     if model.collections.isEmpty {
@@ -679,16 +725,27 @@ struct CollectionSidebar: View {
     }
 
     private static let favoritesTag = "\u{1}favorites"
+    private static let recentTag = "\u{1}recent"
 
     private var selection: Binding<String> {
         Binding(
-            get: { model.favoritesOnly ? Self.favoritesTag : (model.collectionTag ?? "") },
+            get: {
+                if model.recentOnly { return Self.recentTag }
+                if model.favoritesOnly { return Self.favoritesTag }
+                return model.collectionTag ?? ""
+            },
             set: { newValue in
-                if newValue == Self.favoritesTag {
+                if newValue == Self.recentTag {
+                    model.recentOnly = true
+                    model.favoritesOnly = false
+                    model.collectionTag = nil
+                } else if newValue == Self.favoritesTag {
                     model.favoritesOnly = true
+                    model.recentOnly = false
                     model.collectionTag = nil
                 } else {
                     model.favoritesOnly = false
+                    model.recentOnly = false
                     model.collectionTag = newValue.isEmpty ? nil : newValue
                 }
             }

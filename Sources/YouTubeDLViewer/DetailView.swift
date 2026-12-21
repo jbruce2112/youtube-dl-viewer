@@ -139,6 +139,31 @@ struct DetailView: View {
 
                 actionRow(detail)
 
+                if !tagCapsules(detail).isEmpty {
+                    WrappingHStack(spacing: 6, lineSpacing: 6) {
+                        ForEach(tagCapsules(detail)) { capsule in
+                            if let tag = capsule.collectionTag {
+                                Button {
+                                    model.favoritesOnly = false
+                                    model.recentOnly = false
+                                    model.collectionTag = tag
+                                } label: {
+                                    Text(capsule.title)
+                                }
+                                .buttonStyle(.bordered)
+                                .controlSize(.small)
+                                .help("Show the \(capsule.title) collection")
+                            } else {
+                                Text(capsule.title)
+                                    .font(.caption)
+                                    .padding(.horizontal, 10)
+                                    .padding(.vertical, 4)
+                                    .background(.fill.tertiary, in: Capsule())
+                            }
+                        }
+                    }
+                }
+
                 if !detail.hasInfoJSON {
                     Text("No .info.json beside this file. Channel, date, duration, and description are read from the file header. yt-dlp writes a richer sidecar with --write-info-json.")
                         .font(.callout)
@@ -173,14 +198,6 @@ struct DetailView: View {
                     }
                 }
 
-                if !detail.tags.isEmpty {
-                    Text(detail.tags.joined(separator: "  ·  "))
-                        .font(.callout)
-                        .foregroundStyle(.secondary)
-                        .textSelection(.enabled)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                }
-
                 if !detail.videoDescription.isEmpty {
                     Text("Description")
                         .font(.headline)
@@ -189,6 +206,15 @@ struct DetailView: View {
                         .lineSpacing(2)
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }
+
+                Text(detail.path)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .textSelection(.enabled)
+                    .lineLimit(2)
+                    .truncationMode(.middle)
+                    .help(detail.path)
+                    .frame(maxWidth: .infinity, alignment: .leading)
 
                 Divider()
 
@@ -199,7 +225,6 @@ struct DetailView: View {
                     if !detail.relativeDirectory.isEmpty {
                         LabeledRow(label: "Folder", value: detail.relativeDirectory)
                     }
-                    LabeledRow(label: "Path", value: detail.path)
                 }
             }
             .padding(20)
@@ -208,49 +233,69 @@ struct DetailView: View {
     }
 
     private func actionRow(_ detail: VideoDetail) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 8) {
+        WrappingHStack(spacing: 8, lineSpacing: 8) {
+            Button {
+                model.playSelected()
+            } label: {
+                Label(detail.resumePosition > 0 ? "Resume" : "Play", systemImage: "play.fill")
+            }
+            .buttonStyle(.borderedProminent)
+
+            if detail.resumePosition > 0 {
+                Button("Play from Start") { model.playSelected(fromStart: true) }
+            }
+
+            Button {
+                model.revealSelected()
+            } label: {
+                Label("Finder", systemImage: "folder")
+            }
+
+            if let raw = detail.webpageURL, let url = URL(string: raw) {
                 Button {
-                    model.playSelected()
+                    model.openYouTube(url)
                 } label: {
-                    Label(detail.resumePosition > 0 ? "Resume" : "Play", systemImage: "play.fill")
-                }
-                .buttonStyle(.borderedProminent)
-
-                if detail.resumePosition > 0 {
-                    Button("Play from Start") { model.playSelected(fromStart: true) }
-                }
-
-                Button {
-                    model.revealSelected()
-                } label: {
-                    Label("Finder", systemImage: "folder")
-                }
-
-                if let raw = detail.webpageURL, let url = URL(string: raw) {
-                    Button {
-                        model.openYouTube(url)
-                    } label: {
-                        Label(sourceButtonTitle(url), systemImage: "arrow.up.right.square")
-                    }
+                    Label(sourceButtonTitle(url), systemImage: "arrow.up.right.square")
                 }
             }
-            HStack(spacing: 8) {
-                if detail.watchStatus == .watched {
-                    Button("Mark as Unwatched") { model.mark([detail.id], watched: false) }
-                } else {
-                    Button("Mark as Watched") { model.mark([detail.id], watched: true) }
-                }
-                Button {
-                    model.setFavorite([detail.id], isFavorite: !detail.isFavorite)
-                } label: {
-                    Label(detail.isFavorite ? "Favorited" : "Favorite", systemImage: detail.isFavorite ? "heart.fill" : "heart")
-                }
-                if let raw = detail.webpageURL {
-                    Button("Copy Link") { model.copy(raw) }
-                }
+
+            if detail.watchStatus == .watched {
+                Button("Mark as Unwatched") { model.mark([detail.id], watched: false) }
+            } else {
+                Button("Mark as Watched") { model.mark([detail.id], watched: true) }
+            }
+            Button {
+                model.setFavorite([detail.id], isFavorite: !detail.isFavorite)
+            } label: {
+                Label(detail.isFavorite ? "Favorited" : "Favorite", systemImage: detail.isFavorite ? "heart.fill" : "heart")
+            }
+            if let raw = detail.webpageURL {
+                Button("Copy Link") { model.copy(raw) }
             }
         }
+    }
+
+    private func tagCapsules(_ detail: VideoDetail) -> [TagCapsule] {
+        var seen = Set<String>()
+        var capsules: [TagCapsule] = []
+        for subject in detail.subjects {
+            guard seen.insert(subject.tag).inserted else { continue }
+            let listed = model.collections.contains { $0.tag == subject.tag }
+            capsules.append(TagCapsule(
+                id: subject.tag,
+                title: subject.name,
+                collectionTag: listed ? subject.tag : nil
+            ))
+        }
+        for name in detail.tags {
+            let key = TopicTags.normalize(name)?.key ?? name.lowercased()
+            guard seen.insert(key).inserted else { continue }
+            let match = model.collections.first {
+                $0.tag == key || $0.name.compare(name, options: [.caseInsensitive, .diacriticInsensitive]) == .orderedSame
+            }
+            capsules.append(TagCapsule(id: "tag-\(key)", title: name, collectionTag: match?.tag))
+        }
+        return capsules
     }
 
     /// The player scrubber already shows position while this video is on screen.
@@ -335,6 +380,58 @@ private struct PlayerResizeHandle: View {
         )
         .onTapGesture(count: 2) {
             height = PlayerChrome.defaultHeight
+        }
+    }
+}
+
+private struct TagCapsule: Identifiable {
+    var id: String
+    var title: String
+    /// Set when this name is a collection the sidebar lists.
+    var collectionTag: String?
+}
+
+/// One row of buttons that wraps when the detail column is narrow.
+private struct WrappingHStack: Layout {
+    var spacing: CGFloat = 8
+    var lineSpacing: CGFloat = 8
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let limit = proposal.width ?? .greatestFiniteMagnitude
+        var x: CGFloat = 0
+        var y: CGFloat = 0
+        var rowHeight: CGFloat = 0
+        var usedWidth: CGFloat = 0
+        for view in subviews {
+            let size = view.sizeThatFits(.unspecified)
+            if x > 0, x + size.width > limit {
+                usedWidth = max(usedWidth, x - spacing)
+                x = 0
+                y += rowHeight + lineSpacing
+                rowHeight = 0
+            }
+            rowHeight = max(rowHeight, size.height)
+            x += size.width + spacing
+        }
+        usedWidth = max(usedWidth, max(0, x - spacing))
+        let width = proposal.width ?? usedWidth
+        return CGSize(width: width, height: y + rowHeight)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        var x = bounds.minX
+        var y = bounds.minY
+        var rowHeight: CGFloat = 0
+        for view in subviews {
+            let size = view.sizeThatFits(.unspecified)
+            if x > bounds.minX, x + size.width > bounds.maxX {
+                x = bounds.minX
+                y += rowHeight + lineSpacing
+                rowHeight = 0
+            }
+            view.place(at: CGPoint(x: x, y: y), proposal: ProposedViewSize(size))
+            rowHeight = max(rowHeight, size.height)
+            x += size.width + spacing
         }
     }
 }

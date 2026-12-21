@@ -10,15 +10,26 @@ public struct StoreError: LocalizedError, Sendable {
 final class SQLiteConnection: @unchecked Sendable {
     private var handle: OpaquePointer?
     private let transient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
+    /// Shared index on an iOS file provider. SQLite cannot open that file in place.
+    private let mirrorRemote: String?
+    private let mirrorLocal: String?
+    private var didClose = false
 
     convenience init(path: String) throws {
-        try self.init(path: path, prepareNetworkJournal: true)
+        if Self.needsLocalMirror(path) {
+            let local = try Self.makeLocalMirror(of: path)
+            try self.init(path: local, prepareNetworkJournal: false, mirrorRemote: path, mirrorLocal: local)
+            return
+        }
+        try self.init(path: path, prepareNetworkJournal: true, mirrorRemote: nil, mirrorLocal: nil)
     }
 
     /// `prepareNetworkJournal` copies a WAL index off a network volume and switches it to a
     /// rollback journal. SQLite cannot open WAL there: the shared-memory file fails with
     /// "unable to open database file".
-    private init(path: String, prepareNetworkJournal: Bool) throws {
+    private init(path: String, prepareNetworkJournal: Bool, mirrorRemote: String?, mirrorLocal: String?) throws {
+        self.mirrorRemote = mirrorRemote
+        self.mirrorLocal = mirrorLocal
         if prepareNetworkJournal, !Self.volumeIsLocal(path) {
             do {
                 try Self.convertToRollbackJournalIfNeeded(path: path)
@@ -70,7 +81,7 @@ final class SQLiteConnection: @unchecked Sendable {
         if let size = try? wal.resourceValues(forKeys: [.fileSizeKey]).fileSize, size > 0 {
             try FileManager.default.copyItem(at: wal, to: tempRoot.appendingPathComponent(name + "-wal"))
         }
-        let local = try SQLiteConnection(path: tempDB.path, prepareNetworkJournal: false)
+        let local = try SQLiteConnection(path: tempDB.path, prepareNetworkJournal: false, mirrorRemote: nil, mirrorLocal: nil)
         do {
             try local.exec("PRAGMA wal_checkpoint(TRUNCATE)")
             try local.exec("PRAGMA journal_mode = DELETE")
@@ -127,6 +138,121 @@ final class SQLiteConnection: @unchecked Sendable {
         }
     }
 
+    /// iOS opens a Files-app server folder through a file provider. SQLite's own open fails
+    /// there with "unable to open database file", so the index is copied onto this device.
+    static func needsLocalMirror(_ path: String) -> Bool {
+        if pathLooksLikeFileProvider(path) { return true }
+        switch fileSystemType(path) {
+        case "userfs":
+            return true
+        #if os(iOS)
+        case "smbfs", "nfs", "webdav", "cifs", "afpfs", "ftpfs":
+            return true
+        #endif
+        default:
+            return false
+        }
+    }
+
+    private static func pathLooksLikeFileProvider(_ path: String) -> Bool {
+        let lower = path.lowercased()
+        return lower.contains("/livefiles/")
+            || lower.contains("/file provider storage/")
+            || lower.contains(".filesystems.")
+    }
+
+    private static func fileSystemType(_ path: String) -> String {
+        var info = statfs()
+        let probed = statfs(path, &info) == 0 ? path : (path as NSString).deletingLastPathComponent
+        guard statfs(probed, &info) == 0 else { return "" }
+        return withUnsafeBytes(of: info.f_fstypename) { buffer in
+            guard let base = buffer.baseAddress?.assumingMemoryBound(to: CChar.self) else { return "" }
+            return String(cString: base)
+        }
+    }
+
+    private static func makeLocalMirror(of path: String) throws -> String {
+        let name = URL(fileURLWithPath: path).lastPathComponent
+        let directory: URL
+        do {
+            let base = try FileManager.default.url(
+                for: .applicationSupportDirectory,
+                in: .userDomainMask,
+                appropriateFor: nil,
+                create: true
+            )
+            directory = base.appendingPathComponent("YouTubeDLViewer/mirrors", isDirectory: true)
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        } catch {
+            throw StoreError(message: "Couldn't prepare a local copy of the shared index. \(error.localizedDescription)")
+        }
+        let local = directory.appendingPathComponent(name)
+        for suffix in ["", "-wal", "-shm"] {
+            let side = URL(fileURLWithPath: local.path + suffix)
+            if FileManager.default.fileExists(atPath: side.path) {
+                try? FileManager.default.removeItem(at: side)
+            }
+        }
+        guard FileManager.default.fileExists(atPath: path) else { return local.path }
+        do {
+            try FileManager.default.copyItem(at: URL(fileURLWithPath: path), to: local)
+            let wal = URL(fileURLWithPath: path + "-wal")
+            if let size = try? wal.resourceValues(forKeys: [.fileSizeKey]).fileSize, size > 0 {
+                try FileManager.default.copyItem(at: wal, to: URL(fileURLWithPath: local.path + "-wal"))
+            }
+        } catch {
+            throw StoreError(message: "Couldn't read the shared index. \(error.localizedDescription)")
+        }
+        return local.path
+    }
+
+    /// Writes this connection to `path` as a single database file.
+    func writeSnapshot(to path: String) throws {
+        if FileManager.default.fileExists(atPath: path) {
+            try FileManager.default.removeItem(atPath: path)
+        }
+        try backupDatabase(to: path)
+    }
+
+    /// Copies the local mirror back to the file-provider index.
+    func publishMirror() throws {
+        guard let mirrorRemote else { return }
+        let snapshot = (mirrorLocal ?? mirrorRemote) + ".snapshot"
+        try writeSnapshot(to: snapshot)
+        let remote = URL(fileURLWithPath: mirrorRemote)
+        let parent = remote.deletingLastPathComponent()
+        if !FileManager.default.fileExists(atPath: parent.path) {
+            try FileManager.default.createDirectory(at: parent, withIntermediateDirectories: true)
+        }
+        if FileManager.default.fileExists(atPath: remote.path) {
+            try Self.replaceFile(at: remote, with: URL(fileURLWithPath: snapshot))
+        } else {
+            try FileManager.default.moveItem(atPath: snapshot, toPath: remote.path)
+        }
+        Self.removeJournalSidecars(mirrorRemote)
+    }
+
+    private func backupDatabase(to path: String) throws {
+        guard let handle else { throw StoreError(message: "Index is closed") }
+        var dest: OpaquePointer?
+        let flags = SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_FULLMUTEX
+        let result = path.withCString { sqlite3_open_v2($0, &dest, flags, nil) }
+        guard result == SQLITE_OK, let dest else {
+            let message = dest.flatMap { String(cString: sqlite3_errmsg($0)) } ?? "Unable to open the index"
+            if let dest { sqlite3_close(dest) }
+            throw StoreError(message: message)
+        }
+        defer { sqlite3_close(dest) }
+        guard let backup = sqlite3_backup_init(dest, "main", handle, "main") else {
+            throw StoreError(message: String(cString: sqlite3_errmsg(dest)))
+        }
+        let step = sqlite3_backup_step(backup, -1)
+        let finished = sqlite3_backup_finish(backup)
+        guard step == SQLITE_DONE, finished == SQLITE_OK else {
+            throw StoreError(message: String(cString: sqlite3_errmsg(dest)))
+        }
+    }
+
     static func volumeIsLocal(_ path: String) -> Bool {
         var url = URL(fileURLWithPath: path)
         if !FileManager.default.fileExists(atPath: path) {
@@ -137,6 +263,11 @@ final class SQLiteConnection: @unchecked Sendable {
     }
 
     func close() {
+        guard !didClose else { return }
+        didClose = true
+        if mirrorRemote != nil {
+            try? publishMirror()
+        }
         if let handle {
             sqlite3_close(handle)
             self.handle = nil

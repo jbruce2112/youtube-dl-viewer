@@ -118,7 +118,7 @@ public enum AppDataStore {
         let file = directory.appendingPathComponent(catalogName)
         var catalog: AppDataCatalog
         if FileManager.default.fileExists(atPath: file.path) {
-            let data = try Data(contentsOf: file)
+            let data = try contents(of: file)
             catalog = try JSONDecoder().decode(AppDataCatalog.self, from: data)
             if catalog.version > 1 { return }
         } else {
@@ -153,8 +153,29 @@ public enum AppDataStore {
             .appendingPathComponent(librariesName, isDirectory: true)
             .appendingPathComponent(catalogName)
         guard FileManager.default.fileExists(atPath: file.path) else { return nil }
-        let data = try Data(contentsOf: file)
+        let data = try contents(of: file)
         return try JSONDecoder().decode(AppDataCatalog.self, from: data)
+    }
+
+    /// A coordinated read. The Files provider can hand back a cached `catalog.json` that is missing `playbackURL`, and Play then copies the video instead of opening the share.
+    private static func contents(of file: URL) throws -> Data {
+        final class Payload: @unchecked Sendable {
+            var data: Data?
+            var error: Error?
+        }
+        let payload = Payload()
+        var coordinationError: NSError?
+        NSFileCoordinator().coordinate(readingItemAt: file, options: [], error: &coordinationError) { url in
+            do {
+                payload.data = try Data(contentsOf: url, options: [.uncached])
+            } catch {
+                payload.error = error
+            }
+        }
+        if let coordinationError { throw coordinationError }
+        if let error = payload.error { throw error }
+        if let data = payload.data { return data }
+        throw CocoaError(.fileReadUnknown)
     }
 
     /// Catalog entries whose archive folder name matches the folder opened on this device.

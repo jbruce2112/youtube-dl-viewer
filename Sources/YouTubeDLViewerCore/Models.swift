@@ -37,6 +37,8 @@ public struct VideoListRow: Identifiable, Sendable {
     public var watchPosition: TimeInterval
     public var isFavorite: Bool
     public let thumbnailPath: String?
+    /// Unix time the video was last played. Zero when this row is not a recent view.
+    public let viewedSort: Double
     public let titleSort: FinderString
     public let channelSort: FinderString
 
@@ -93,7 +95,8 @@ public struct VideoListRow: Identifiable, Sendable {
         watchStatus: WatchStatus,
         watchPosition: TimeInterval,
         isFavorite: Bool,
-        thumbnailPath: String?
+        thumbnailPath: String?,
+        viewedAt: TimeInterval? = nil
     ) -> VideoListRow {
         let displayChannel = Metadata.preferredChannel(channel: channel, uploader: uploader)
         let date = Format.sortDate(uploadDate: uploadDate, fileMTime: fileMTime)
@@ -116,9 +119,21 @@ public struct VideoListRow: Identifiable, Sendable {
             watchPosition: watchPosition,
             isFavorite: isFavorite,
             thumbnailPath: thumbnailPath,
+            viewedSort: viewedAt ?? 0,
             titleSort: FinderString(title),
             channelSort: FinderString(displayChannel)
         )
+    }
+}
+
+/// A subject stored for one video. `tag` is the collection key.
+public struct DetailSubject: Hashable, Sendable {
+    public var tag: String
+    public var name: String
+
+    public init(tag: String, name: String) {
+        self.tag = tag
+        self.name = name
     }
 }
 
@@ -140,6 +155,8 @@ public struct VideoDetail: Identifiable, Sendable {
     public let webpageURL: String?
     public let extractor: String?
     public let tags: [String]
+    /// Model subjects for this video. A capsule opens the collection when that subject is listed.
+    public let subjects: [DetailSubject]
     public let playlist: String
     public let viewCount: Int64?
     public let thumbnailPath: String?

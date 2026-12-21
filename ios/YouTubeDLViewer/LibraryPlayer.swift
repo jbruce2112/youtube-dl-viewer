@@ -7,9 +7,25 @@ import YouTubeDLViewerCore
 @MainActor
 @Observable
 final class LibraryPlayer {
-    let player = Player()
+    /// avcodec's VideoToolbox path. The separate videotoolbox module drops AV1 and a lot of Matroska back to software.
+    private static let engine: VLCInstance = {
+        let arguments = VLCInstance.defaultArguments + [
+            "--codec=avcodec",
+            "--avcodec-hw=videotoolbox",
+            // A late read would otherwise slow the picture down to match the clock.
+            "--clock-synchro=0",
+        ]
+        return (try? VLCInstance(
+            arguments: arguments,
+            applicationName: "YouTube DL Viewer",
+            httpUserAgent: "YouTubeDLViewer"
+        )) ?? .shared
+    }()
+
+    let player = Player(instance: LibraryPlayer.engine)
     private(set) var path: String?
     var onSample: ((String, WatchProgress) async -> Void)?
+    var onPlaybackError: ((String) -> Void)?
     var playbackError: String?
 
     private var pendingResume: TimeInterval?
@@ -17,10 +33,12 @@ final class LibraryPlayer {
     private var markedEnded = false
     private var reportedFailure = false
     private var networkPlayback = false
+    private var shareNeedsLogin = false
     private var lastRecord = Date.distantPast
     private var loop: Task<Void, Never>?
 
     var isActive: Bool { path != nil }
+    var playsFromShare: Bool { networkPlayback }
 
     /// `progressPath` is the path stored in the index. An `smb://` address only has the path on the share, so watch progress uses `progressPath` when it is set.
     func play(
@@ -40,6 +58,9 @@ final class LibraryPlayer {
         markedEnded = false
         reportedFailure = false
         networkPlayback = url.scheme?.lowercased() == "smb"
+        let user = smbUser?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let password = smbPassword?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        shareNeedsLogin = networkPlayback && user.isEmpty && password.isEmpty
         playbackError = nil
         lastRecord = .distantPast
         do {
@@ -52,7 +73,8 @@ final class LibraryPlayer {
                 for option in credentials {
                     media.addOption(option)
                 }
-                media.addOption(NetworkPlayback.networkCachingOption)
+                media.addOption(NetworkPlayback.shareCachingOption)
+                media.addOption(NetworkPlayback.sharePrefetchOption)
                 try player.play(media)
             } else {
                 try player.play(url: url)
@@ -61,6 +83,7 @@ final class LibraryPlayer {
             path = nil
             pendingResume = nil
             networkPlayback = false
+            shareNeedsLogin = false
             player.stop()
             throw error
         }
@@ -80,6 +103,7 @@ final class LibraryPlayer {
         path = nil
         pendingResume = nil
         networkPlayback = false
+        shareNeedsLogin = false
         playbackError = nil
     }
 
@@ -144,9 +168,13 @@ final class LibraryPlayer {
         }
         if player.state == .error, !reportedFailure {
             reportedFailure = true
-            playbackError = networkPlayback
-                ? "This video couldn't be played from the share."
+            let message = networkPlayback
+                ? (shareNeedsLogin
+                    ? "This video couldn't be played from the share. Add the username and password in Settings."
+                    : "This video couldn't be played from the share.")
                 : "This video couldn't be played."
+            playbackError = message
+            onPlaybackError?(message)
         }
         if player.didReachEnd, !markedEnded {
             markedEnded = true

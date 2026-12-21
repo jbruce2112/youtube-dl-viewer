@@ -7,6 +7,22 @@ public enum NetworkPlayback {
     /// `smb://server/share/archive` plus `Music/Live.mkv`.
     /// A username or password pasted into the root is dropped. Credentials are supplied separately.
     public static func url(archiveRoot: String, relativePath: String) -> URL? {
+        locatedURL(archiveRoot: archiveRoot, relativePath: relativePath, resolveHost: false)
+    }
+
+    /// The same address libVLC opens. A Bonjour name such as `HOST._smb._tcp.local` becomes `HOST.local`, which is the name that resolves.
+    public static func playbackURL(archiveRoot: String, relativePath: String) -> URL? {
+        locatedURL(archiveRoot: archiveRoot, relativePath: relativePath, resolveHost: true)
+    }
+
+    /// A saved share wins. Otherwise the address recorded in the catalog is used. Anything that is not `smb://` is ignored.
+    public static func playbackRoot(saved: String?, catalog: String?) -> String? {
+        if let saved, let canonical = canonicalRoot(saved) { return canonical }
+        if let catalog, let canonical = canonicalRoot(catalog) { return canonical }
+        return nil
+    }
+
+    private static func locatedURL(archiveRoot: String, relativePath: String, resolveHost: Bool) -> URL? {
         let trimmed = archiveRoot.trimmingCharacters(in: .whitespacesAndNewlines)
             .replacingOccurrences(of: " ", with: "%20")
         guard var components = URLComponents(string: trimmed) else { return nil }
@@ -15,7 +31,7 @@ public enum NetworkPlayback {
         components.scheme = "smb"
         components.user = nil
         components.password = nil
-        components.host = host
+        components.host = resolveHost ? resolvableHost(host) : host
         var path = components.percentEncodedPath
         if path.count > 1, path.hasSuffix("/") { path.removeLast() }
         let extra = relativePath.split(separator: "/", omittingEmptySubsequences: true).map { raw in
@@ -29,6 +45,15 @@ public enum NetworkPlayback {
         if !path.hasPrefix("/") { path = "/" + path }
         components.percentEncodedPath = path
         return components.url
+    }
+
+    /// `HOST._smb._tcp.local` is how the Mac records the server. libVLC looks the host up by name, and that form does not resolve. `HOST.local` does.
+    private static func resolvableHost(_ host: String) -> String {
+        let marker = "._smb._tcp.local"
+        guard host.lowercased().hasSuffix(marker) else { return host }
+        let name = String(host.dropLast(marker.count))
+        guard !name.isEmpty else { return host }
+        return name + ".local"
     }
 
     /// The archive root with no user, password, or trailing slash.
@@ -53,6 +78,12 @@ public enum NetworkPlayback {
 
     /// One second. That is libVLC's usual network buffer, and about when VLC starts a share.
     public static let networkCachingOption = ":network-caching=1000"
+
+    /// A third of a second. The share is on the local network, so a longer buffer just delays the first frame.
+    public static let shareCachingOption = ":network-caching=300"
+
+    /// 32 MB, in kibibytes. libVLC already inserts its prefetch filter for a share; this is the size of that buffer.
+    public static let sharePrefetchOption = ":prefetch-buffer-size=32768"
 
     private static func optionValue(_ raw: String) -> String? {
         var text = ""

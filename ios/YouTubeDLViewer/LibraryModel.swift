@@ -69,6 +69,7 @@ final class LibraryModel {
     var searchScope: SearchScope
     var watchFilter: WatchFilter
     var favoritesOnly: Bool
+    var recentOnly: Bool
     var layout: LibraryLayout
     var sort: LibrarySort
     var sortAscending: Bool
@@ -82,6 +83,7 @@ final class LibraryModel {
     var scanProgress: ScanProgress?
     var libraryCount = 0
     var favoriteCount = 0
+    var recentCount = 0
     var lastScan: Date?
     var statusBanner: String?
     var errorMessage: String?
@@ -102,9 +104,16 @@ final class LibraryModel {
     var showSettings = false
     var showCollections = false
     var folderRequest: FolderRequest?
+    /// Bumps so the folder picker is a new importer. Reusing one importer drops the second tap.
+    var folderPickerID = 0
+    /// Path shown on the welcome screen while access to the picked folder is saved off the main thread.
+    var setupFolderStatus: String?
+    /// Video folder chosen on the first screen. The library stays closed until Open Library.
+    var setupVideoURL: URL?
     var playerExpanded = false
     var playingVideoID: Int64?
     var didStart = false
+    private var playGeneration = 0
 
     let player = LibraryPlayer()
 
@@ -122,6 +131,11 @@ final class LibraryModel {
     private var groupingToken = 0
     private var groupingSuppressed = false
     private var activePick: FolderRequest?
+    private var presentingFolderPicker = false
+    private var videoPickToken = 0
+    private var appDataPickToken = 0
+    private var setupVideoBookmark: Data?
+    private var setupVideoAccessing = false
 
     init() {
         UserDefaults.standard.register(defaults: [
@@ -132,7 +146,9 @@ final class LibraryModel {
         searchScope = SearchScope(rawValue: scopeRaw) ?? .all
         let filterRaw = UserDefaults.standard.string(forKey: "watchFilter") ?? WatchFilter.all.rawValue
         watchFilter = WatchFilter(rawValue: filterRaw) ?? .all
-        favoritesOnly = UserDefaults.standard.bool(forKey: "favoritesOnly")
+        let savedRecent = UserDefaults.standard.bool(forKey: "recentOnly")
+        favoritesOnly = savedRecent ? false : UserDefaults.standard.bool(forKey: "favoritesOnly")
+        recentOnly = savedRecent
         let layoutRaw = UserDefaults.standard.string(forKey: "libraryLayout") ?? LibraryLayout.grid.rawValue
         layout = LibraryLayout(rawValue: layoutRaw) ?? .grid
         let sortRaw = UserDefaults.standard.string(forKey: "librarySort") ?? LibrarySort.date.rawValue
@@ -144,6 +160,9 @@ final class LibraryModel {
         appDataIsDefault = true
         player.onSample = { path, progress in
             await self.notePlayback(localPath: path, progress: progress)
+        }
+        player.onPlaybackError = { message in
+            self.errorMessage = message
         }
         refreshSMBPlayback()
     }
@@ -168,11 +187,17 @@ final class LibraryModel {
             return "Scanning… \(videos) videos · \(scanProgress.currentFile)"
         }
         let trimmed = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !trimmed.isEmpty || watchFilter != .all || collectionTag != nil || favoritesOnly {
+        if !trimmed.isEmpty || watchFilter != .all || collectionTag != nil || favoritesOnly || recentOnly {
             let shown = Format.decimal(Int64(rows.count))
             let total = Format.decimal(Int64(libraryCount))
-            if let collectionName, trimmed.isEmpty, watchFilter == .all, !favoritesOnly {
+            if let collectionName, trimmed.isEmpty, watchFilter == .all, !favoritesOnly, !recentOnly {
                 return "\(shown) in \(collectionName)"
+            }
+            if trimmed.isEmpty, recentOnly, watchFilter == .all, collectionTag == nil {
+                return "\(shown) recent · \(total) in the library"
+            }
+            if trimmed.isEmpty, recentOnly, collectionTag == nil {
+                return "\(shown) recent · \(watchFilter.label.lowercased()) · \(total) in the library"
             }
             if trimmed.isEmpty, favoritesOnly, watchFilter == .all, collectionTag == nil {
                 return "\(shown) favorites · \(total) in the library"
@@ -187,6 +212,12 @@ final class LibraryModel {
                 return "\(shown) \(watchFilter.label.lowercased()) · \(total) in the library"
             }
             let noun = searchScope == .all ? "matches" : "\(searchScope.label.lowercased()) matches"
+            if recentOnly, watchFilter == .all, collectionTag == nil {
+                return "\(shown) \(noun) · recent · \(total) in the library"
+            }
+            if recentOnly, collectionTag == nil {
+                return "\(shown) \(noun) · recent · \(watchFilter.label.lowercased()) · \(total) in the library"
+            }
             if watchFilter == .all, collectionTag == nil, !favoritesOnly {
                 return "\(shown) \(noun) · \(total) in the library"
             }
@@ -212,7 +243,7 @@ final class LibraryModel {
         if !rows.isEmpty { return .videos }
         if isScanning { return .scanning }
         if !searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return .noMatches }
-        if (collectionTag != nil || watchFilter != .all || favoritesOnly) && libraryCount > 0 { return .filteredEmpty }
+        if (collectionTag != nil || watchFilter != .all || favoritesOnly || recentOnly) && libraryCount > 0 { return .filteredEmpty }
         return .noVideos
     }
 
@@ -243,16 +274,40 @@ final class LibraryModel {
             Task {
                 try? await Task.sleep(for: .milliseconds(350))
                 guard self.activePick == request else { return }
-                self.folderRequest = request
+                self.presentFolderPicker(request)
             }
         } else {
-            folderRequest = request
+            presentFolderPicker(request)
         }
+    }
+
+    /// The picker only appears on a rising edge, and a second tap on the same importer does nothing.
+    private func presentFolderPicker(_ request: FolderRequest) {
+        folderRequest = nil
+        presentingFolderPicker = false
+        folderPickerID += 1
+        Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(200))
+            guard self.activePick == request else { return }
+            self.presentingFolderPicker = true
+            self.folderRequest = request
+            try? await Task.sleep(for: .milliseconds(500))
+            if self.activePick == request {
+                self.presentingFolderPicker = false
+            }
+        }
+    }
+
+    /// SwiftUI writes `false` while it is still presenting. Ignoring that write keeps the picker on screen.
+    func setFolderImporterPresented(_ presented: Bool) {
+        guard !presented, !presentingFolderPicker else { return }
+        folderRequest = nil
     }
 
     func completePick(_ result: Result<[URL], Error>) {
         let request = activePick
         activePick = nil
+        presentingFolderPicker = false
         folderRequest = nil
         switch result {
         case .failure(let error):
@@ -261,17 +316,80 @@ final class LibraryModel {
             errorMessage = error.localizedDescription
         case .success(let urls):
             guard let url = urls.first, let request else { return }
-            let accessing = url.startAccessingSecurityScopedResource()
-            let bookmark = BookmarkStore.data(for: url)
+            let token: Int
+            switch request {
+            case .videos:
+                videoPickToken += 1
+                token = videoPickToken
+                if mediaRoot == nil {
+                    setupFolderStatus = url.path
+                }
+            case .appData:
+                appDataPickToken += 1
+                token = appDataPickToken
+            }
             Task {
+                // Bookmarking a Files-provider folder waits on the file provider, which needs the main thread.
+                // Doing that work here froze the welcome screen, so the app-data button never ran.
+                let prepared = await Self.preparePickedFolder(url)
                 switch request {
                 case .videos:
-                    await self.openLibrary(url, bookmark: bookmark, alreadyAccessing: accessing, forceLocal: false)
+                    guard token == self.videoPickToken else {
+                        if prepared.accessing { url.stopAccessingSecurityScopedResource() }
+                        if self.setupFolderStatus == url.path, self.setupVideoURL == nil {
+                            self.setupFolderStatus = nil
+                        }
+                        return
+                    }
+                    if self.mediaRoot == nil {
+                        self.setupFolderStatus = nil
+                        self.holdSetupVideo(url, bookmark: prepared.bookmark, alreadyAccessing: prepared.accessing)
+                    } else {
+                        await self.openLibrary(url, bookmark: prepared.bookmark, alreadyAccessing: prepared.accessing, forceLocal: false)
+                    }
                 case .appData:
-                    await self.switchAppData(to: url, bookmark: bookmark, alreadyAccessing: accessing)
+                    guard token == self.appDataPickToken else {
+                        if prepared.accessing { url.stopAccessingSecurityScopedResource() }
+                        return
+                    }
+                    await self.switchAppData(to: url, bookmark: prepared.bookmark, alreadyAccessing: prepared.accessing)
                 }
             }
         }
+    }
+
+    private nonisolated static func preparePickedFolder(_ url: URL) async -> (accessing: Bool, bookmark: Data?) {
+        await Task.detached(priority: .userInitiated) {
+            let accessing = url.startAccessingSecurityScopedResource()
+            let bookmark = BookmarkStore.data(for: url)
+            return (accessing, bookmark)
+        }.value
+    }
+
+    /// Opens the library with the video folder held on the first screen.
+    func openSetupLibrary() async {
+        guard let url = setupVideoURL else { return }
+        let bookmark = setupVideoBookmark
+        let accessing = setupVideoAccessing
+        setupVideoURL = nil
+        setupVideoBookmark = nil
+        setupVideoAccessing = false
+        await openLibrary(url, bookmark: bookmark, alreadyAccessing: accessing, forceLocal: false)
+    }
+
+    private func holdSetupVideo(_ url: URL, bookmark: Data?, alreadyAccessing: Bool) {
+        if let previous = setupVideoURL, previous != url, setupVideoAccessing {
+            previous.stopAccessingSecurityScopedResource()
+            setupVideoAccessing = false
+        }
+        if setupVideoURL == url, setupVideoAccessing {
+            if alreadyAccessing { url.stopAccessingSecurityScopedResource() }
+        } else {
+            // Access was started off the main thread. Starting it again here can stall the welcome screen.
+            setupVideoAccessing = alreadyAccessing
+        }
+        setupVideoURL = url
+        setupVideoBookmark = bookmark
     }
 
     func chooseIdentity(_ identity: IndexIdentity) async {
@@ -324,12 +442,30 @@ final class LibraryModel {
         scheduleReload()
     }
 
+    func recentChanged() {
+        UserDefaults.standard.set(recentOnly, forKey: "recentOnly")
+        scheduleReload()
+    }
+
     /// Shows every favorited video. A subject selection is cleared so the list is the whole set.
     func showFavorites() {
         favoritesOnly = true
+        recentOnly = false
         collectionTag = nil
         showCollections = false
         UserDefaults.standard.set(true, forKey: "favoritesOnly")
+        UserDefaults.standard.set(false, forKey: "recentOnly")
+        scheduleReload()
+    }
+
+    /// Shows the newest played videos. Favorites and the open collection are cleared.
+    func showRecent() {
+        recentOnly = true
+        favoritesOnly = false
+        collectionTag = nil
+        showCollections = false
+        UserDefaults.standard.set(true, forKey: "recentOnly")
+        UserDefaults.standard.set(false, forKey: "favoritesOnly")
         scheduleReload()
     }
 
@@ -356,8 +492,10 @@ final class LibraryModel {
     func selectCollection(_ tag: String?) {
         collectionTag = tag
         favoritesOnly = false
+        recentOnly = false
         showCollections = false
         UserDefaults.standard.set(false, forKey: "favoritesOnly")
+        UserDefaults.standard.set(false, forKey: "recentOnly")
         scheduleReload()
     }
 
@@ -365,9 +503,11 @@ final class LibraryModel {
         searchText = ""
         watchFilter = .all
         favoritesOnly = false
+        recentOnly = false
         collectionTag = nil
         UserDefaults.standard.set(watchFilter.rawValue, forKey: "watchFilter")
         UserDefaults.standard.set(false, forKey: "favoritesOnly")
+        UserDefaults.standard.set(false, forKey: "recentOnly")
         scheduleReload()
     }
 
@@ -386,14 +526,23 @@ final class LibraryModel {
     }
 
     func play(id: Int64, fromStart: Bool) {
+        playGeneration += 1
+        let generation = playGeneration
+        Task { await playNow(id: id, fromStart: fromStart, generation: generation) }
+    }
+
+    private func playNow(id: Int64, fromStart: Bool, generation: Int) async {
         let stored = rows.first { $0.id == id }?.path ?? (detail?.id == id ? detail?.path : nil)
         guard let stored else { return }
         let resume = resumeTime(for: id, fromStart: fromStart)
-        if let indexRoot, SMBCredentialStore.applies(to: indexRoot) {
-            guard let playback = smbPlayback(storedPath: stored) else {
-                errorMessage = "Couldn't play that video."
-                return
+        refreshSuggestedPlayback()
+        guard generation == playGeneration else { return }
+        if var playback = smbPlayback(storedPath: stored) {
+            if let host = playback.url.host, let address = await ShareResolver.ipv4(for: host) {
+                playback.url = Self.replacingHost(of: playback.url, with: address) ?? playback.url
             }
+            guard generation == playGeneration else { return }
+            ThumbnailLoader.setReadingPaused(true)
             do {
                 try player.play(
                     url: playback.url,
@@ -404,7 +553,9 @@ final class LibraryModel {
                 )
                 playingVideoID = id
                 playerExpanded = false
+                noteViewed(id)
             } catch {
+                ThumbnailLoader.setReadingPaused(false)
                 errorMessage = "Couldn't play that video."
             }
             return
@@ -415,12 +566,37 @@ final class LibraryModel {
             folderMissing = true
             return
         }
+        ThumbnailLoader.setReadingPaused(true)
         do {
             try player.play(url: url, resume: resume)
             playingVideoID = id
             playerExpanded = false
+            noteViewed(id)
         } catch {
+            ThumbnailLoader.setReadingPaused(false)
             errorMessage = "Couldn't play that video."
+        }
+    }
+
+    private static func replacingHost(of url: URL, with host: String) -> URL? {
+        guard var components = URLComponents(url: url, resolvingAgainstBaseURL: false) else { return nil }
+        components.host = host
+        return components.url
+    }
+
+    private func noteViewed(_ id: Int64) {
+        Task {
+            guard let store else { return }
+            do {
+                try await store.recordView(videoID: id)
+                if recentOnly {
+                    await reloadAndWait()
+                } else {
+                    recentCount = try await store.recentCount()
+                }
+            } catch {
+                errorMessage = error.localizedDescription
+            }
         }
     }
 
@@ -477,6 +653,8 @@ final class LibraryModel {
     }
 
     func stopPlayback() {
+        playGeneration += 1
+        ThumbnailLoader.setReadingPaused(false)
         player.stop()
         playingVideoID = nil
         playerExpanded = false
@@ -484,6 +662,10 @@ final class LibraryModel {
 
     func checkpointPlayback() {
         player.checkpoint()
+        Task {
+            try? await Task.sleep(for: .milliseconds(500))
+            try? await store?.flush()
+        }
     }
 
     func mark(ids: Set<Int64>, watched: Bool) {
@@ -561,16 +743,27 @@ final class LibraryModel {
         return nil
     }
 
-    /// The share address for this file. Nil when the saved address does not match this archive.
+    /// Saved playback settings win. Otherwise Play uses the server the Mac recorded for this archive.
+    func playbackArchiveRoot() -> String? {
+        let saved = SMBCredentialStore.applies(to: indexRoot ?? "") ? SMBCredentialStore.load()?.archiveRoot : nil
+        return NetworkPlayback.playbackRoot(saved: saved, catalog: suggestedPlaybackFolder?.url)
+    }
+
+    /// The share address for this file. Nil when this archive has no server address.
     private func smbPlayback(storedPath: String) -> (url: URL, username: String, password: String?)? {
-        guard let indexRoot, let settings = SMBCredentialStore.load() else { return nil }
-        guard LibraryPath.normalize(settings.indexRoot) == LibraryPath.normalize(indexRoot) else { return nil }
+        guard let indexRoot, let root = playbackArchiveRoot() else { return nil }
         guard let relative = LibraryPath.relativePath(filePath: storedPath, rootPath: indexRoot),
               !relative.isEmpty,
-              let url = NetworkPlayback.url(archiveRoot: settings.archiveRoot, relativePath: relative) else {
+              let url = NetworkPlayback.playbackURL(archiveRoot: root, relativePath: relative) else {
             return nil
         }
-        return (url, settings.username, SMBCredentialStore.password())
+        let settings = SMBCredentialStore.load()
+        let sameArchive = settings.map { LibraryPath.normalize($0.indexRoot) == LibraryPath.normalize(indexRoot) } ?? false
+        let sameRoot = settings.flatMap { NetworkPlayback.canonicalRoot($0.archiveRoot) } == root
+        if sameArchive, sameRoot, let settings {
+            return (url, settings.username, SMBCredentialStore.password())
+        }
+        return (url, "", nil)
     }
 
     private func refreshSMBPlayback() {
@@ -631,8 +824,8 @@ final class LibraryModel {
             return
         }
         let chosen = LibraryPath.normalize(url.path)
-        if let mediaRoot {
-            let archive = LibraryPath.normalize(mediaRoot.path)
+        if let videos = mediaRoot ?? setupVideoURL {
+            let archive = LibraryPath.normalize(videos.path)
             if chosen == archive || chosen.hasPrefix(archive + "/") {
                 errorMessage = "Choose a folder that is not inside the video archive."
                 if alreadyAccessing { url.stopAccessingSecurityScopedResource() }
@@ -651,7 +844,10 @@ final class LibraryModel {
         let copy: AppDataCopy
         do {
             await prepareForNewLibrary()
-            copy = try AppDataStore.copyMissingLibraries(from: appDataURL, to: url)
+            let source = appDataURL
+            copy = try await Task.detached {
+                try AppDataStore.copyMissingLibraries(from: source, to: url)
+            }.value
         } catch {
             errorMessage = "Couldn't copy the index to that folder. \(error.localizedDescription)"
             if let mediaRoot, let indexRoot {
@@ -789,7 +985,11 @@ final class LibraryModel {
             )
             store = try LibraryStore(path: database)
             if case .shared = identity {
-                try? AppDataStore.record(archivePath: root, root: appDataURL, createRoot: appDataIsDefault)
+                // The entry is already in the shared catalog. Rewriting it from a cached copy can drop playbackURL.
+                let listed = catalogMatches.contains { LibraryPath.normalize($0.archivePath) == root }
+                if !listed {
+                    try? AppDataStore.record(archivePath: root, root: appDataURL, createRoot: appDataIsDefault)
+                }
             } else if appDataIsDefault {
                 try? AppDataStore.record(archivePath: root, root: appDataURL, createRoot: true)
             }
@@ -941,10 +1141,12 @@ final class LibraryModel {
         let watch = watchFilter
         let collection = collectionTag
         let favorites = favoritesOnly
+        let recent = recentOnly
         guard let store else {
             rows = []
             libraryCount = 0
             favoriteCount = 0
+            recentCount = 0
             lastScan = nil
             return
         }
@@ -954,14 +1156,16 @@ final class LibraryModel {
                 scope: scope,
                 watch: watch,
                 collection: collection,
-                favoritesOnly: favorites
+                favoritesOnly: favorites,
+                recentOnly: recent
             )
             let count = try await store.count()
             let favoritesTotal = try await store.favoriteCount()
+            let recentTotal = try await store.recentCount()
             let info = try await store.scanInfo()
             guard token == libraryToken else { return }
             guard query == searchText, scope == searchScope, watch == watchFilter,
-                  collection == collectionTag, favorites == favoritesOnly else {
+                  collection == collectionTag, favorites == favoritesOnly, recent == recentOnly else {
                 reloadWanted = true
                 return
             }
@@ -969,6 +1173,7 @@ final class LibraryModel {
             applySort()
             libraryCount = count
             favoriteCount = favoritesTotal
+            recentCount = recentTotal
             lastScan = info.finishedAt
         } catch {
             guard token == libraryToken else { return }
@@ -977,6 +1182,13 @@ final class LibraryModel {
     }
 
     private func applySort() {
+        if recentOnly {
+            rows.sort { lhs, rhs in
+                if lhs.viewedSort == rhs.viewedSort { return lhs.id < rhs.id }
+                return lhs.viewedSort > rhs.viewedSort
+            }
+            return
+        }
         let ascending = sortAscending
         rows.sort { lhs, rhs in
             let order: ComparisonResult

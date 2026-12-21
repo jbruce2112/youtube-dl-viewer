@@ -25,6 +25,23 @@ struct CollectionsScreen: View {
                     }
                 }
                 .foregroundStyle(.primary)
+                Button {
+                    model.showRecent()
+                } label: {
+                    HStack {
+                        Label("Recent", systemImage: model.recentOnly ? "clock.fill" : "clock")
+                            .lineLimit(1)
+                        Spacer(minLength: 8)
+                        Text(Format.decimal(Int64(model.recentCount)))
+                            .foregroundStyle(.secondary)
+                            .monospacedDigit()
+                        if model.recentOnly {
+                            Image(systemName: "checkmark")
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                }
+                .foregroundStyle(.primary)
             }
             Section("Collections") {
                 if model.collections.isEmpty {
@@ -61,7 +78,7 @@ struct CollectionsScreen: View {
                 Text(Format.decimal(Int64(count)))
                     .foregroundStyle(.secondary)
                     .monospacedDigit()
-                if model.collectionTag == tag, !model.favoritesOnly {
+                if model.collectionTag == tag, !model.favoritesOnly, !model.recentOnly {
                     Image(systemName: "checkmark")
                         .foregroundStyle(.secondary)
                 }
