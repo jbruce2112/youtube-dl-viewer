@@ -200,7 +200,7 @@ struct InlinePlayerPane: View {
                 Image(systemName: viewer.player.isPlaybackRequestedActive ? "pause.fill" : "play.fill")
             }
             .buttonStyle(.borderless)
-            .help(viewer.player.isPlaybackRequestedActive ? "Pause" : "Play")
+            .help(viewer.player.isPlaybackRequestedActive ? "Pause (Space)" : "Play (Space)")
 
             Button {
                 viewer.skip(by: 10)
@@ -288,6 +288,60 @@ private struct PlayerHostRoot: View {
         )
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(fullScreen ? Color.black : Color.clear)
+    }
+}
+
+/// Space pauses or plays the video in this window. A text field keeps the key, so search still accepts spaces.
+struct PlaybackSpaceMonitor: NSViewRepresentable {
+    var model: LibraryModel
+
+    func makeNSView(context: Context) -> PlaybackSpaceMonitorView {
+        let view = PlaybackSpaceMonitorView()
+        view.model = model
+        return view
+    }
+
+    func updateNSView(_ view: PlaybackSpaceMonitorView, context: Context) {
+        view.model = model
+    }
+}
+
+final class PlaybackSpaceMonitorView: NSView {
+    var model: LibraryModel?
+    private var monitor: Any?
+
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        guard monitor == nil, window != nil else { return }
+        monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+            guard let self else { return event }
+            guard event.window === self.window else { return event }
+            guard event.charactersIgnoringModifiers == " " else { return event }
+            let flags = event.modifierFlags.intersection([.command, .shift, .option, .control])
+            guard flags.isEmpty else { return event }
+            if self.isTyping(event.window?.firstResponder) { return event }
+            let isRepeat = event.isARepeat
+            let consumed = MainActor.assumeIsolated { () -> Bool in
+                guard self.model?.viewer.isActive == true else { return false }
+                if !isRepeat {
+                    self.model?.viewer.togglePaused()
+                }
+                return true
+            }
+            return consumed ? nil : event
+        }
+    }
+
+    isolated deinit {
+        if let monitor {
+            NSEvent.removeMonitor(monitor)
+        }
+    }
+
+    private func isTyping(_ responder: NSResponder?) -> Bool {
+        responder is NSText || responder is NSTextField
     }
 }
 

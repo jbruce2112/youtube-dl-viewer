@@ -85,6 +85,9 @@ struct ContentView: View {
         .frame(minWidth: full ? 640 : 1240, minHeight: 640)
         .toolbarVisibility(model.videoFullScreen ? .hidden : .automatic, for: .windowToolbar)
         .background {
+            PlaybackSpaceMonitor(model: model)
+        }
+        .background {
             if model.viewer.isActive {
                 PlayerWindowHost(
                     viewer: model.viewer,
