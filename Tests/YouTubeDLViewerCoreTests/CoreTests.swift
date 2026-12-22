@@ -1089,6 +1089,24 @@ final class AppDataStoreTests: XCTestCase {
         XCTAssertEqual(after, newer)
     }
 
+    func testAnUnchangedCatalogEntryIsNotRewritten() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        try AppDataStore.record(
+            archivePath: "/Volumes/media/videos",
+            root: root,
+            createRoot: true,
+            playbackURL: "smb://server/share/videos",
+            updatePlaybackURL: true
+        )
+        let file = try AppDataStore.librariesDirectory(root: root, createRoot: true).appendingPathComponent("catalog.json")
+        let stamped = Date(timeIntervalSince1970: 1_700_000_000)
+        try FileManager.default.setAttributes([.modificationDate: stamped], ofItemAtPath: file.path)
+        try AppDataStore.record(archivePath: "/Volumes/media/videos", root: root, createRoot: true)
+        let kept = try FileManager.default.attributesOfItem(atPath: file.path)[.modificationDate] as? Date
+        XCTAssertEqual(kept, stamped)
+    }
+
     func testDerivedTagsKeepTitlePhrasesAndDropStopwords() {
         let tags = TopicTags.derived(
             title: "The Climate Change Explained",
@@ -1111,7 +1129,18 @@ final class AppDataStoreTests: XCTestCase {
         XCTAssertEqual(YouTubeTagLine.parse("abc\tNA")?.tags, [])
         XCTAssertNil(YouTubeTagLine.parse("not a tag line"))
         XCTAssertTrue(YouTubeTagLine.isPermanentFailure("ERROR: [youtube] abc: Video unavailable"))
+        XCTAssertTrue(YouTubeTagLine.isPermanentFailure("ERROR: [youtube] abc: Sign in to confirm your age"))
+        XCTAssertTrue(YouTubeTagLine.isPermanentFailure("Join this channel to get access to members-only content"))
+        XCTAssertTrue(YouTubeTagLine.isPermanentFailure("The uploader has not made this video available in your country"))
+        XCTAssertTrue(YouTubeTagLine.isPermanentFailure("ERROR: [vimeo] 1: HTTP Error 404: Not Found"))
+        XCTAssertTrue(YouTubeTagLine.isPermanentFailure("This content is currently unavailable"))
+        XCTAssertFalse(YouTubeTagLine.isPermanentFailure("Requested format is not available"))
         XCTAssertFalse(YouTubeTagLine.isPermanentFailure("ERROR: unable to download webpage"))
+        XCTAssertEqual(YouTubeTagLine.retryKey(videoID: "abc", webpageURL: "https://youtu.be/abc"), "id:abc")
+        XCTAssertEqual(
+            YouTubeTagLine.retryKey(videoID: "  ", webpageURL: " https://vimeo.com/1 "),
+            "url:https://vimeo.com/1"
+        )
     }
 
     func testFileProviderIndexIsOpenedFromALocalCopy() {
@@ -1279,6 +1308,15 @@ final class SubjectGroupingTests: XCTestCase {
             SubjectGrouping.assignments(in: #"[{"id":"11","subjects":["Aphex Twin"]}]"#).map(\.id),
             [11]
         )
+        XCTAssertEqual(
+            SubjectGrouping.assignments(in: #"{"assignments":[{"id":1,"subjects":["Bill Maher","Ronald Reagan"]}]}"#).map(\.id),
+            [1]
+        )
+        XCTAssertEqual(
+            SubjectGrouping.assignments(in: #"{"assignments":[{"id":0,"subjects":["Zero"]}]}"#).map(\.id),
+            [0]
+        )
+        XCTAssertTrue(SubjectGrouping.assignments(in: #"{"assignments":[{"id":true,"subjects":["Nope"]}]}"#).isEmpty)
     }
 
     func testUnreadableRepliesShrinkTheBatchInsteadOfStopping() {
@@ -1344,6 +1382,28 @@ final class SubjectGroupingTests: XCTestCase {
     }
 }
 
+final class BackgroundRetryListTests: XCTestCase {
+    func testParkedKeyWaitsAWeekAndRoundTrips() throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".json")
+        defer { try? FileManager.default.removeItem(at: url) }
+        var list = BackgroundRetryList()
+        let now = Date(timeIntervalSince1970: 1_000)
+        XCTAssertNil(list.waitSeconds(now: now))
+        list.park("id:abc", now: now)
+        list.write(to: url)
+        let loaded = BackgroundRetryList.load(from: url)
+        XCTAssertTrue(loaded.isWaiting("id:abc", now: now.addingTimeInterval(10)))
+        XCTAssertFalse(loaded.isWaiting("id:abc", now: now.addingTimeInterval(BackgroundRetryList.week)))
+        XCTAssertEqual(loaded.dueKeys(now: now.addingTimeInterval(BackgroundRetryList.week)), ["id:abc"])
+        XCTAssertEqual(loaded.waitSeconds(now: now), BackgroundRetryList.week)
+        var cleared = loaded
+        cleared.clear("id:abc")
+        XCTAssertTrue(cleared.dueKeys(now: now).isEmpty)
+        try Data("{".utf8).write(to: url)
+        XCTAssertEqual(BackgroundRetryList.load(from: url).nextRetryByKey, [:])
+    }
+}
+
 final class SharedArchivePathTests: XCTestCase {
     func testLoadCatalogMatchesTheFolderName() throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
@@ -1406,6 +1466,62 @@ final class SharedArchivePathTests: XCTestCase {
             storedRoot: storedRoot,
             progress: { _ in }
         )
+    }
+}
+
+final class StartupCacheTests: XCTestCase {
+    func testSnapshotMatchesUntilTheIndexChanges() async throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("ytviewer-startup-\(UUID().uuidString)", isDirectory: true)
+        let cache = root.appendingPathComponent("cache", isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let path = root.appendingPathComponent("index.sqlite").path
+        let created = try LibraryStore(path: path)
+        await created.close()
+        let connection = try SQLiteConnection(path: path)
+        try connection.exec(
+            "INSERT INTO videos (path, filename, title, indexed_at) VALUES ('/tmp/a.mp4', 'a.mp4', 'Alpha', 10)"
+        )
+        connection.close()
+
+        let store = try LibraryStore(path: path)
+        let before = try await store.indexRevision()
+        XCTAssertEqual(before.videoCount, 1)
+        XCTAssertEqual(before.favoriteCount, 0)
+        XCTAssertEqual(before.newestIndexedAt, 10, accuracy: 0.001)
+        let rows = try await store.list(matching: "", scope: .all)
+        let size = try XCTUnwrap(StartupCache.byteSize(path))
+        let snapshot = StartupSnapshot(
+            revision: before,
+            databaseSize: size,
+            rows: rows,
+            collections: [VideoCollection(tag: "alpha", name: "Alpha", count: 1)],
+            scan: ScanInfo(rootPath: "/tmp", finishedAt: nil)
+        )
+        try StartupCache.write(snapshot, databasePath: path, root: cache)
+        let loaded = try XCTUnwrap(StartupCache.load(databasePath: path, root: cache))
+        XCTAssertEqual(loaded, snapshot)
+        XCTAssertTrue(loaded.matches(revision: before, databaseSize: size))
+        XCTAssertEqual(loaded.displayedRows(watch: .all, favoritesOnly: false, recentOnly: false, searching: false, collection: nil)?.map(\.title), ["Alpha"])
+        XCTAssertNil(loaded.displayedRows(watch: .all, favoritesOnly: false, recentOnly: false, searching: true, collection: nil))
+
+        let id = try XCTUnwrap(rows.first?.id)
+        try await store.setFavorite(videoID: id, isFavorite: true)
+        let favorited = try await store.indexRevision()
+        XCTAssertEqual(favorited.favoriteCount, 1)
+        XCTAssertFalse(loaded.matches(revision: favorited, databaseSize: size))
+        let watchedAt = Date(timeIntervalSince1970: 80)
+        try await store.setWatch(videoID: id, progress: WatchProgress(status: .inProgress, position: 12, updatedAt: watchedAt))
+        let watched = try await store.indexRevision()
+        XCTAssertEqual(watched.newestWatchUpdate, watchedAt.timeIntervalSince1970, accuracy: 0.001)
+        try await store.recordView(videoID: id, at: Date(timeIntervalSince1970: 90))
+        let played = try await store.indexRevision()
+        XCTAssertEqual(played.recentCount, 1)
+        XCTAssertEqual(played.newestRecentView, 90, accuracy: 0.001)
+        let favorites = loaded.displayedRows(watch: .all, favoritesOnly: true, recentOnly: false, searching: false, collection: nil)
+        XCTAssertEqual(favorites?.count, 0)
+        await store.close()
     }
 }
 

@@ -1,3 +1,4 @@
+import CoreFoundation
 import CryptoKit
 import Foundation
 
@@ -242,10 +243,14 @@ public enum SubjectGrouping {
         return lines.joined(separator: "\n")
     }
 
+    /// JSON numbers 0 and 1 bridge to Bool on Apple platforms, so `value is Bool` cannot be used here.
+    /// A real JSON boolean is a CFBoolean. The video with sqlite id 1 was dropped on every pass.
     private static func integer(_ value: Any?) -> Int64? {
-        if value is Bool { return nil }
-        if let number = value as? NSNumber { return number.int64Value }
-        if let text = value as? String { return Int64(text.trimmingCharacters(in: .whitespaces)) }
+        if let number = value as? NSNumber {
+            if CFGetTypeID(number) == CFBooleanGetTypeID() { return nil }
+            return number.int64Value
+        }
+        if let text = value as? String { return Int64(text.trimmingCharacters(in: .whitespacesAndNewlines)) }
         return nil
     }
 

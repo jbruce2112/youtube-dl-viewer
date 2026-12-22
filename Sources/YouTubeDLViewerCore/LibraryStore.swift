@@ -259,6 +259,48 @@ public actor LibraryStore {
         Int(try connection.queryInt64("SELECT COUNT(*) FROM recent_view"))
     }
 
+    /// One small read used to decide whether the startup snapshot is still the whole list.
+    public func indexRevision() throws -> IndexRevision {
+        let statement = try connection.prepare(
+            """
+            SELECT
+                (SELECT COUNT(*) FROM videos),
+                (SELECT COUNT(*) FROM favorite),
+                (SELECT COUNT(*) FROM recent_view),
+                (SELECT COALESCE(MAX(indexed_at), 0) FROM videos),
+                (SELECT COALESCE(MAX(updated_at), 0) FROM watch),
+                (SELECT COALESCE(MAX(updated_at), 0) FROM favorite),
+                (SELECT COALESCE(MAX(viewed_at), 0) FROM recent_view),
+                (SELECT COALESCE(MAX(assigned_at), 0) FROM model_assignment),
+                (SELECT COALESCE(MAX(fetched_at), 0) FROM tag_fetch)
+            """
+        )
+        guard try statement.step() else {
+            return IndexRevision(
+                videoCount: 0,
+                favoriteCount: 0,
+                recentCount: 0,
+                newestIndexedAt: 0,
+                newestWatchUpdate: 0,
+                newestFavoriteUpdate: 0,
+                newestRecentView: 0,
+                newestAssignment: 0,
+                newestTagFetch: 0
+            )
+        }
+        return IndexRevision(
+            videoCount: Int(statement.columnInt(0) ?? 0),
+            favoriteCount: Int(statement.columnInt(1) ?? 0),
+            recentCount: Int(statement.columnInt(2) ?? 0),
+            newestIndexedAt: statement.columnDouble(3) ?? 0,
+            newestWatchUpdate: statement.columnDouble(4) ?? 0,
+            newestFavoriteUpdate: statement.columnDouble(5) ?? 0,
+            newestRecentView: statement.columnDouble(6) ?? 0,
+            newestAssignment: statement.columnDouble(7) ?? 0,
+            newestTagFetch: statement.columnDouble(8) ?? 0
+        )
+    }
+
     func fingerprints() throws -> [String: FileFingerprint] {
         let statement = try connection.prepare(
             "SELECT path, file_size, file_mtime, info_mtime, info_size, metadata_version FROM videos"
@@ -480,6 +522,37 @@ public actor LibraryStore {
                     id: statement.columnInt(0) ?? 0,
                     videoID: statement.columnString(1) ?? "",
                     webpageURL: statement.columnString(2) ?? ""
+                )
+            )
+        }
+        return targets
+    }
+
+    public func tagFetchExists(videoID: Int64) throws -> Bool {
+        let statement = try connection.prepare("SELECT 1 FROM tag_fetch WHERE video_id = ? LIMIT 1")
+        statement.bind(1, videoID)
+        return try statement.step()
+    }
+
+    /// Rows whose YouTube id or page URL matches a key from `YouTubeTagLine.retryKey`.
+    public func tagFetchTargets(matchingKeys keys: Set<String>) throws -> [TagFetchTarget] {
+        guard !keys.isEmpty else { return [] }
+        let statement = try connection.prepare(
+            """
+            SELECT v.id, COALESCE(v.video_id, ''), COALESCE(v.webpage_url, '')
+            FROM videos v
+            """
+        )
+        var targets: [TagFetchTarget] = []
+        while try statement.step() {
+            let videoID = statement.columnString(1) ?? ""
+            let page = statement.columnString(2) ?? ""
+            guard keys.contains(YouTubeTagLine.retryKey(videoID: videoID, webpageURL: page)) else { continue }
+            targets.append(
+                TagFetchTarget(
+                    id: statement.columnInt(0) ?? 0,
+                    videoID: videoID,
+                    webpageURL: page
                 )
             )
         }

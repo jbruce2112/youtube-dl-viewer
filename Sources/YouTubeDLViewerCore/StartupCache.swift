@@ -1,0 +1,257 @@
+import CryptoKit
+import Foundation
+
+/// A cheap summary of the shared index. Startup compares it to the open database
+/// and skips reading every video when nothing has changed.
+public struct IndexRevision: Codable, Equatable, Sendable {
+    public var videoCount: Int
+    public var favoriteCount: Int
+    public var recentCount: Int
+    public var newestIndexedAt: Double
+    public var newestWatchUpdate: Double
+    public var newestFavoriteUpdate: Double
+    public var newestRecentView: Double
+    public var newestAssignment: Double
+    public var newestTagFetch: Double
+
+    public init(
+        videoCount: Int,
+        favoriteCount: Int,
+        recentCount: Int,
+        newestIndexedAt: Double,
+        newestWatchUpdate: Double,
+        newestFavoriteUpdate: Double,
+        newestRecentView: Double,
+        newestAssignment: Double,
+        newestTagFetch: Double
+    ) {
+        self.videoCount = videoCount
+        self.favoriteCount = favoriteCount
+        self.recentCount = recentCount
+        self.newestIndexedAt = newestIndexedAt
+        self.newestWatchUpdate = newestWatchUpdate
+        self.newestFavoriteUpdate = newestFavoriteUpdate
+        self.newestRecentView = newestRecentView
+        self.newestAssignment = newestAssignment
+        self.newestTagFetch = newestTagFetch
+    }
+}
+
+/// The last list read from one index. It lives on this Mac and is never copied back to the share.
+public struct StartupSnapshot: Equatable, Sendable {
+    public var revision: IndexRevision
+    public var databaseSize: Int64
+    public var rows: [VideoListRow]
+    public var collections: [VideoCollection]
+    public var scan: ScanInfo
+
+    public init(
+        revision: IndexRevision,
+        databaseSize: Int64,
+        rows: [VideoListRow],
+        collections: [VideoCollection],
+        scan: ScanInfo
+    ) {
+        self.revision = revision
+        self.databaseSize = databaseSize
+        self.rows = rows
+        self.collections = collections
+        self.scan = scan
+    }
+
+    public func matches(revision: IndexRevision, databaseSize: Int64) -> Bool {
+        self.revision == revision && self.databaseSize == databaseSize
+    }
+
+    /// The rows for the opening view. Nil when a search or a collection is active, because those need the index.
+    public func displayedRows(
+        watch: WatchFilter,
+        favoritesOnly: Bool,
+        recentOnly: Bool,
+        searching: Bool,
+        collection: String?
+    ) -> [VideoListRow]? {
+        if searching || collection != nil { return nil }
+        return rows.filter { row in
+            if favoritesOnly, !row.isFavorite { return false }
+            if recentOnly, row.viewedSort <= 0 { return false }
+            switch watch {
+            case .all:
+                return true
+            case .unfinished:
+                return row.watchStatus != .watched
+            case .inProgress:
+                return row.watchStatus == .inProgress
+            case .watched:
+                return row.watchStatus == .watched
+            }
+        }
+    }
+}
+
+/// Local copy of the last library list, used so a remote index does not have to be read in full on every launch.
+public enum StartupCache {
+    private static let writer = Writer()
+
+    public static func cacheRoot() -> URL {
+        let base = (try? FileManager.default.url(
+            for: .cachesDirectory,
+            in: .userDomainMask,
+            appropriateFor: nil,
+            create: true
+        )) ?? FileManager.default.temporaryDirectory
+        return base.appendingPathComponent("YouTubeDLViewer/startup", isDirectory: true)
+    }
+
+    public static func byteSize(_ path: String) -> Int64? {
+        guard let number = try? FileManager.default.attributesOfItem(atPath: path)[.size] as? NSNumber else {
+            return nil
+        }
+        return number.int64Value
+    }
+
+    public static func load(databasePath: String, root: URL = cacheRoot()) -> StartupSnapshot? {
+        let file = folder(forDatabase: databasePath, root: root).appendingPathComponent("snapshot.json")
+        guard let data = try? Data(contentsOf: file) else { return nil }
+        guard let stored = try? JSONDecoder().decode(StoredSnapshot.self, from: data) else { return nil }
+        return stored.snapshot()
+    }
+
+    public static func write(_ snapshot: StartupSnapshot, databasePath: String, root: URL = cacheRoot()) throws {
+        let directory = folder(forDatabase: databasePath, root: root)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let data = try JSONEncoder().encode(StoredSnapshot(snapshot))
+        let file = directory.appendingPathComponent("snapshot.json")
+        let temporary = directory.appendingPathComponent("snapshot.json.tmp")
+        try data.write(to: temporary, options: .atomic)
+        if FileManager.default.fileExists(atPath: file.path) {
+            _ = try FileManager.default.replaceItemAt(file, withItemAt: temporary)
+        } else {
+            try FileManager.default.moveItem(at: temporary, to: file)
+        }
+    }
+
+    /// Saves in order, so an older list cannot replace a newer one.
+    public static func save(_ snapshot: StartupSnapshot, databasePath: String, root: URL = cacheRoot()) async {
+        await writer.save(snapshot, databasePath: databasePath, root: root)
+    }
+
+    public static func directoryIsReachable(_ databasePath: String) -> Bool {
+        let parent = (databasePath as NSString).deletingLastPathComponent
+        var isDirectory = ObjCBool(false)
+        guard FileManager.default.fileExists(atPath: parent, isDirectory: &isDirectory), isDirectory.boolValue else {
+            return false
+        }
+        return FileManager.default.isReadableFile(atPath: parent)
+    }
+
+    private static func folder(forDatabase path: String, root: URL) -> URL {
+        let digest = SHA256.hash(data: Data(LibraryPath.normalize(path).utf8))
+        let name = digest.map { String(format: "%02x", $0) }.joined()
+        return root.appendingPathComponent(name, isDirectory: true)
+    }
+
+    private actor Writer {
+        func save(_ snapshot: StartupSnapshot, databasePath: String, root: URL) {
+            try? StartupCache.write(snapshot, databasePath: databasePath, root: root)
+        }
+    }
+}
+
+private struct StoredSnapshot: Codable {
+    var revision: IndexRevision
+    var databaseSize: Int64
+    var rows: [StoredRow]
+    var collections: [VideoCollection]
+    var rootPath: String?
+    var finishedAt: Date?
+
+    init(_ snapshot: StartupSnapshot) {
+        revision = snapshot.revision
+        databaseSize = snapshot.databaseSize
+        rows = snapshot.rows.map(StoredRow.init)
+        collections = snapshot.collections
+        rootPath = snapshot.scan.rootPath
+        finishedAt = snapshot.scan.finishedAt
+    }
+
+    func snapshot() -> StartupSnapshot {
+        StartupSnapshot(
+            revision: revision,
+            databaseSize: databaseSize,
+            rows: rows.map { $0.row() },
+            collections: collections,
+            scan: ScanInfo(rootPath: rootPath, finishedAt: finishedAt)
+        )
+    }
+}
+
+private struct StoredRow: Codable {
+    var id: Int64
+    var path: String
+    var filename: String
+    var title: String
+    var channel: String
+    var dateLabel: String
+    var dateIsUploadDate: Bool
+    var dateSort: Double
+    var durationLabel: String
+    var durationSort: Double
+    var sizeLabel: String
+    var sizeSort: Int64
+    var videoID: String?
+    var webpageURL: String?
+    var watchStatus: String
+    var watchPosition: TimeInterval
+    var isFavorite: Bool
+    var thumbnailPath: String?
+    var viewedSort: Double
+
+    init(_ row: VideoListRow) {
+        id = row.id
+        path = row.path
+        filename = row.filename
+        title = row.title
+        channel = row.channel
+        dateLabel = row.dateLabel
+        dateIsUploadDate = row.dateIsUploadDate
+        dateSort = row.dateSort
+        durationLabel = row.durationLabel
+        durationSort = row.durationSort
+        sizeLabel = row.sizeLabel
+        sizeSort = row.sizeSort
+        videoID = row.videoID
+        webpageURL = row.webpageURL
+        watchStatus = row.watchStatus.rawValue
+        watchPosition = row.watchPosition
+        isFavorite = row.isFavorite
+        thumbnailPath = row.thumbnailPath
+        viewedSort = row.viewedSort
+    }
+
+    func row() -> VideoListRow {
+        VideoListRow(
+            id: id,
+            path: path,
+            filename: filename,
+            title: title,
+            channel: channel,
+            dateLabel: dateLabel,
+            dateIsUploadDate: dateIsUploadDate,
+            dateSort: dateSort,
+            durationLabel: durationLabel,
+            durationSort: durationSort,
+            sizeLabel: sizeLabel,
+            sizeSort: sizeSort,
+            videoID: videoID,
+            webpageURL: webpageURL,
+            watchStatus: WatchStatus(rawValue: watchStatus) ?? .unwatched,
+            watchPosition: watchPosition,
+            isFavorite: isFavorite,
+            thumbnailPath: thumbnailPath,
+            viewedSort: viewedSort,
+            titleSort: FinderString(title),
+            channelSort: FinderString(channel)
+        )
+    }
+}

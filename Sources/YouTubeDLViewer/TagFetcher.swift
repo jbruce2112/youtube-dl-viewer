@@ -59,6 +59,7 @@ final class TagFetchBox: @unchecked Sendable {
         process.executableURL = executable
         process.arguments = [
             "--skip-download",
+            "--ignore-no-formats-error",
             "--no-warnings",
             "--no-playlist",
             "--ignore-errors",

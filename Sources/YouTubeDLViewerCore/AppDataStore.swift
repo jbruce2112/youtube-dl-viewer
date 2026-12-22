@@ -130,6 +130,8 @@ public enum AppDataStore {
         let playback = updatePlaybackURL ? playbackURL : existing?.playbackURL
         let entry = AppDataCatalog.Entry(archivePath: path, database: database, playbackURL: playback)
         if let index = catalog.libraries.firstIndex(where: { $0.database == database || $0.archivePath == path }) {
+            // Opening the library rewrites this file. An identical entry would touch the share for nothing.
+            if catalog.libraries[index] == entry { return }
             catalog.libraries[index] = entry
         } else {
             catalog.libraries.append(entry)

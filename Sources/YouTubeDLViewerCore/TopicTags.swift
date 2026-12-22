@@ -1,6 +1,6 @@
 import Foundation
 
-public struct VideoCollection: Identifiable, Equatable, Sendable {
+public struct VideoCollection: Identifiable, Equatable, Codable, Sendable {
     public var tag: String
     public var name: String
     public var count: Int

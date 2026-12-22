@@ -19,6 +19,8 @@ public enum YouTubeTagLine {
         return (id, array.compactMap { $0 as? String })
     }
 
+    /// YouTube (or the other host) refused the video. Another attempt on the next launch will fail the same way.
+    /// A missing playable format is not one of these: `--ignore-no-formats-error` still prints the tags.
     public static func isPermanentFailure(_ stderr: String) -> Bool {
         let text = stderr.lowercased()
         let markers = [
@@ -28,7 +30,21 @@ public enum YouTubeTagLine {
             "removed by the uploader",
             "has been terminated",
             "this video is unavailable",
+            "sign in to confirm your age",
+            "sign in to confirm you're not a bot",
+            "members-only",
+            "not made this video available in your country",
+            "content is currently unavailable",
+            "http error 404",
+            "404: not found",
         ]
         return markers.contains { text.contains($0) }
+    }
+
+    /// Stable key for the local retry list. The same YouTube id shares one entry across duplicate rows.
+    public static func retryKey(videoID: String, webpageURL: String) -> String {
+        let id = videoID.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !id.isEmpty { return "id:\(id)" }
+        return "url:\(webpageURL.trimmingCharacters(in: .whitespacesAndNewlines))"
     }
 }

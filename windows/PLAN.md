@@ -26,7 +26,7 @@ Do not port the Mac UI to a cross-platform framework, and do not rewrite the Mac
 ## Do not do these
 
 - Do not delete, move, or rewrite video files. A rescan may remove index rows for files that are gone. It must not touch the files themselves.
-- Do not download YouTube tags. Tag fetch uses yt-dlp and stays on the Mac. Videos with no tags stay out of the grouping queue, the same way they do on the Mac.
+- Do not download YouTube tags. Tag fetch uses yt-dlp and stays on the Mac. A video with no completed fetch stays out of the grouping queue. When YouTube or another host refuses the video (age gate, members-only, region block, removed, or gone), the Mac records an empty fetch so the title can still be grouped, and retries that fetch about once a week without a sidebar note. The reminder is a local file, not a row in the shared index. Windows leaves `tag_fetch` alone.
 - Do not run a rescan, a grouping pass, or any other index write while the Mac app is scanning, fetching tags, or grouping. One writer at a time. `busy_timeout` is a backstop, not permission to write concurrently.
 - Do not put a password, a username, or an API key in the SQLite file, in `catalog.json`, or in an `smb://` URL.
 - Do not bump `PRAGMA user_version` past 6. The Mac app refuses to open an index whose `user_version` is greater than 6, with the message "This index was written by a newer version of the app."
@@ -76,6 +76,18 @@ Open a shared library the way the phone does. The first screen stays up until th
 Map a stored path to a file on this PC, and the reverse, the way `LibraryPath.localPath` and `LibraryPath.indexedPath` do. The relative part is everything after the stored archive root. Join it onto the Windows folder the user picked. Compare paths case-insensitively on Windows, and treat both `/` and `\` as separators. Watch progress, favorites, recent views, and playback identity use the stored index path, never the UNC path and never the `smb://` path.
 
 Choosing a new app-data folder copies `.sqlite` files the destination does not already have, plus a non-empty `-wal` and `-shm` beside them. A file already at the destination is kept. After a copy onto a network folder, convert that copy off WAL before anything opens it. This is `AppDataStore.copyMissingLibraries` in `AppDataStore.swift`.
+
+### Startup snapshot
+
+Keep one startup snapshot per index in the local cache, not in the shared folder. On Windows that is `%LOCALAPPDATA%\YouTubeDLViewer\startup\`. On the Mac it is `~/Library/Caches/YouTubeDLViewer/startup/`. The snapshot holds the full video list, the sidebar counts, the collections, and the last scan time. It is not a database. Never copy it back to the share.
+
+On launch, show that snapshot immediately when one exists. Then open the index and read one revision: video count, favorite count, recent count, and the newest `indexed_at`, `watch.updated_at`, `favorite.updated_at`, `recent_view.viewed_at`, `model_assignment.assigned_at`, and `tag_fetch.fetched_at`. When that revision and the database file size match the snapshot, skip the full list and the collection query. `LibraryStore.indexRevision` is that read. `StartupCache` stores the snapshot.
+
+When they differ, read the full list and replace the snapshot. After this PC writes watch progress, a favorite, a recent view, or subjects, update the snapshot and the revision so the next launch stays on that fast path.
+
+If the share cannot be reached and a snapshot exists, show the snapshot and say the index is unavailable. Do not save watch progress from that session.
+
+An identical `catalog.json` entry is left untouched on open. A newly learned playback URL is still written.
 
 ### Opening the database
 
@@ -185,7 +197,7 @@ Optional, and only when an API key is saved on this PC. Same call as `SubjectGro
 - A video is sent once. The fingerprint is the SHA256 of the collapsed title, a newline, and the sorted normalized tag keys. A new subject name does not pull an already assigned video back. A title or tag change does.
 - Each video gets 1 to 3 subjects. Generic names such as "music" or "official video" are dropped. The filter is `SubjectGrouping.subject`.
 - Subjects are stored as `video_tag` rows with `source` = `model`, and the fingerprint is stored in `model_assignment`.
-- An empty or unreadable reply defers that batch and tries it again on a later pass. It does not pause the job permanently and it does not discard subjects already saved.
+- An empty or unreadable reply defers that batch and tries it again on a later pass. It does not pause the job permanently and it does not discard subjects already saved. A video id of 0 or 1 is a real id. One video that stays unreadable is retried about a week later and is not announced on every launch.
 - The key is sent as `Authorization: Bearer`. It is never written to the index.
 
 Do not group on this PC while the Mac or the phone is grouping.

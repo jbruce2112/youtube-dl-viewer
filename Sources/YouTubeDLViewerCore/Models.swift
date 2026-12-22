@@ -18,7 +18,7 @@ public struct FinderString: Comparable, Sendable {
     }
 }
 
-public struct VideoListRow: Identifiable, Sendable {
+public struct VideoListRow: Identifiable, Equatable, Sendable {
     public let id: Int64
     public let path: String
     public let filename: String
