@@ -103,4 +103,69 @@ final class TagFetchBox: @unchecked Sendable {
         }
         return .retry
     }
+
+    /// Top-level comments for one video. A stop terminates this process the same way as a tag fetch.
+    /// Output goes to temp files. A pipe would fill and stall on a full video JSON.
+    func runComments(executable: URL, url: String) -> CommentFetchOutcome {
+        let process = Process()
+        process.executableURL = executable
+        process.currentDirectoryURL = FileManager.default.temporaryDirectory
+        process.arguments = [
+            "--skip-download",
+            "--ignore-no-formats-error",
+            "--no-warnings",
+            "--no-playlist",
+            "--write-comments",
+            // 30 comments, 30 parent threads, 0 replies. A parent limit of 0 saves an empty list.
+            "--extractor-args", "youtube:max_comments=\(YouTubeComments.maximumCount),\(YouTubeComments.maximumCount),0,0",
+            "--dump-single-json",
+            url,
+        ]
+        let outputURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("yt-comments-\(UUID().uuidString).json")
+        let errorURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("yt-comments-\(UUID().uuidString).err")
+        FileManager.default.createFile(atPath: outputURL.path, contents: nil)
+        FileManager.default.createFile(atPath: errorURL.path, contents: nil)
+        defer {
+            try? FileManager.default.removeItem(at: outputURL)
+            try? FileManager.default.removeItem(at: errorURL)
+        }
+        guard let output = try? FileHandle(forWritingTo: outputURL),
+              let errors = try? FileHandle(forWritingTo: errorURL) else {
+            return .retry
+        }
+        process.standardOutput = output
+        process.standardError = errors
+        lock.lock()
+        self.process = process
+        lock.unlock()
+        defer {
+            lock.lock()
+            self.process = nil
+            lock.unlock()
+            try? output.close()
+            try? errors.close()
+        }
+        do {
+            try process.run()
+        } catch {
+            return .retry
+        }
+        let killer = DispatchWorkItem {
+            if process.isRunning { process.terminate() }
+        }
+        DispatchQueue.global().asyncAfter(deadline: .now() + 90, execute: killer)
+        process.waitUntilExit()
+        killer.cancel()
+        let stdout = (try? Data(contentsOf: outputURL)) ?? Data()
+        let stderr = (try? String(contentsOf: errorURL, encoding: .utf8)) ?? ""
+        if let comments = YouTubeComments.parse(data: stdout) {
+            return .comments(comments)
+        }
+        if YouTubeTagLine.isPermanentFailure(stderr) {
+            return .unavailable
+        }
+        return .retry
+    }
 }

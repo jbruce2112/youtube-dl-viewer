@@ -528,6 +528,200 @@ public actor LibraryStore {
         return targets
     }
 
+    /// YouTube videos that have never had a comment fetch. One row per YouTube id.
+    public func commentFetchQueue() throws -> [CommentFetchTarget] {
+        let statement = try connection.prepare(
+            """
+            SELECT trim(v.video_id), v.title,
+                   CASE WHEN trim(v.channel) != '' THEN v.channel ELSE v.uploader END,
+                   COALESCE(v.webpage_url, '')
+            FROM videos v
+            WHERE v.id IN (
+                SELECT MIN(id) FROM videos
+                WHERE trim(COALESCE(video_id, '')) != ''
+                GROUP BY trim(video_id)
+            )
+            AND NOT EXISTS (
+                SELECT 1 FROM comment_fetch c WHERE c.youtube_id = trim(v.video_id)
+            )
+            ORDER BY v.id
+            """
+        )
+        return try commentTargets(from: statement)
+    }
+
+    /// Videos still in the library for these YouTube ids. A file that is already gone is not fetched again.
+    public func commentTargets(youtubeIDs: [String]) throws -> [CommentFetchTarget] {
+        let video = try connection.prepare(
+            """
+            SELECT trim(video_id), title,
+                   CASE WHEN trim(channel) != '' THEN channel ELSE uploader END,
+                   COALESCE(webpage_url, '')
+            FROM videos
+            WHERE trim(video_id) = ?
+            ORDER BY id
+            LIMIT 1
+            """
+        )
+        var targets: [CommentFetchTarget] = []
+        for id in youtubeIDs {
+            video.reset()
+            video.bind(1, id)
+            if try video.step() {
+                targets.append(commentTarget(from: video))
+            }
+        }
+        return targets
+    }
+
+    /// Nil when this YouTube id has never been fetched.
+    public func comments(for youtubeID: String) throws -> [SavedComment]? {
+        let fetched = try connection.prepare("SELECT 1 FROM comment_fetch WHERE youtube_id = ? LIMIT 1")
+        fetched.bind(1, youtubeID)
+        guard try fetched.step() else { return nil }
+        let statement = try connection.prepare(
+            """
+            SELECT comment_id, author, text, like_count, published_at
+            FROM video_comment
+            WHERE youtube_id = ?
+            ORDER BY position
+            """
+        )
+        statement.bind(1, youtubeID)
+        var comments: [SavedComment] = []
+        while try statement.step() {
+            comments.append(
+                SavedComment(
+                    id: statement.columnString(0) ?? "",
+                    author: statement.columnString(1) ?? "",
+                    text: statement.columnString(2) ?? "",
+                    likeCount: Int(statement.columnInt(3) ?? 0),
+                    publishedAt: statement.columnDouble(4)
+                )
+            )
+        }
+        return comments
+    }
+
+    public func saveComments(
+        youtubeID: String,
+        title: String,
+        channel: String,
+        webpageURL: String,
+        comments: [SavedComment]
+    ) throws {
+        try connection.transaction {
+            let fetch = try connection.prepare(
+                """
+                INSERT INTO comment_fetch (
+                    youtube_id, title, channel, webpage_url, fetched_at, comment_count
+                ) VALUES (?, ?, ?, ?, ?, ?)
+                ON CONFLICT(youtube_id) DO UPDATE SET
+                    title = excluded.title,
+                    channel = excluded.channel,
+                    webpage_url = excluded.webpage_url,
+                    fetched_at = excluded.fetched_at,
+                    comment_count = excluded.comment_count
+                """
+            )
+            var stored: [SavedComment] = []
+            var seen: Set<String> = []
+            for comment in comments where seen.insert(comment.id).inserted {
+                stored.append(comment)
+            }
+            fetch.bind(1, youtubeID)
+            fetch.bind(2, title)
+            fetch.bind(3, channel)
+            fetch.bind(4, webpageURL)
+            fetch.bind(5, Date().timeIntervalSince1970)
+            fetch.bind(6, Int64(stored.count))
+            try fetch.stepDone()
+
+            let delete = try connection.prepare("DELETE FROM video_comment WHERE youtube_id = ?")
+            delete.bind(1, youtubeID)
+            try delete.stepDone()
+
+            let insert = try connection.prepare(
+                """
+                INSERT INTO video_comment (
+                    youtube_id, comment_id, author, text, like_count, published_at, position
+                ) VALUES (?, ?, ?, ?, ?, ?, ?)
+                """
+            )
+            for (position, comment) in stored.enumerated() {
+                insert.reset()
+                insert.bind(1, youtubeID)
+                insert.bind(2, comment.id)
+                insert.bind(3, comment.author)
+                insert.bind(4, comment.text)
+                insert.bind(5, Int64(comment.likeCount))
+                insert.bind(6, comment.publishedAt)
+                insert.bind(7, Int64(position))
+                try insert.stepDone()
+            }
+        }
+    }
+
+    /// Removes fetches that stored no comment text, so those videos can be asked again.
+    public func discardEmptyCommentFetches() throws -> Int {
+        let count = try connection.queryInt64("SELECT COUNT(*) FROM comment_fetch WHERE comment_count = 0")
+        try connection.exec(
+            """
+            DELETE FROM video_comment WHERE youtube_id IN (
+                SELECT youtube_id FROM comment_fetch WHERE comment_count = 0
+            )
+            """
+        )
+        try connection.exec("DELETE FROM comment_fetch WHERE comment_count = 0")
+        return Int(count)
+    }
+
+    /// Fetches whose video file is gone and that actually saved comment text.
+    public func archivedComments() throws -> [CommentArchiveEntry] {
+        let statement = try connection.prepare(
+            """
+            SELECT c.youtube_id, c.title, c.channel, c.webpage_url, c.comment_count
+            FROM comment_fetch c
+            WHERE c.comment_count > 0
+              AND c.youtube_id NOT IN (
+                SELECT trim(video_id) FROM videos
+                WHERE trim(COALESCE(video_id, '')) != ''
+              )
+            ORDER BY c.title COLLATE NOCASE
+            """
+        )
+        var entries: [CommentArchiveEntry] = []
+        while try statement.step() {
+            entries.append(
+                CommentArchiveEntry(
+                    id: statement.columnString(0) ?? "",
+                    title: statement.columnString(1) ?? "",
+                    channel: statement.columnString(2) ?? "",
+                    webpageURL: statement.columnString(3) ?? "",
+                    commentCount: Int(statement.columnInt(4) ?? 0)
+                )
+            )
+        }
+        return entries
+    }
+
+    private func commentTargets(from statement: Statement) throws -> [CommentFetchTarget] {
+        var targets: [CommentFetchTarget] = []
+        while try statement.step() {
+            targets.append(commentTarget(from: statement))
+        }
+        return targets
+    }
+
+    private func commentTarget(from statement: Statement) -> CommentFetchTarget {
+        CommentFetchTarget(
+            youtubeID: statement.columnString(0) ?? "",
+            title: statement.columnString(1) ?? "",
+            channel: statement.columnString(2) ?? "",
+            webpageURL: statement.columnString(3) ?? ""
+        )
+    }
+
     public func tagFetchExists(videoID: Int64) throws -> Bool {
         let statement = try connection.prepare("SELECT 1 FROM tag_fetch WHERE video_id = ? LIMIT 1")
         statement.bind(1, videoID)
@@ -858,9 +1052,10 @@ extension SQLiteConnection {
                 try exec("PRAGMA user_version = 6")
             }
         }
-        // Extra table on a version-6 index. Older apps ignore it, so the phone
+        // Extra tables on a version-6 index. Older apps ignore them, so the phone
         // can still open a library this Mac has already played from.
         try exec(Self.recentSchema)
+        try exec(Self.commentSchema)
     }
 
     private static let tagSchema = """
@@ -899,6 +1094,30 @@ extension SQLiteConnection {
         video_id INTEGER PRIMARY KEY,
         updated_at REAL
     );
+    """
+
+    /// Comments are keyed by YouTube id so a rescan can remove the file row and leave the text.
+    private static let commentSchema = """
+    CREATE TABLE IF NOT EXISTS comment_fetch (
+        youtube_id TEXT PRIMARY KEY,
+        title TEXT NOT NULL,
+        channel TEXT NOT NULL,
+        webpage_url TEXT NOT NULL,
+        fetched_at REAL NOT NULL,
+        comment_count INTEGER NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS video_comment (
+        youtube_id TEXT NOT NULL,
+        comment_id TEXT NOT NULL,
+        author TEXT NOT NULL,
+        text TEXT NOT NULL,
+        like_count INTEGER NOT NULL,
+        published_at REAL,
+        position INTEGER NOT NULL,
+        PRIMARY KEY (youtube_id, comment_id)
+    );
+    CREATE INDEX IF NOT EXISTS idx_video_comment_order ON video_comment(youtube_id, position);
     """
 
     /// Last time a video was played. Kept off `videos` so playback does not rewrite the search index.

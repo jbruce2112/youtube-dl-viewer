@@ -1525,3 +1525,135 @@ final class StartupCacheTests: XCTestCase {
     }
 }
 
+final class CommentTests: XCTestCase {
+    func testParseKeepsALikeCountOfOneAndSkipsReplies() throws {
+        let json = """
+        {
+          "id": "abc",
+          "title": "Hello",
+          "comments": [
+            {"id": "c1", "author": "Ada", "text": "Nice", "like_count": 1, "timestamp": 1700000000, "parent": "root"},
+            {"id": "c2", "author": "Bob", "text": "A reply", "parent": "c1", "like_count": 3},
+            {"id": "c1", "author": "Ada", "text": "Duplicate", "like_count": 9},
+            {"id": "c3", "author": "Cam", "text": "   ", "like_count": 4},
+            {"author": "Dee", "text": "No id", "like_count": true}
+          ]
+        }
+        """.data(using: .utf8)!
+        let comments = try XCTUnwrap(YouTubeComments.parse(data: json))
+        XCTAssertEqual(comments.map(\.id), ["c1", "comment-2"])
+        XCTAssertEqual(comments[0].author, "Ada")
+        XCTAssertEqual(comments[0].text, "Nice")
+        XCTAssertEqual(comments[0].likeCount, 1)
+        XCTAssertEqual(comments[0].publishedAt, 1_700_000_000)
+        XCTAssertEqual(comments[1].author, "Dee")
+        XCTAssertEqual(comments[1].likeCount, 0)
+        XCTAssertNil(comments[1].publishedAt)
+    }
+
+    func testParseReturnsEmptyWhenTheVideoHasNoCommentsKey() {
+        let json = #"{"id":"abc","title":"Hello"}"#.data(using: .utf8)!
+        XCTAssertEqual(YouTubeComments.parse(data: json), [])
+        let nulls = #"{"id":"abc","comments":null}"#.data(using: .utf8)!
+        XCTAssertEqual(YouTubeComments.parse(data: nulls), [])
+    }
+
+    func testParseReturnsNilForGarbage() {
+        XCTAssertNil(YouTubeComments.parse(data: Data("nope".utf8)))
+        XCTAssertNil(YouTubeComments.parse(data: Data("[1,2]".utf8)))
+        XCTAssertNil(YouTubeComments.parse(data: #"{"id":"abc","comments":{"bad":true}}"#.data(using: .utf8)!))
+    }
+
+    func testSavedCommentsSurvivePruneAndStayOnSchemaSix() async throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("ytviewer-comments-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let path = root.appendingPathComponent("index.sqlite").path
+        let created = try LibraryStore(path: path)
+        await created.close()
+
+        let connection = try SQLiteConnection(path: path)
+        try connection.exec(
+            """
+            INSERT INTO videos (path, filename, title, channel, uploader, video_id, webpage_url, indexed_at) VALUES
+            ('/tmp/a.mkv', 'a.mkv', 'Kept Title', 'Channel Name', '', 'abc123', 'https://www.youtube.com/watch?v=abc123', 10),
+            ('/tmp/b.mkv', 'b.mkv', 'Second Copy', 'Other Channel', '', 'abc123', '', 11),
+            ('/tmp/c.mkv', 'c.mkv', 'Uploader Title', '', 'Just Uploader', 'def456', '', 12);
+            """
+        )
+        connection.close()
+
+        let store = try LibraryStore(path: path)
+        let queue = try await store.commentFetchQueue()
+        XCTAssertEqual(queue.map(\.youtubeID), ["abc123", "def456"])
+        XCTAssertEqual(queue[0].title, "Kept Title")
+        XCTAssertEqual(queue[0].channel, "Channel Name")
+        XCTAssertEqual(queue[1].channel, "Just Uploader")
+        let missing = try await store.comments(for: "abc123")
+        XCTAssertNil(missing)
+
+        try await store.saveComments(
+            youtubeID: "abc123",
+            title: "Kept Title",
+            channel: "Channel Name",
+            webpageURL: "https://www.youtube.com/watch?v=abc123",
+            comments: [
+                SavedComment(id: "c1", author: "Ada", text: "Nice", likeCount: 1, publishedAt: 1_700_000_000),
+                SavedComment(id: "c1", author: "Dup", text: "Ignored", likeCount: 2, publishedAt: nil),
+                SavedComment(id: "c2", author: "Bea", text: "Second", likeCount: 0, publishedAt: nil),
+            ]
+        )
+        let loaded = try await store.comments(for: "abc123")
+        let saved = try XCTUnwrap(loaded)
+        XCTAssertEqual(saved.map(\.id), ["c1", "c2"])
+        XCTAssertEqual(saved[0].likeCount, 1)
+        XCTAssertEqual(saved[0].publishedAt, 1_700_000_000)
+        XCTAssertNil(saved[1].publishedAt)
+        let afterSave = try await store.commentFetchQueue()
+        XCTAssertEqual(afterSave.map(\.youtubeID), ["def456"])
+        let stillOnDisk = try await store.archivedComments()
+        XCTAssertEqual(stillOnDisk, [])
+
+        try await store.saveComments(
+            youtubeID: "def456",
+            title: "Uploader Title",
+            channel: "Just Uploader",
+            webpageURL: "",
+            comments: []
+        )
+        let emptyFetch = try await store.comments(for: "def456")
+        XCTAssertEqual(emptyFetch, [])
+        let caughtUp = try await store.commentFetchQueue()
+        XCTAssertEqual(caughtUp, [])
+
+        let discarded = try await store.discardEmptyCommentFetches()
+        XCTAssertEqual(discarded, 1)
+        let retried = try await store.comments(for: "def456")
+        XCTAssertNil(retried)
+        let again = try await store.commentFetchQueue()
+        XCTAssertEqual(again.map(\.youtubeID), ["def456"])
+        let keptBeforePrune = try await store.comments(for: "abc123")
+        XCTAssertEqual(keptBeforePrune?.map(\.id), ["c1", "c2"])
+
+        let removed = try await store.prune(keeping: [])
+        XCTAssertEqual(removed, 3)
+        let left = try await store.count()
+        XCTAssertEqual(left, 0)
+        let archived = try await store.archivedComments()
+        XCTAssertEqual(archived.map(\.id), ["abc123"])
+        XCTAssertEqual(archived.first?.title, "Kept Title")
+        XCTAssertEqual(archived.first?.channel, "Channel Name")
+        XCTAssertEqual(archived.first?.commentCount, 2)
+        let kept = try await store.comments(for: "abc123")
+        XCTAssertEqual(kept?.map(\.text), ["Nice", "Second"])
+        let gone = try await store.commentTargets(youtubeIDs: ["abc123", "def456"])
+        XCTAssertEqual(gone, [])
+        await store.close()
+
+        let check = try SQLiteConnection(path: path)
+        XCTAssertEqual(try check.queryInt64("PRAGMA user_version"), 6)
+        check.close()
+    }
+}
+

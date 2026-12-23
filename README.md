@@ -13,14 +13,15 @@ Play shows the video in this window, using the VLC engine, so you can keep brows
 - Resume in VLC from the saved position, and mark videos watched or still to watch
 - Favorite a video, and show only the ones you've favorited
 - See the videos you played recently, newest first
-- Watch a video in this window while you keep browsing the list, or fill the screen with it
+- Watch a video in this window while you keep browsing the list, fill the screen with it, or pop it into a picture-in-picture window
 - Drag the edge under the video to make the picture taller or shorter
 - Keep the index and watch state in a folder you choose, including a shared drive
 - Browse collections of subjects chosen for each video
+- Read the top comments for a video, including after the video file itself is removed
 
 Collections group videos that share a subject. The xAI API reads the title and the YouTube tags and names one to three subjects. YouTube tags are fetched with yt-dlp when a video has none, saved in the app data index, and sent with the title. A video is sent once unless its title or tags change. The API key stays on this Mac and is not part of the shared index. A subject has to match at least three videos, and not most of the library, before it is listed.
 
-The index is one SQLite file per archive. By default it lives in `~/Library/Application Support/YouTubeDLViewer/libraries/`. Settings can put that folder somewhere else, including a shared drive, so another device on the network can open the same progress. An index already in the folder you choose is kept. This Mac's index is copied only when that folder does not have one yet. The file name comes from the archive's path. The Mac app uses that path directly. The iPhone and iPad app reads the shared catalog, opens the same index, and plays the video folder from wherever it is on that device. A rescan on the phone stores the catalog's archive path, so the shared rows stay put. Launching the app does not walk the archive. Rescan does. Watch state, favorites, and recently viewed videos are stored in that index and are kept when a file is rescanned. Recent keeps the newest 100 plays.
+The index is one SQLite file per archive. By default it lives in `~/Library/Application Support/YouTubeDLViewer/libraries/`. Settings can put that folder somewhere else, including a shared drive, so another device on the network can open the same progress. An index already in the folder you choose is kept. This Mac's index is copied only when that folder does not have one yet. The file name comes from the archive's path. The Mac app uses that path directly. The iPhone and iPad app reads the shared catalog, opens the same index, and plays the video folder from wherever it is on that device. A rescan on the phone stores the catalog's archive path, so the shared rows stay put. Launching the app does not walk the archive. Rescan does. Watch state, favorites, and recently viewed videos are stored in that index and are kept when a file is rescanned. Recent keeps the newest 100 plays. This Mac also fetches up to 30 top-level comments per video with yt-dlp and stores them in that index by YouTube id. A rescan can drop the video row and leave the comments. The phone does not fetch comments.
 
 Play records the position from the player in this window. Open in External Player still asks the VLC app for the playhead. The first time, macOS may ask for permission to control VLC. Other players open the file without reporting a position; use Mark as Watched for those. A video counts as watched at 95% or in the last 15 seconds, whichever is later. Quitting in the first few seconds leaves the saved state alone.
 
@@ -54,7 +55,7 @@ The iOS app is in `ios/`. It needs iOS 27. Open `ios/YouTubeDLViewer.xcodeproj`,
 ./scripts/build-ios.sh
 ```
 
-The first screen asks for the video folder, then for the app-data folder. The library opens after both are set. Choose the same app-data folder as the Mac to share watch progress, favorites, and recent videos. Leave the index on the iPhone to keep a separate one. A folder chosen from the Files app is copied onto the iPhone to open, and written back to that folder. Playback uses the same VLC engine, with a full-width player, a mini player, and full screen. The phone plays each video from the server recorded in the shared catalog. Add the share username and password in Settings when that server asks for them. The chosen video folder is used for playback only when the catalog has no server address. YouTube tag downloads stay on the Mac. Subject grouping can run on the phone. The xAI API key stays on that device.
+The first screen asks for the video folder, then for the app-data folder. The library opens after both are set. Choose the same app-data folder as the Mac to share watch progress, favorites, and recent videos. Leave the index on the iPhone to keep a separate one. A folder chosen from the Files app is copied onto the iPhone to open, and written back to that folder. Playback uses the same VLC engine, with a full-width player, a mini player, and full screen. The phone plays each video from the server recorded in the shared catalog. Add the share username and password in Settings when that server asks for them. The chosen video folder is used for playback only when the catalog has no server address. YouTube tag downloads and comment downloads stay on the Mac. Subject grouping can run on the phone. The xAI API key stays on that device.
 
 To try the interface before pointing it at a media server:
 
@@ -71,7 +72,6 @@ The Windows app is not built yet. The plan is [windows/PLAN.md](windows/PLAN.md)
 
 ## Not in this version
 
-- Comments from the source video
 - A Windows app with the same browsing, playback, favorites, and shared index as this Mac app. The plan is [windows/PLAN.md](windows/PLAN.md)
 
-The index already stores the video id, source URL, and thumbnail path the collection and comment features need.
+The index stores each video's id, source URL, and thumbnail path.

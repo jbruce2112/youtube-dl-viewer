@@ -44,6 +44,17 @@ final class LibraryModel {
     var groupingRunning = false
     var groupingNote: String?
     var groupingDetail: String?
+    var commentFetchCompleted = 0
+    var commentFetchTotal = 0
+    var commentFetchRetries = 0
+    var commentFetchRunning = false
+    var commentFetchNote: String?
+    var commentFetchCurrentID: String?
+    var detailComments: [SavedComment] = []
+    var detailCommentsFetched = false
+    var archivedComments: [CommentArchiveEntry] = []
+    var archivedCommentID: String?
+    var archivedComment: CommentArchiveEntry?
     var apiKeyIsSet = false
     var apiKeyFromEnvironment = false
 
@@ -77,6 +88,13 @@ final class LibraryModel {
     private var groupingRetryWake: Task<Void, Never>?
     private var tagRetries = BackgroundRetryList.load(from: LocalRetries.tags)
     private var groupingRetries = BackgroundRetryList.load(from: LocalRetries.grouping)
+    private var commentFetchTask: Task<Void, Never>?
+    private var commentFetchToken = 0
+    private var commentFetchSuppressed = false
+    private let commentFetchBox = TagFetchBox()
+    private var commentRetryWake: Task<Void, Never>?
+    private var commentRetries = BackgroundRetryList.load(from: LocalRetries.comments)
+    private var commentPriorityID: String?
 
     private init() {
         UserDefaults.standard.register(defaults: ["includeSubfolders": true])
@@ -192,12 +210,26 @@ final class LibraryModel {
     }
 
     var videoFullScreen = false
+    var pictureInPicture = false
     private var enteredWindowFullScreen = false
     private var fullScreenObserver: NSObjectProtocol?
+
+    /// Moves the playing video into a floating window. The same player view is reused.
+    func enterPictureInPicture() {
+        guard viewer.isActive else { return }
+        if videoFullScreen { leaveVideoFullScreen() }
+        pictureInPicture = true
+    }
+
+    /// Puts the playing video back in the detail column.
+    func leavePictureInPicture() {
+        pictureInPicture = false
+    }
 
     /// Fills the screen with the video that is already playing.
     func enterVideoFullScreen() {
         guard viewer.isActive else { return }
+        pictureInPicture = false
         videoFullScreen = true
         guard let window = hostWindow() else { return }
         if window.styleMask.contains(.fullScreen) {
@@ -320,6 +352,7 @@ final class LibraryModel {
     func rescan() {
         guard let folderURL, !isScanning else { return }
         stopTagFetch(suppress: tagFetchSuppressed)
+        stopCommentFetch(suppress: commentFetchSuppressed)
         stopSubjectGrouping(suppress: groupingSuppressed)
         scanGeneration += 1
         let generation = scanGeneration
@@ -399,11 +432,15 @@ final class LibraryModel {
 
     func selectionChanged(_ ids: Set<Int64>) async {
         if ids.count == 1, let id = ids.first {
+            archivedCommentID = nil
+            archivedComment = nil
             await loadDetail(id: id)
-        } else {
+        } else if archivedCommentID == nil {
             detailGeneration += 1
             detail = nil
             thumbnail = nil
+            detailComments = []
+            detailCommentsFetched = false
         }
     }
 
@@ -562,6 +599,38 @@ final class LibraryModel {
         startTagFetch()
     }
 
+    func fetchCommentsNow() {
+        startCommentFetch()
+    }
+
+    func stopFetchingComments() {
+        stopCommentFetch(suppress: true)
+        commentFetchNote = "Comment fetch stopped. Saved comments stay in the app data folder."
+    }
+
+    func dismissArchivedComments() {
+        guard archivedCommentID != nil else { return }
+        archivedCommentID = nil
+        archivedComment = nil
+        detailComments = []
+        detailCommentsFetched = false
+        detailGeneration += 1
+    }
+
+    func showArchivedComments(_ youtubeID: String) {
+        guard let entry = archivedComments.first(where: { $0.id == youtubeID }) else { return }
+        detailGeneration += 1
+        let generation = detailGeneration
+        archivedCommentID = youtubeID
+        archivedComment = entry
+        detail = nil
+        thumbnail = nil
+        detailComments = []
+        detailCommentsFetched = false
+        selection = []
+        Task { await self.loadSavedComments(youtubeID: youtubeID, generation: generation, prioritize: false) }
+    }
+
     func stopFetchingTags() {
         stopTagFetch(suppress: true)
         tagFetchNote = "Tag fetch stopped. Fetched tags stay in the app data folder."
@@ -628,6 +697,218 @@ final class LibraryModel {
         guard tagFetchTask == nil, !isScanning, folderURL != nil else { return }
         let token = tagFetchToken
         tagFetchTask = Task { await self.runTagFetch(token: token) }
+    }
+
+    private func startCommentFetch() {
+        commentFetchSuppressed = false
+        guard commentFetchTask == nil, !isScanning, folderURL != nil else { return }
+        let token = commentFetchToken
+        commentFetchTask = Task { await self.runCommentFetch(token: token) }
+    }
+
+    private func stopCommentFetch(suppress: Bool) {
+        if suppress { commentFetchSuppressed = true }
+        commentFetchToken += 1
+        commentFetchBox.cancel()
+        commentFetchTask?.cancel()
+        commentFetchTask = nil
+        commentRetryWake?.cancel()
+        commentRetryWake = nil
+        commentFetchRunning = false
+        commentFetchCurrentID = nil
+    }
+
+    private func runCommentFetch(token: Int) async {
+        defer {
+            if token == commentFetchToken {
+                commentFetchRunning = false
+                commentFetchCurrentID = nil
+                commentFetchTask = nil
+                scheduleCommentRetryWake()
+            }
+        }
+        guard TagFetcher.executable() != nil else {
+            commentFetchNote = "yt-dlp is not available, so comments were not fetched."
+            return
+        }
+        await performCommentPass(token: token)
+    }
+
+    private func performCommentPass(token: Int) async {
+        guard let store, let executable = TagFetcher.executable() else { return }
+        do {
+            try await repairEmptyCommentFetchesIfNeeded(store: store)
+        } catch {
+            commentFetchNote = error.localizedDescription
+            return
+        }
+        var queue: [CommentFetchTarget]
+        do {
+            queue = try await commentWorklist(store: store)
+        } catch {
+            commentFetchNote = error.localizedDescription
+            return
+        }
+        guard !queue.isEmpty else {
+            commentFetchNote = nil
+            return
+        }
+        commentFetchCompleted = 0
+        commentFetchRetries = 0
+        commentFetchTotal = queue.count
+        commentFetchRunning = true
+        commentFetchNote = nil
+        var savedChange = false
+        while !queue.isEmpty {
+            if Task.isCancelled || token != commentFetchToken { break }
+            let index: Int
+            if let priority = commentPriorityID, let found = queue.firstIndex(where: { $0.youtubeID == priority }) {
+                index = found
+                commentPriorityID = nil
+            } else {
+                index = 0
+            }
+            let target = queue.remove(at: index)
+            guard let url = TagFetcher.watchURL(videoID: target.youtubeID, webpageURL: target.webpageURL) else {
+                commentFetchCompleted += 1
+                continue
+            }
+            commentFetchCurrentID = target.youtubeID
+            let outcome = await CommentFetcher.fetch(executable: executable, url: url, processBox: commentFetchBox)
+            if Task.isCancelled || token != commentFetchToken { break }
+            let key = YouTubeTagLine.retryKey(videoID: target.youtubeID, webpageURL: "")
+            switch outcome {
+            case .comments(let comments):
+                do {
+                    try await store.saveComments(
+                        youtubeID: target.youtubeID,
+                        title: target.title,
+                        channel: target.channel,
+                        webpageURL: target.webpageURL,
+                        comments: comments
+                    )
+                    commentRetries.clear(key)
+                    savedChange = true
+                    showFetchedComments(comments, youtubeID: target.youtubeID)
+                } catch {
+                    commentFetchRetries += 1
+                }
+            case .unavailable:
+                do {
+                    if try await store.comments(for: target.youtubeID) == nil {
+                        try await store.saveComments(
+                            youtubeID: target.youtubeID,
+                            title: target.title,
+                            channel: target.channel,
+                            webpageURL: target.webpageURL,
+                            comments: []
+                        )
+                        savedChange = true
+                        showFetchedComments([], youtubeID: target.youtubeID)
+                    }
+                } catch {
+                    commentFetchRetries += 1
+                }
+                commentRetries.park(key)
+            case .retry:
+                commentFetchRetries += 1
+            }
+            commentFetchCompleted += 1
+        }
+        commentFetchCurrentID = nil
+        commentRetries.write(to: LocalRetries.comments)
+        guard token == commentFetchToken else { return }
+        if savedChange {
+            await captureStartupSnapshot()
+        }
+        if commentFetchRetries > 0 {
+            let noun = commentFetchRetries == 1 ? "video" : "videos"
+            commentFetchNote = "Comments saved. \(commentFetchRetries) \(noun) will be tried again next time."
+        } else if savedChange {
+            commentFetchNote = "Comments saved."
+        } else {
+            commentFetchNote = nil
+        }
+    }
+
+    /// The first comment pass used a parent limit of 0, so every video was saved with no text.
+    private func repairEmptyCommentFetchesIfNeeded(store: LibraryStore) async throws {
+        let marker = LocalRetries.commentRefetch
+        guard !FileManager.default.fileExists(atPath: marker.path) else { return }
+        _ = try await store.discardEmptyCommentFetches()
+        let directory = marker.deletingLastPathComponent()
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        FileManager.default.createFile(atPath: marker.path, contents: Data())
+    }
+
+    private func commentWorklist(store: LibraryStore) async throws -> [CommentFetchTarget] {
+        let now = Date()
+        var targets = try await store.commentFetchQueue().filter {
+            !commentRetries.isWaiting(YouTubeTagLine.retryKey(videoID: $0.youtubeID, webpageURL: ""), now: now)
+        }
+        let dueIDs = commentRetries.dueKeys(now: now).compactMap { key -> String? in
+            guard key.hasPrefix("id:") else { return nil }
+            return String(key.dropFirst(3))
+        }
+        guard !dueIDs.isEmpty else { return targets }
+        let extra = try await store.commentTargets(youtubeIDs: dueIDs)
+        let found = Set(extra.map(\.youtubeID))
+        for id in dueIDs where !found.contains(id) {
+            commentRetries.clear(YouTubeTagLine.retryKey(videoID: id, webpageURL: ""))
+        }
+        var seen = Set(targets.map(\.youtubeID))
+        for target in extra where seen.insert(target.youtubeID).inserted {
+            targets.append(target)
+        }
+        return targets
+    }
+
+    private func showFetchedComments(_ comments: [SavedComment], youtubeID: String) {
+        let visibleID = detail?.videoID?.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard visibleID == youtubeID || archivedCommentID == youtubeID else { return }
+        detailComments = comments
+        detailCommentsFetched = true
+    }
+
+    private func loadSavedComments(youtubeID: String, generation: Int, prioritize: Bool) async {
+        guard let store else { return }
+        do {
+            let saved = try await store.comments(for: youtubeID)
+            guard generation == detailGeneration else { return }
+            if let saved {
+                detailComments = saved
+                detailCommentsFetched = true
+            } else if !detailCommentsFetched {
+                if prioritize {
+                    commentPriorityID = youtubeID
+                    startCommentFetch()
+                }
+            }
+        } catch {
+            guard generation == detailGeneration else { return }
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    private func reloadArchivedComments() async {
+        guard let store else { return }
+        archivedComments = (try? await store.archivedComments()) ?? []
+        if let archivedCommentID, !archivedComments.contains(where: { $0.id == archivedCommentID }) {
+            self.archivedCommentID = nil
+            archivedComment = nil
+        }
+    }
+
+    private func scheduleCommentRetryWake() {
+        commentRetryWake?.cancel()
+        commentRetryWake = nil
+        guard !commentFetchSuppressed, let wait = commentRetries.waitSeconds(), wait > 0 else { return }
+        let nanoseconds = UInt64(wait * 1_000_000_000)
+        commentRetryWake = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: nanoseconds)
+            guard !Task.isCancelled else { return }
+            self?.startCommentFetch()
+        }
     }
 
     private func stopTagFetch(suppress: Bool) {
@@ -988,14 +1269,24 @@ final class LibraryModel {
 
     private func openLibrary(_ url: URL, persist: Bool) async {
         tagFetchSuppressed = false
+        commentFetchSuppressed = false
         groupingSuppressed = false
         stopTagFetch(suppress: false)
+        stopCommentFetch(suppress: false)
         stopSubjectGrouping(suppress: false)
         persistLibrary = persist
         libraryToken += 1
         collectionTag = nil
         collections = []
         tagFetchNote = nil
+        commentFetchNote = nil
+        commentFetchCurrentID = nil
+        commentPriorityID = nil
+        detailComments = []
+        detailCommentsFetched = false
+        archivedComments = []
+        archivedCommentID = nil
+        archivedComment = nil
         groupingNote = nil
         groupingDetail = nil
         groupingCompleted = 0
@@ -1063,8 +1354,12 @@ final class LibraryModel {
             statusBanner = error.localizedDescription
             return
         }
+        if let store {
+            archivedComments = (try? await store.archivedComments()) ?? []
+        }
         if await startupSnapshotIsCurrent() {
             startTagFetch()
+            startCommentFetch()
             startSubjectGrouping()
             refreshAvailabilityInBackground()
             return
@@ -1073,6 +1368,7 @@ final class LibraryModel {
         await refreshCollections()
         await captureStartupSnapshot()
         startTagFetch()
+        startCommentFetch()
         startSubjectGrouping()
         refreshAvailabilityInBackground()
     }
@@ -1083,7 +1379,9 @@ final class LibraryModel {
                 self.isScanning = false
                 self.scanProgress = nil
                 self.startTagFetch()
+                self.startCommentFetch()
                 self.startSubjectGrouping()
+                Task { await self.reloadArchivedComments() }
             }
         }
         guard let store else { return }
@@ -1214,6 +1512,12 @@ final class LibraryModel {
             guard generation == detailGeneration else { return }
             detail = loaded
             thumbnail = nil
+            detailComments = []
+            detailCommentsFetched = false
+            if let youtubeID = loaded?.videoID?.trimmingCharacters(in: .whitespacesAndNewlines), !youtubeID.isEmpty {
+                await loadSavedComments(youtubeID: youtubeID, generation: generation, prioritize: true)
+            }
+            guard generation == detailGeneration else { return }
             guard let path = loaded?.thumbnailPath else { return }
             let data = await Task.detached(priority: .userInitiated) {
                 try? Data(contentsOf: URL(fileURLWithPath: path))
@@ -1235,6 +1539,10 @@ final class LibraryModel {
         if kept.isEmpty {
             detail = nil
             thumbnail = nil
+            if archivedCommentID == nil {
+                detailComments = []
+                detailCommentsFetched = false
+            }
             detailGeneration += 1
         }
     }
@@ -1656,6 +1964,9 @@ final class LibraryModel {
 private enum LocalRetries {
     static var tags: URL { AppDataStore.defaultRoot().appendingPathComponent("tag-retry.json") }
     static var grouping: URL { AppDataStore.defaultRoot().appendingPathComponent("grouping-retry.json") }
+    static var comments: URL { AppDataStore.defaultRoot().appendingPathComponent("comment-retry.json") }
+    /// Written after the empty fetches from the old comment limit are cleared once.
+    static var commentRefetch: URL { AppDataStore.defaultRoot().appendingPathComponent("comment-refetch-empty") }
 }
 
 enum ListPresentation {

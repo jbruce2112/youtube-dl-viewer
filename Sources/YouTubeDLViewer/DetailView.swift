@@ -27,6 +27,12 @@ struct DetailView: View {
     var body: some View {
         if model.folderURL == nil {
             welcome
+        } else if model.viewer.isActive, model.pictureInPicture {
+            VStack(spacing: 0) {
+                pictureInPictureBar
+                selectionBody
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
         } else if model.viewer.isActive {
             // One VideoView for the whole playback. Replacing it leaves a black
             // picture: libVLC keeps drawing into the view that was removed.
@@ -57,9 +63,23 @@ struct DetailView: View {
         }
     }
 
+    private var pictureInPictureBar: some View {
+        HStack(spacing: 10) {
+            Image(systemName: "pip")
+            Text("Playing in a picture-in-picture window")
+                .font(.callout)
+            Spacer(minLength: 8)
+            Button("Back in Window") { model.leavePictureInPicture() }
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 10)
+    }
+
     @ViewBuilder
     private var selectionBody: some View {
-        if model.selection.count > 1 {
+        if let archived = model.archivedComment {
+            archivedBody(archived)
+        } else if model.selection.count > 1 {
             multiSelect
         } else if let detail = model.detail {
             detailBody(detail)
@@ -207,6 +227,8 @@ struct DetailView: View {
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }
 
+                commentsSection(youtubeID: detail.videoID)
+
                 Text(detail.path)
                     .font(.caption)
                     .foregroundStyle(.secondary)
@@ -230,6 +252,82 @@ struct DetailView: View {
             .padding(20)
             .frame(maxWidth: .infinity, alignment: .leading)
         }
+    }
+
+    private func archivedBody(_ entry: CommentArchiveEntry) -> some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 16) {
+                Text(entry.title)
+                    .font(.title2.weight(.semibold))
+                    .textSelection(.enabled)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                if !entry.channel.isEmpty {
+                    LabeledRow(label: "Channel", value: entry.channel)
+                }
+                Text("This file is no longer in the archive. The comments saved earlier are still here.")
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                if let url = URL(string: entry.webpageURL), !entry.webpageURL.isEmpty {
+                    Button {
+                        model.openYouTube(url)
+                    } label: {
+                        Label(sourceButtonTitle(url), systemImage: "arrow.up.right.square")
+                    }
+                }
+                commentsSection(youtubeID: entry.id)
+            }
+            .padding(20)
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+
+    @ViewBuilder
+    private func commentsSection(youtubeID: String?) -> some View {
+        let id = youtubeID?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if !id.isEmpty {
+            VStack(alignment: .leading, spacing: 10) {
+                Text("Comments")
+                    .font(.headline)
+                if model.commentFetchCurrentID == id, !model.detailCommentsFetched {
+                    Text("Fetching comments…")
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                } else if model.detailCommentsFetched, model.detailComments.isEmpty {
+                    Text("No comments.")
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                } else if model.detailCommentsFetched {
+                    ForEach(model.detailComments) { comment in
+                        VStack(alignment: .leading, spacing: 4) {
+                            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                                Text(comment.author.isEmpty ? "Someone" : comment.author)
+                                    .font(.callout.weight(.semibold))
+                                Spacer(minLength: 8)
+                                Text(commentMeta(comment))
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                            Text(comment.text)
+                                .textSelection(.enabled)
+                                .lineSpacing(2)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                    }
+                } else {
+                    Text("Comments haven't been fetched yet.")
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                }
+            }
+        }
+    }
+
+    private func commentMeta(_ comment: SavedComment) -> String {
+        let likes = comment.likeCount == 1 ? "1 like" : "\(Format.decimal(Int64(comment.likeCount))) likes"
+        guard let published = comment.publishedAt else { return likes }
+        let day = Date(timeIntervalSince1970: published).formatted(date: .abbreviated, time: .omitted)
+        return "\(likes) · \(day)"
     }
 
     private func actionRow(_ detail: VideoDetail) -> some View {

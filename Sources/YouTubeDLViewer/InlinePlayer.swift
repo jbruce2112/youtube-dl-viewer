@@ -135,7 +135,9 @@ final class InlineViewer {
 struct InlinePlayerPane: View {
     var viewer: InlineViewer
     var fullScreen = false
+    var pictureInPicture = false
     var onFullScreen: () -> Void
+    var onPictureInPicture: () -> Void
     @State private var scrub: Double = 0
     @State private var scrubbing = false
     @State private var hovering = false
@@ -151,9 +153,13 @@ struct InlinePlayerPane: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .background(.black)
                 .overlay {
-                    Color.clear
-                        .contentShape(Rectangle())
-                        .onTapGesture(count: 2) { onFullScreen() }
+                    if pictureInPicture {
+                        WindowDragArea(onDoubleClick: onPictureInPicture)
+                    } else {
+                        Color.clear
+                            .contentShape(Rectangle())
+                            .onTapGesture(count: 2) { onFullScreen() }
+                    }
                 }
             VStack(alignment: .leading, spacing: 6) {
                 if let playbackError = viewer.playbackError {
@@ -173,6 +179,21 @@ struct InlinePlayerPane: View {
             .allowsHitTesting(showsControls)
             .accessibilityHidden(!showsControls)
             .animation(.easeOut(duration: 0.18), value: showsControls)
+        }
+        .overlay(alignment: .topTrailing) {
+            if pictureInPicture {
+                Button(action: onPictureInPicture) {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 11, weight: .bold))
+                        .foregroundStyle(.white)
+                        .frame(width: 22, height: 22)
+                        .background(.black.opacity(0.72), in: Circle())
+                }
+                .buttonStyle(.borderless)
+                .padding(8)
+                .help("Close picture in picture")
+                .accessibilityLabel("Close picture in picture")
+            }
         }
         .onContinuousHover { phase in
             hovering = switch phase {
@@ -234,14 +255,23 @@ struct InlinePlayerPane: View {
                 .foregroundStyle(.white.opacity(0.75))
                 .frame(width: 52, alignment: .leading)
 
-            Button(action: onFullScreen) {
-                Image(systemName: fullScreen
-                      ? "arrow.down.right.and.arrow.up.left"
-                      : "arrow.up.left.and.arrow.down.right")
+            Button(action: onPictureInPicture) {
+                Image(systemName: pictureInPicture ? "pip.exit" : "pip.enter")
             }
             .buttonStyle(.borderless)
-            .help(fullScreen ? "Leave full screen" : "Full screen")
-            .accessibilityLabel(fullScreen ? "Leave full screen" : "Full screen")
+            .help(pictureInPicture ? "Back in the window" : "Picture in picture")
+            .accessibilityLabel(pictureInPicture ? "Back in the window" : "Picture in picture")
+
+            if !pictureInPicture {
+                Button(action: onFullScreen) {
+                    Image(systemName: fullScreen
+                          ? "arrow.down.right.and.arrow.up.left"
+                          : "arrow.up.left.and.arrow.down.right")
+                }
+                .buttonStyle(.borderless)
+                .help(fullScreen ? "Leave full screen" : "Full screen")
+                .accessibilityLabel(fullScreen ? "Leave full screen" : "Full screen")
+            }
         }
         .foregroundStyle(.white)
     }
@@ -253,8 +283,10 @@ struct InlinePlayerPane: View {
 struct PlayerWindowHost: NSViewRepresentable {
     var viewer: InlineViewer
     var fullScreen: Bool
+    var pictureInPicture: Bool
     var windowFrame: CGRect
     var onFullScreen: () -> Void
+    var onPictureInPicture: () -> Void
 
     func makeNSView(context: Context) -> PlayerWindowHostView {
         PlayerWindowHostView()
@@ -262,11 +294,14 @@ struct PlayerWindowHost: NSViewRepresentable {
 
     func updateNSView(_ view: PlayerWindowHostView, context: Context) {
         view.fullScreen = fullScreen
+        view.pictureInPicture = pictureInPicture
         view.slotInWindow = windowFrame
         view.install(PlayerHostRoot(
             viewer: viewer,
             fullScreen: fullScreen,
-            onFullScreen: onFullScreen
+            pictureInPicture: pictureInPicture,
+            onFullScreen: onFullScreen,
+            onPictureInPicture: onPictureInPicture
         ))
     }
 
@@ -278,13 +313,17 @@ struct PlayerWindowHost: NSViewRepresentable {
 private struct PlayerHostRoot: View {
     var viewer: InlineViewer
     var fullScreen: Bool
+    var pictureInPicture: Bool
     var onFullScreen: () -> Void
+    var onPictureInPicture: () -> Void
 
     var body: some View {
         InlinePlayerPane(
             viewer: viewer,
             fullScreen: fullScreen,
-            onFullScreen: onFullScreen
+            pictureInPicture: pictureInPicture,
+            onFullScreen: onFullScreen,
+            onPictureInPicture: onPictureInPicture
         )
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(fullScreen ? Color.black : Color.clear)
@@ -317,11 +356,12 @@ final class PlaybackSpaceMonitorView: NSView {
         guard monitor == nil, window != nil else { return }
         monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
             guard let self else { return event }
-            guard event.window === self.window else { return event }
+            let pictureWindow = event.window?.title == "Picture in Picture"
+            guard event.window === self.window || pictureWindow else { return event }
             guard event.charactersIgnoringModifiers == " " else { return event }
             let flags = event.modifierFlags.intersection([.command, .shift, .option, .control])
             guard flags.isEmpty else { return event }
-            if self.isTyping(event.window?.firstResponder) { return event }
+            if !pictureWindow, self.isTyping(event.window?.firstResponder) { return event }
             let isRepeat = event.isARepeat
             let consumed = MainActor.assumeIsolated { () -> Bool in
                 guard self.model?.viewer.isActive == true else { return false }
@@ -345,11 +385,42 @@ final class PlaybackSpaceMonitorView: NSView {
     }
 }
 
+/// Drags the picture-in-picture window from the video. A double-click returns it to the library window.
+struct WindowDragArea: NSViewRepresentable {
+    var onDoubleClick: () -> Void
+
+    func makeNSView(context: Context) -> WindowDragAreaView {
+        let view = WindowDragAreaView()
+        view.onDoubleClick = onDoubleClick
+        return view
+    }
+
+    func updateNSView(_ view: WindowDragAreaView, context: Context) {
+        view.onDoubleClick = onDoubleClick
+    }
+}
+
+final class WindowDragAreaView: NSView {
+    var onDoubleClick: (() -> Void)?
+
+    override func mouseDown(with event: NSEvent) {
+        if event.clickCount >= 2 {
+            onDoubleClick?()
+            return
+        }
+        window?.performDrag(with: event)
+    }
+}
+
 final class PlayerWindowHostView: NSView {
     private var hosting: NSHostingView<PlayerHostRoot>?
     var fullScreen = false
+    var pictureInPicture = false
     var slotInWindow = CGRect.zero
     private var resizeObserver: NSObjectProtocol?
+    private var panel: NSPanel?
+    private var panelResizeObserver: NSObjectProtocol?
+    private static let panelWidthKey = "pictureInPictureWidth"
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
@@ -399,6 +470,11 @@ final class PlayerWindowHostView: NSView {
 
     func sync() {
         guard let hosting else { return }
+        if pictureInPicture {
+            placeInPanel(hosting)
+            return
+        }
+        panel?.orderOut(nil)
         let hostWindow = window
             ?? NSApp.keyWindow
             ?? NSApp.mainWindow
@@ -426,7 +502,108 @@ final class PlayerWindowHostView: NSView {
             NotificationCenter.default.removeObserver(resizeObserver)
             self.resizeObserver = nil
         }
+        if let panelResizeObserver {
+            NotificationCenter.default.removeObserver(panelResizeObserver)
+            self.panelResizeObserver = nil
+        }
+        panel?.orderOut(nil)
+        panel = nil
         hosting?.removeFromSuperview()
         hosting = nil
+    }
+
+    private func placeInPanel(_ hosting: NSHostingView<PlayerHostRoot>) {
+        let panel = ensurePanel()
+        panel.level = NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.floatingWindow)) + 1)
+        let maxSize = maximumPanelSize(on: panel.screen ?? window?.screen)
+        if panel.maxSize != maxSize {
+            panel.maxSize = maxSize
+        }
+        guard let content = panel.contentView else { return }
+        if hosting.superview !== content {
+            content.addSubview(hosting)
+        }
+        hosting.isHidden = false
+        hosting.frame = content.bounds
+        if !panel.isVisible {
+            panel.orderFrontRegardless()
+        }
+    }
+
+    private func ensurePanel() -> NSPanel {
+        if let panel { return panel }
+        let screen = window?.screen ?? NSScreen.main
+        let size = savedPanelSize(on: screen)
+        let visible = screen?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
+        let frame = NSRect(
+            x: visible.maxX - size.width - 16,
+            y: visible.minY + 16,
+            width: size.width,
+            height: size.height
+        )
+        let panel = NSPanel(
+            contentRect: frame,
+            styleMask: [.titled, .fullSizeContentView, .resizable, .nonactivatingPanel],
+            backing: .buffered,
+            defer: false
+        )
+        self.panel = panel
+        panel.title = "Picture in Picture"
+        panel.titlebarAppearsTransparent = true
+        panel.titleVisibility = .hidden
+        panel.isMovableByWindowBackground = true
+        panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle]
+        panel.hidesOnDeactivate = false
+        panel.isReleasedWhenClosed = false
+        // isFloatingPanel resets the level to .normal, which lets other windows cover this one.
+        panel.isFloatingPanel = false
+        panel.level = NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.floatingWindow)) + 1)
+        panel.becomesKeyOnlyIfNeeded = true
+        panel.isExcludedFromWindowsMenu = true
+        panel.tabbingMode = .disallowed
+        panel.backgroundColor = .black
+        panel.isOpaque = true
+        panel.hasShadow = true
+        panel.contentAspectRatio = NSSize(width: 16, height: 9)
+        panel.minSize = NSSize(width: 320, height: 180)
+        panel.maxSize = maximumPanelSize(on: screen)
+        panel.standardWindowButton(.closeButton)?.isHidden = true
+        panel.standardWindowButton(.miniaturizeButton)?.isHidden = true
+        panel.standardWindowButton(.zoomButton)?.isHidden = true
+        panelResizeObserver = NotificationCenter.default.addObserver(
+            forName: NSWindow.didResizeNotification,
+            object: panel,
+            queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.sync()
+                self?.rememberPanelSize()
+            }
+        }
+        return panel
+    }
+
+    /// Half the screen, which is as large as a browser picture-in-picture window gets.
+    private func maximumPanelSize(on screen: NSScreen?) -> NSSize {
+        let visible = screen?.visibleFrame.size ?? NSSize(width: 1440, height: 900)
+        var width = floor(visible.width / 2)
+        var height = floor(width * 9 / 16)
+        if height > visible.height {
+            height = floor(visible.height)
+            width = floor(height * 16 / 9)
+        }
+        return NSSize(width: max(width, 320), height: max(height, 180))
+    }
+
+    private func savedPanelSize(on screen: NSScreen?) -> NSSize {
+        let stored = UserDefaults.standard.double(forKey: Self.panelWidthKey)
+        let limit = maximumPanelSize(on: screen).width
+        let width = stored >= 320 && stored <= limit ? stored : 480
+        return NSSize(width: width, height: width * 9 / 16)
+    }
+
+    private func rememberPanelSize() {
+        guard let panel else { return }
+        UserDefaults.standard.set(Double(panel.frame.width), forKey: Self.panelWidthKey)
     }
 }
