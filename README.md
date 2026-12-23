@@ -68,10 +68,11 @@ open "dist/YouTube DL Viewer.app" --args --library /tmp/youtube-dl-viewer-sample
 
 ## Windows
 
-The Windows app is not built yet. The plan is [windows/PLAN.md](windows/PLAN.md). Clone this repo on a Windows PC and follow that plan. It uses the same `libraries/*.sqlite` index and `catalog.json` as the Mac and iOS apps. Build it on Windows. The Mac cannot cross-compile it.
+The Windows app is a WinUI 3 window in [windows/](windows/). It uses the same `libraries/*.sqlite` index and `catalog.json` as the Mac and iOS apps. Build it on Windows. The Mac cannot cross-compile it.
 
-## Not in this version
+```powershell
+dotnet test windows/YouTubeDLViewer.sln
+dotnet run --project windows/YouTubeDLViewer/YouTubeDLViewer.csproj -p:Platform=x64
+```
 
-- A Windows app with the same browsing, playback, favorites, and shared index as this Mac app. The plan is [windows/PLAN.md](windows/PLAN.md)
-
-The index stores each video's id, source URL, and thumbnail path.
+Quit the Mac app before a Windows rescan or subject grouping, including while it is fetching tags or comments, and quit Windows before opening the Mac app on that same index. How to build and run it is in [windows/README.md](windows/README.md).

@@ -1,0 +1,167 @@
+namespace YouTubeDLViewer;
+
+public sealed record ScanProgress(
+    int SeenEntries,
+    int VideosFound,
+    int Updated,
+    int Unchanged,
+    string CurrentFile,
+    bool WroteRows)
+{
+    public static ScanProgress Empty { get; } = new(0, 0, 0, 0, "", false);
+}
+
+public sealed record ScanSummary(
+    int VideosFound,
+    int Updated,
+    int Unchanged,
+    int Removed,
+    int IoErrors,
+    bool Pruned,
+    bool Cancelled);
+
+public sealed record ScanInfo(string? RootPath, DateTime? FinishedAt);
+
+public sealed class ScanSession
+{
+    private int _cancelled;
+
+    public void Cancel() => Interlocked.Exchange(ref _cancelled, 1);
+
+    public bool IsCancelled => Volatile.Read(ref _cancelled) != 0;
+}
+
+public sealed record DetailSubject(string Tag, string Name);
+
+public sealed record VideoDetail
+{
+    public required long Id { get; init; }
+
+    public required string Path { get; init; }
+
+    public required string Filename { get; init; }
+
+    public required string RelativeDirectory { get; init; }
+
+    public required string Title { get; init; }
+
+    public required string Ext { get; init; }
+
+    public required long FileSize { get; init; }
+
+    public required DateTime FileModified { get; init; }
+
+    public required double? Duration { get; init; }
+
+    public required string Uploader { get; init; }
+
+    public required string Channel { get; init; }
+
+    public required string? UploadDate { get; init; }
+
+    public required string VideoDescription { get; init; }
+
+    public required string? VideoId { get; init; }
+
+    public required string? WebpageUrl { get; init; }
+
+    public required string? Extractor { get; init; }
+
+    public required IReadOnlyList<string> Tags { get; init; }
+
+    /// <summary>Model subjects for this video. A capsule opens the collection when that subject is listed.</summary>
+    public required IReadOnlyList<DetailSubject> Subjects { get; init; }
+
+    public required string Playlist { get; init; }
+
+    public required long? ViewCount { get; init; }
+
+    public required string? ThumbnailPath { get; init; }
+
+    public required bool HasInfoJson { get; init; }
+
+    public WatchStatus WatchStatus { get; set; }
+
+    public double WatchPosition { get; set; }
+
+    public bool IsFavorite { get; set; }
+
+    public double ResumePosition => new WatchProgress(WatchStatus, WatchPosition, null).ResumePosition;
+
+    public double? ProgressFraction => WatchStatus switch
+    {
+        WatchStatus.Unwatched => null,
+        WatchStatus.Watched => 1,
+        WatchStatus.InProgress when Duration is double length && length > 0 => Math.Min(Math.Max(WatchPosition / length, 0), 1),
+        _ => null,
+    };
+}
+
+public sealed record VideoCollection(string Tag, string Name, int Count)
+{
+    public string Id => Tag;
+}
+
+public sealed record TagFetchTarget(long Id, string VideoId, string WebpageUrl);
+
+public sealed record SubjectCandidate(long Id, string Title, IReadOnlyList<string> Tags, string Fingerprint);
+
+public sealed record SubjectAssignment(long Id, IReadOnlyList<string> Subjects);
+
+public sealed record SubjectProgress(int Assigned, int Total);
+
+internal sealed record FileFingerprint(
+    long FileSize,
+    double FileMTime,
+    double InfoMTime,
+    long InfoSize,
+    int MetadataVersion);
+
+internal sealed class IndexedFile
+{
+    public string Path { get; set; } = "";
+
+    public string Filename { get; set; } = "";
+
+    public string RelativeDirectory { get; set; } = "";
+
+    public string Title { get; set; } = "";
+
+    public string Ext { get; set; } = "";
+
+    public long FileSize { get; set; }
+
+    public double FileMTime { get; set; }
+
+    public double InfoMTime { get; set; }
+
+    public long InfoSize { get; set; }
+
+    public double? Duration { get; set; }
+
+    public string Uploader { get; set; } = "";
+
+    public string Channel { get; set; } = "";
+
+    public string? UploadDate { get; set; }
+
+    public string VideoDescription { get; set; } = "";
+
+    public string? VideoId { get; set; }
+
+    public string? WebpageUrl { get; set; }
+
+    public string? Extractor { get; set; }
+
+    public List<string> Tags { get; set; } = [];
+
+    public string Playlist { get; set; } = "";
+
+    public long? ViewCount { get; set; }
+
+    public string? ThumbnailPath { get; set; }
+
+    public bool HasInfoJson { get; set; }
+
+    public int MetadataVersion { get; set; }
+}

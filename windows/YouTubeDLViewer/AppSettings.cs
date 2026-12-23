@@ -1,0 +1,55 @@
+using System.Text.Json;
+
+namespace YouTubeDLViewer;
+
+/// <summary>
+/// Choices that belong to this PC. The shared index and catalog never store them.
+/// </summary>
+public sealed class AppSettings
+{
+    public string? VideoFolder { get; set; }
+
+    /// <summary>Empty means the index on this PC, under LocalAppData.</summary>
+    public string? AppDataRoot { get; set; }
+
+    public string? DatabaseName { get; set; }
+    public string? StoredRoot { get; set; }
+    public bool IncludeSubfolders { get; set; } = true;
+    public string Layout { get; set; } = "list";
+    public string WatchFilter { get; set; } = "All";
+    public string SearchScope { get; set; } = "All";
+    public bool FavoritesOnly { get; set; }
+    public bool RecentOnly { get; set; }
+    public double PlayerHeight { get; set; } = 360;
+    public string? SmbUser { get; set; }
+    public string? SmbArchive { get; set; }
+
+    public static string FilePath =>
+        Path.Combine(AppDataStore.DefaultRoot(), "windows-settings.json");
+
+    public static AppSettings Load()
+    {
+        try
+        {
+            if (!File.Exists(FilePath))
+            {
+                return new AppSettings();
+            }
+
+            return JsonSerializer.Deserialize<AppSettings>(File.ReadAllBytes(FilePath)) ?? new AppSettings();
+        }
+        catch (Exception ex) when (ex is IOException or JsonException or UnauthorizedAccessException)
+        {
+            return new AppSettings();
+        }
+    }
+
+    public void Save()
+    {
+        Directory.CreateDirectory(AppDataStore.DefaultRoot());
+        var json = JsonSerializer.SerializeToUtf8Bytes(this, new JsonSerializerOptions { WriteIndented = true });
+        var temporary = FilePath + ".tmp";
+        File.WriteAllBytes(temporary, json);
+        File.Move(temporary, FilePath, overwrite: true);
+    }
+}
