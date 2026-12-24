@@ -1,20 +1,26 @@
 using System.Collections.ObjectModel;
 using System.ComponentModel;
+using System.Globalization;
 using System.Net.Sockets;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using Microsoft.UI.Dispatching;
+using Microsoft.UI.Xaml;
 using Windows.Storage.Pickers;
 
 namespace YouTubeDLViewer;
 
-public sealed class LibrarySession : INotifyPropertyChanged
+public sealed partial class LibrarySession : INotifyPropertyChanged
 {
     private readonly AppSettings _settings;
     private readonly DispatcherQueue _queue;
     private readonly InlinePlayer _player;
     private readonly List<(string Path, WatchProgress Progress)> _pendingSamples = [];
     private readonly Dictionary<string, WatchProgress> _lastNoted = new(StringComparer.OrdinalIgnoreCase);
+    private readonly object _watchSaveLock = new();
+    private readonly object _snapshotGate = new();
+    private (LibraryStore Store, string DatabasePath, string Path, WatchProgress Progress)? _queuedWatch;
+    private Task? _watchSaveTask;
     private LibraryStore? _store;
     private ScanSession? _scanSession;
     private int _scanGeneration;
@@ -42,7 +48,16 @@ public sealed class LibrarySession : INotifyPropertyChanged
     private DateTime? _lastScan;
     private VideoDetail? _detail;
     private bool _groupingRunning;
+    private bool _groupingQuiet;
+    private int _groupGeneration;
     private string? _groupingNote;
+    private BackgroundRetryList _groupingRetries = new();
+    private DispatcherTimer? _groupingRetryTimer;
+    private StartupSnapshot? _snapshot;
+    private string? _databasePath;
+    private bool _indexUnavailable;
+    private readonly List<CommentArchiveEntry> _archived = [];
+    private CommentArchiveEntry? _archivedComment;
     private SortColumn _sort = SortColumn.Date;
     private bool _sortDescending = true;
     private bool _openVisible = true;
@@ -92,7 +107,25 @@ public sealed class LibrarySession : INotifyPropertyChanged
         private set => Assign(ref _openVisible, value);
     }
 
-    public bool HasLibrary => _store != null;
+    public bool HasLibrary => _store != null || _indexUnavailable || _snapshot != null;
+
+    /// <summary>The shared index is open, so grouping and a rescan can write.</summary>
+    public bool CanUseIndex => _store != null;
+
+    public IReadOnlyList<CommentArchiveEntry> ArchivedComments => _archived;
+
+    public CommentArchiveEntry? ArchivedComment => _archivedComment;
+
+    public IReadOnlyList<SavedComment> DetailComments { get; private set; } = [];
+
+    public bool DetailCommentsFetched { get; private set; }
+
+    public double PipWidth => _settings.PipWidth >= 320 ? _settings.PipWidth : 480;
+
+    private const string IndexUnavailableBanner =
+        "The shared index isn't available. Showing the library from the last time it opened. Changes from this session are not saved.";
+
+    private bool Searching => _searchText.Trim().Length > 0;
     public bool FolderMissing
     {
         get => _folderMissing;
@@ -219,7 +252,7 @@ public sealed class LibrarySession : INotifyPropertyChanged
                 return "Scanning…";
             }
 
-            if (_store == null)
+            if (!HasLibrary)
             {
                 return "No archive chosen";
             }
@@ -273,6 +306,11 @@ public sealed class LibrarySession : INotifyPropertyChanged
                 return string.IsNullOrEmpty(progress.CurrentFile) ? line : line + " · " + progress.CurrentFile;
             }
 
+            if (_indexUnavailable && _statusBanner != null)
+            {
+                return _statusBanner;
+            }
+
             var trimmed = _searchText.Trim();
             if (trimmed.Length > 0 || _watchFilter != WatchFilter.All || _favoritesOnly || _recentOnly)
             {
@@ -289,7 +327,7 @@ public sealed class LibrarySession : INotifyPropertyChanged
                 return "Indexed " + scan.ToLocalTime().ToString("g");
             }
 
-            return _store == null ? "Choose a folder to begin" : "Not scanned yet";
+            return _store == null && _snapshot == null ? "Choose a folder to begin" : "Not scanned yet";
         }
     }
 
@@ -298,8 +336,30 @@ public sealed class LibrarySession : INotifyPropertyChanged
     public event PropertyChangedEventHandler? PropertyChanged;
     public event Action? Changed;
 
+    /// <summary>Watch position moved. The row already updated itself.</summary>
+    public event Action? ProgressNoted;
+
+    /// <summary>The list is being reordered. Selection changes from that are not user input.</summary>
+    public bool HoldSelection => _holdSelection > 0;
+
+    private int _holdSelection;
+
+    private void HoldRows(Action action)
+    {
+        _holdSelection++;
+        try
+        {
+            action();
+        }
+        finally
+        {
+            _holdSelection--;
+        }
+    }
+
     public void Startup()
     {
+        _groupingRetries = BackgroundRetryList.Load(BackgroundRetryList.DefaultPath);
         if (string.IsNullOrEmpty(_settings.DatabaseName) || string.IsNullOrEmpty(_settings.StoredRoot))
         {
             PrepareOpen(null);
@@ -308,34 +368,38 @@ public sealed class LibrarySession : INotifyPropertyChanged
 
         var root = string.IsNullOrEmpty(_settings.AppDataRoot) ? AppDataStore.DefaultRoot() : _settings.AppDataRoot;
         var database = Path.Combine(root, AppDataStore.LibrariesName, _settings.DatabaseName);
-        if (!File.Exists(database))
+        _databasePath = database;
+        var snapshot = StartupCache.Load(database);
+        if (snapshot != null)
         {
-            PrepareOpen(_settings.VideoFolder);
-            OpenError = "The saved index is not in that app data folder.";
+            _appDataRoot = root;
+            _appDataIsDefault = string.IsNullOrEmpty(_settings.AppDataRoot);
+            _databaseName = _settings.DatabaseName;
+            _storedRoot = _settings.StoredRoot;
+            _videoFolder = _settings.VideoFolder;
+            _folderMissing = string.IsNullOrEmpty(_videoFolder) || !Directory.Exists(_videoFolder);
+            OpenVisible = false;
+            ApplyStartupSnapshot(snapshot);
+            Announce();
+            _queue.TryEnqueue(DispatcherQueuePriority.Low, () => OpenIndex(
+                database,
+                root,
+                string.IsNullOrEmpty(_settings.AppDataRoot),
+                _settings.DatabaseName,
+                _settings.StoredRoot,
+                _settings.VideoFolder,
+                persistSettings: false));
             return;
         }
 
-        try
-        {
-            _store = new LibraryStore(database);
-        }
-        catch (Exception ex)
-        {
-            PrepareOpen(_settings.VideoFolder);
-            OpenError = ex.Message;
-            return;
-        }
-
-        _appDataRoot = root;
-        _appDataIsDefault = string.IsNullOrEmpty(_settings.AppDataRoot);
-        _databaseName = _settings.DatabaseName;
-        _storedRoot = _settings.StoredRoot;
-        _videoFolder = _settings.VideoFolder;
-        _folderMissing = string.IsNullOrEmpty(_videoFolder) || !Directory.Exists(_videoFolder);
-        OpenVisible = false;
-        Reload();
-        RefreshCollections();
-        Announce();
+        OpenIndex(
+            database,
+            root,
+            string.IsNullOrEmpty(_settings.AppDataRoot),
+            _settings.DatabaseName,
+            _settings.StoredRoot,
+            _settings.VideoFolder,
+            persistSettings: false);
     }
 
     public void PrepareOpen(string? videoFolder)
@@ -462,6 +526,7 @@ public sealed class LibrarySession : INotifyPropertyChanged
 
     public void ShowFavorites(bool on)
     {
+        DismissArchivedComments();
         _favoritesOnly = on;
         if (on)
         {
@@ -475,6 +540,7 @@ public sealed class LibrarySession : INotifyPropertyChanged
 
     public void ShowRecent(bool on)
     {
+        DismissArchivedComments();
         _recentOnly = on;
         if (on)
         {
@@ -488,6 +554,7 @@ public sealed class LibrarySession : INotifyPropertyChanged
 
     public void ShowCollection(string? tag)
     {
+        DismissArchivedComments();
         _collectionTag = tag;
         if (tag != null)
         {
@@ -502,6 +569,7 @@ public sealed class LibrarySession : INotifyPropertyChanged
 
     public void ShowEntireLibrary()
     {
+        DismissArchivedComments();
         _favoritesOnly = false;
         _recentOnly = false;
         _collectionTag = null;
@@ -606,6 +674,7 @@ public sealed class LibrarySession : INotifyPropertyChanged
 
     public void SelectOnly(long id)
     {
+        DismissArchivedComments();
         Selection.Clear();
         Selection.Add(id);
         LoadDetail();
@@ -615,6 +684,7 @@ public sealed class LibrarySession : INotifyPropertyChanged
 
     public void ToggleSelected(long id)
     {
+        DismissArchivedComments();
         if (!Selection.Remove(id))
         {
             Selection.Add(id);
@@ -627,6 +697,7 @@ public sealed class LibrarySession : INotifyPropertyChanged
 
     public void SelectRange(long id, IReadOnlyList<VideoItem> ordered)
     {
+        DismissArchivedComments();
         var anchor = Selection.Count == 0 ? id : Selection[0];
         var start = IndexOf(ordered, anchor);
         var end = IndexOf(ordered, id);
@@ -654,6 +725,7 @@ public sealed class LibrarySession : INotifyPropertyChanged
 
     public void SyncSelection(IEnumerable<long> ids)
     {
+        DismissArchivedComments();
         Selection.Clear();
         Selection.AddRange(ids);
         LoadDetail();
@@ -810,6 +882,7 @@ public sealed class LibrarySession : INotifyPropertyChanged
             }
         }
 
+        CaptureSnapshot();
         Reload();
         LoadDetail();
     }
@@ -826,6 +899,7 @@ public sealed class LibrarySession : INotifyPropertyChanged
             _store.SetFavorite(id, favorite);
         }
 
+        CaptureSnapshot();
         Reload();
         LoadDetail();
     }
@@ -835,12 +909,15 @@ public sealed class LibrarySession : INotifyPropertyChanged
         SecretStore.SaveApiKey(key);
         ApiKeyIsSet = SecretStore.ApiKey() != null;
         Raise(nameof(ApiKeyIsSet));
+        ScheduleGroupingRetry();
     }
 
     public void RemoveApiKey()
     {
         SecretStore.RemoveApiKey();
         ApiKeyIsSet = SecretStore.ApiKey() != null;
+        _groupingRetryTimer?.Stop();
+        _groupingRetryTimer = null;
         Raise(nameof(ApiKeyIsSet));
     }
 
@@ -889,6 +966,17 @@ public sealed class LibrarySession : INotifyPropertyChanged
         _settings.Save();
     }
 
+    public void SavePipWidth(double width)
+    {
+        if (width < 320 || Math.Abs(_settings.PipWidth - width) < 1)
+        {
+            return;
+        }
+
+        _settings.PipWidth = width;
+        _settings.Save();
+    }
+
     public async Task SwitchAppDataAsync(string? folder, bool useDefault)
     {
         if (_player.IsActive)
@@ -918,6 +1006,7 @@ public sealed class LibrarySession : INotifyPropertyChanged
                     throw new StoreError(AppDataStore.UnavailableMessage);
                 }
 
+                FinishWatchPersist();
                 _store?.Close();
                 _store = null;
                 var copy = AppDataStore.CopyMissingLibraries(source, destination);
@@ -927,6 +1016,7 @@ public sealed class LibrarySession : INotifyPropertyChanged
             }
             else
             {
+                FinishWatchPersist();
                 _store?.Close();
                 _store = null;
                 _statusBanner = "Using the index stored on this PC. Progress saved only in the other folder stays there.";
@@ -967,7 +1057,7 @@ public sealed class LibrarySession : INotifyPropertyChanged
 
     public void GroupNow()
     {
-        if (_store == null || SecretStore.ApiKey() is not string key)
+        if (_store == null || SecretStore.ApiKey() == null)
         {
             ErrorMessage = "Save an xAI API key in Settings before grouping. Quit grouping on the Mac and the phone first.";
             return;
@@ -978,18 +1068,16 @@ public sealed class LibrarySession : INotifyPropertyChanged
             return;
         }
 
-        _groupCancel?.Cancel();
-        var cancel = new CancellationTokenSource();
-        _groupCancel = cancel;
-        GroupingRunning = true;
-        GroupingNote = "Grouping subjects…";
-        var store = _store;
-        _ = Task.Run(() => RunGrouping(store, key, cancel.Token));
+        StartGrouping(announce: true, only: null);
     }
 
     public void StopGrouping()
     {
         _groupCancel?.Cancel();
+        Interlocked.Increment(ref _groupGeneration);
+        _groupingQuiet = false;
+        _groupingRetryTimer?.Stop();
+        _groupingRetryTimer = null;
         GroupingRunning = false;
         GroupingNote = "Grouping stopped. Subjects already saved stay in the index.";
     }
@@ -998,8 +1086,18 @@ public sealed class LibrarySession : INotifyPropertyChanged
     {
         _scanSession?.Cancel();
         _groupCancel?.Cancel();
+        _groupingRetryTimer?.Stop();
         _player.Stop();
         FlushSamples();
+        FinishWatchPersist();
+        lock (_snapshotGate)
+        {
+            if (_snapshot != null && _databasePath != null && _store != null)
+            {
+                StartupCache.Save(_snapshot, _databasePath);
+            }
+        }
+
         _store?.Close();
         _store = null;
         _player.Dispose();
@@ -1010,7 +1108,7 @@ public sealed class LibrarySession : INotifyPropertyChanged
     {
         get
         {
-            if (_store == null)
+            if (!HasLibrary)
             {
                 return "Choose your archive";
             }
@@ -1048,7 +1146,7 @@ public sealed class LibrarySession : INotifyPropertyChanged
     {
         get
         {
-            if (_store == null)
+            if (!HasLibrary)
             {
                 return "Pick the folder where youtube-dl or yt-dlp saved the videos, then confirm where the shared index lives.";
             }
@@ -1091,15 +1189,33 @@ public sealed class LibrarySession : INotifyPropertyChanged
                 : $"Scan finished in {elapsed} · {DisplayFormat.Decimal(summary.Updated)} updated · {DisplayFormat.Decimal(summary.Removed)} removed";
         Reload();
         RefreshCollections();
+        CaptureSnapshot();
         LoadDetail();
         FlushSamples();
+        ScheduleGroupingRetry();
         Announce();
     }
 
     private void Reload()
     {
+        if (SnapshotIsCurrent())
+        {
+            ApplyStartupSnapshot(_snapshot!);
+            MarkSelection();
+            Announce();
+            return;
+        }
+
         if (_store == null)
         {
+            if (_indexUnavailable && _snapshot != null && _snapshot.DisplayedRows(_watchFilter, _favoritesOnly, _recentOnly, Searching, _collectionTag) != null)
+            {
+                ApplyStartupSnapshot(_snapshot);
+                MarkSelection();
+                Announce();
+                return;
+            }
+
             Rows.Clear();
             Announce();
             return;
@@ -1113,25 +1229,7 @@ public sealed class LibrarySession : INotifyPropertyChanged
             _recentCount = _store.RecentCount();
             var info = _store.ScanInfo();
             _lastScan = info.FinishedAt;
-            var selected = Selection.ToHashSet();
-            Rows.Clear();
-            foreach (var row in listed)
-            {
-                Rows.Add(new VideoItem(row));
-            }
-
-            ApplySort();
-            Selection.RemoveAll(id => Rows.All(row => row.Id != id));
-            if (Selection.Count == 0)
-            {
-                foreach (var id in selected)
-                {
-                    if (Rows.Any(row => row.Id == id))
-                    {
-                        Selection.Add(id);
-                    }
-                }
-            }
+            ReplaceRows(listed);
         }
         catch (Exception ex)
         {
@@ -1151,18 +1249,11 @@ public sealed class LibrarySession : INotifyPropertyChanged
         }
     }
 
-    private void ApplySort()
+    private bool ApplySort()
     {
         if (_recentOnly)
         {
-            var recent = Rows.OrderByDescending(row => row.ViewedAt).ThenBy(row => row.Id).ToList();
-            Rows.Clear();
-            foreach (var row in recent)
-            {
-                Rows.Add(row);
-            }
-
-            return;
+            return Reorder(Rows.OrderByDescending(row => row.ViewedAt).ThenBy(row => row.Id).ToList());
         }
 
         var sorted = _sort switch
@@ -1174,11 +1265,62 @@ public sealed class LibrarySession : INotifyPropertyChanged
             SortColumn.Progress => Order(Rows, row => row.ProgressSort, text: false),
             _ => Order(Rows, row => row.DateSort, text: false),
         };
-        Rows.Clear();
-        foreach (var row in sorted)
+        return Reorder(sorted.ToList());
+    }
+
+    /// <summary>Same objects, new order. Clearing the list would drop the selection and rebuild the window.</summary>
+    private bool Reorder(List<VideoItem> sorted)
+    {
+        if (sorted.Count == Rows.Count)
         {
-            Rows.Add(row);
+            var same = true;
+            for (var i = 0; i < sorted.Count; i++)
+            {
+                if (!ReferenceEquals(Rows[i], sorted[i]))
+                {
+                    same = false;
+                    break;
+                }
+            }
+
+            if (same)
+            {
+                return false;
+            }
         }
+
+        var changed = false;
+        HoldRows(() =>
+        {
+            var sameItems = sorted.Count == Rows.Count && sorted.All(Rows.Contains);
+            if (!sameItems)
+            {
+                Rows.Clear();
+                foreach (var row in sorted)
+                {
+                    Rows.Add(row);
+                }
+
+                changed = true;
+                return;
+            }
+
+            for (var target = 0; target < sorted.Count; target++)
+            {
+                if (ReferenceEquals(Rows[target], sorted[target]))
+                {
+                    continue;
+                }
+
+                var current = Rows.IndexOf(sorted[target]);
+                if (current >= 0)
+                {
+                    Rows.Move(current, target);
+                    changed = true;
+                }
+            }
+        });
+        return changed;
     }
 
     private IEnumerable<VideoItem> Order<T>(IEnumerable<VideoItem> rows, Func<VideoItem, T> key, bool text)
@@ -1235,6 +1377,12 @@ public sealed class LibrarySession : INotifyPropertyChanged
         if (_store == null || Selection.Count != 1)
         {
             _detail = null;
+            if (_archivedComment == null)
+            {
+                DetailComments = [];
+                DetailCommentsFetched = false;
+            }
+
             Raise(nameof(Detail));
             Changed?.Invoke();
             return;
@@ -1243,11 +1391,14 @@ public sealed class LibrarySession : INotifyPropertyChanged
         try
         {
             _detail = _store.Detail(Selection[0]);
+            LoadComments(_detail?.VideoId);
         }
         catch (Exception ex)
         {
             ErrorMessage = ex.Message;
             _detail = null;
+            DetailComments = [];
+            DetailCommentsFetched = false;
         }
 
         Raise(nameof(Detail));
@@ -1270,6 +1421,7 @@ public sealed class LibrarySession : INotifyPropertyChanged
         }
 
         _recentCount = _store.RecentCount();
+        CaptureSnapshot();
         if (_recentOnly)
         {
             Reload();
@@ -1283,7 +1435,12 @@ public sealed class LibrarySession : INotifyPropertyChanged
 
     private void OnSampled(string path, WatchProgress progress)
     {
-        if (_isScanning || _store == null)
+        if (_store == null)
+        {
+            return;
+        }
+
+        if (_isScanning)
         {
             _pendingSamples.Add((path, progress));
             return;
@@ -1304,7 +1461,7 @@ public sealed class LibrarySession : INotifyPropertyChanged
 
     private void ApplySample(string path, WatchProgress progress)
     {
-        if (_store == null)
+        if (_store == null || _databasePath == null)
         {
             return;
         }
@@ -1317,34 +1474,129 @@ public sealed class LibrarySession : INotifyPropertyChanged
             return;
         }
 
-        if (!_store.SetWatch(normalized, progress))
-        {
-            return;
-        }
-
         _lastNoted[normalized] = progress;
+        QueueWatchPersist(_store, _databasePath, normalized, progress);
         var item = Rows.FirstOrDefault(row => string.Equals(LibraryPath.Normalize(row.IndexedPath), normalized, StringComparison.OrdinalIgnoreCase));
         if (item == null)
         {
             return;
         }
 
-        if (Matches(progress.Status))
-        {
-            item.ApplyWatch(progress.Status, progress.Position, item.IsFavorite);
-            ApplySort();
-        }
-        else
-        {
-            Rows.Remove(item);
-        }
-
+        var statusChanged = item.WatchStatus != progress.Status;
         if (_detail?.Id == item.Id)
         {
-            LoadDetail();
+            _detail.WatchStatus = progress.Status;
+            _detail.WatchPosition = progress.Position;
         }
 
-        Changed?.Invoke();
+        if (!Matches(progress.Status))
+        {
+            Rows.Remove(item);
+            if (Selection.Contains(item.Id))
+            {
+                Selection.Remove(item.Id);
+            }
+
+            LoadDetail();
+            return;
+        }
+
+        item.ApplyWatch(progress.Status, progress.Position, item.IsFavorite);
+        var reordered = ApplySort();
+        if (statusChanged || reordered)
+        {
+            Changed?.Invoke();
+            return;
+        }
+
+        ProgressNoted?.Invoke();
+    }
+
+    /// <summary>
+    /// The shared index and the startup list live on the network. Writing them from the clock
+    /// would stop the window whenever the share is busy with playback.
+    /// </summary>
+    private void QueueWatchPersist(LibraryStore store, string databasePath, string path, WatchProgress progress)
+    {
+        lock (_watchSaveLock)
+        {
+            _queuedWatch = (store, databasePath, path, progress);
+            if (_watchSaveTask is { IsCompleted: false })
+            {
+                return;
+            }
+
+            _watchSaveTask = Task.Run(DrainWatchPersist);
+        }
+    }
+
+    private void DrainWatchPersist()
+    {
+        while (true)
+        {
+            (LibraryStore Store, string DatabasePath, string Path, WatchProgress Progress) job;
+            lock (_watchSaveLock)
+            {
+                if (_queuedWatch == null)
+                {
+                    return;
+                }
+
+                job = _queuedWatch.Value;
+                _queuedWatch = null;
+            }
+
+            try
+            {
+                if (job.Store.SetWatch(job.Path, job.Progress))
+                {
+                    PatchStartupWatch(job.DatabasePath, job.Path, job.Progress);
+                }
+            }
+            catch (Exception)
+            {
+            }
+        }
+    }
+
+    private void FinishWatchPersist()
+    {
+        Task? running;
+        lock (_watchSaveLock)
+        {
+            running = _watchSaveTask;
+        }
+
+        try
+        {
+            running?.Wait();
+        }
+        catch (Exception)
+        {
+        }
+
+        (LibraryStore Store, string DatabasePath, string Path, WatchProgress Progress)? leftover;
+        lock (_watchSaveLock)
+        {
+            leftover = _queuedWatch;
+            _queuedWatch = null;
+        }
+
+        if (leftover is not { } job)
+        {
+            return;
+        }
+
+        try
+        {
+            if (job.Store.SetWatch(job.Path, job.Progress))
+            {
+                PatchStartupWatch(job.DatabasePath, job.Path, job.Progress);
+            }
+        }
+        catch (Exception)
+        {
+        }
     }
 
     private bool Matches(WatchStatus status) => _watchFilter switch
@@ -1357,38 +1609,18 @@ public sealed class LibrarySession : INotifyPropertyChanged
 
     private void SwitchStore(string databasePath, string root, bool useDefault, string databaseName, string storedRoot, string video)
     {
-        try
+        _databasePath = databasePath;
+        var snapshot = StartupCache.Load(databasePath);
+        if (snapshot != null)
         {
-            _player.Stop();
-            _store?.Close();
-            _store = new LibraryStore(databasePath);
+            ApplyStartupSnapshot(snapshot);
         }
-        catch (Exception ex)
+        else
         {
-            OpenError = ex.Message;
-            _store = null;
-            return;
+            _snapshot = null;
         }
 
-        _appDataRoot = root;
-        _appDataIsDefault = useDefault;
-        _databaseName = databaseName;
-        _storedRoot = storedRoot;
-        _videoFolder = video;
-        ThumbnailImages.LimitConcurrency = !IndexDatabase.VolumeIsLocal(video);
-        FolderMissing = !Directory.Exists(video);
-        _settings.VideoFolder = video;
-        _settings.AppDataRoot = useDefault ? null : root;
-        _settings.DatabaseName = databaseName;
-        _settings.StoredRoot = storedRoot;
-        _settings.Save();
-        _collectionTag = null;
-        Selection.Clear();
-        OpenVisible = false;
-        OpenError = null;
-        Reload();
-        RefreshCollections();
-        Announce();
+        OpenIndex(databasePath, root, useDefault, databaseName, storedRoot, video, persistSettings: true);
     }
 
     private void ReopenCurrent()
@@ -1528,6 +1760,28 @@ public sealed class LibrarySession : INotifyPropertyChanged
         return url;
     }
 
+    /// <summary>
+    /// Thumbnail file on this PC. The index keeps the archive path, which is the Mac path for a shared library.
+    /// </summary>
+    public string? ThumbnailFile(string? storedPath)
+    {
+        if (string.IsNullOrWhiteSpace(storedPath))
+        {
+            return null;
+        }
+
+        if (!string.IsNullOrEmpty(_storedRoot) && !string.IsNullOrEmpty(_videoFolder))
+        {
+            var local = LibraryPath.LocalPath(storedPath, _storedRoot, _videoFolder);
+            if (!string.IsNullOrEmpty(local))
+            {
+                return local;
+            }
+        }
+
+        return storedPath;
+    }
+
     private List<string> LocalPaths(IReadOnlyList<long> ids)
     {
         var paths = new List<string>();
@@ -1548,23 +1802,36 @@ public sealed class LibrarySession : INotifyPropertyChanged
         return paths;
     }
 
-    private void RunGrouping(LibraryStore store, string key, CancellationToken cancel)
+    private void RunGrouping(LibraryStore store, string key, int generation, bool announce, HashSet<string>? only, CancellationToken cancel)
     {
         var run = new GroupingRun();
-        var deferred = 0;
+        var saved = false;
+        if (only != null)
+        {
+            ForgetGroupedRetries(store, only);
+            only = _groupingRetries.DueKeys();
+            if (only.Count == 0)
+            {
+                FinishGrouping(store, run, generation, announce, saved);
+                return;
+            }
+        }
+
         try
         {
-            while (!cancel.IsCancellationRequested)
+            while (!cancel.IsCancellationRequested && Volatile.Read(ref _groupGeneration) == generation)
             {
-                if (run.WaitSeconds > 0)
+                if (run.WaitSeconds > 0 && cancel.WaitHandle.WaitOne(TimeSpan.FromSeconds(run.WaitSeconds)))
                 {
-                    Thread.Sleep(TimeSpan.FromSeconds(run.WaitSeconds));
+                    return;
                 }
 
-                var batch = store.SubjectQueue(run.Limit)
-                    .Where(item => !run.Deferred.Contains(item.Id))
-                    .Take(run.Limit)
-                    .ToList();
+                if (cancel.IsCancellationRequested || Volatile.Read(ref _groupGeneration) != generation)
+                {
+                    return;
+                }
+
+                var batch = NextSubjectBatch(store, run, only);
                 if (batch.Count == 0)
                 {
                     break;
@@ -1584,6 +1851,13 @@ public sealed class LibrarySession : INotifyPropertyChanged
                         if (matched.Count > 0)
                         {
                             store.SaveSubjectAssignments(matched, batch);
+                            saved = true;
+                            foreach (var assignment in matched)
+                            {
+                                _groupingRetries.Clear(assignment.Id.ToString(CultureInfo.InvariantCulture));
+                            }
+
+                            _groupingRetries.Write(BackgroundRetryList.DefaultPath);
                         }
                     }
                 }
@@ -1592,7 +1866,19 @@ public sealed class LibrarySession : INotifyPropertyChanged
                     busy = !cancel.IsCancellationRequested;
                 }
 
+                var before = run.Deferred.ToHashSet();
                 var step = run.Record(batch.Select(item => item.Id).ToList(), matched.Count, busy);
+                var parked = run.Deferred.Where(id => !before.Contains(id)).ToList();
+                if (parked.Count > 0)
+                {
+                    foreach (var id in parked)
+                    {
+                        _groupingRetries.Park(id.ToString(CultureInfo.InvariantCulture));
+                    }
+
+                    _groupingRetries.Write(BackgroundRetryList.DefaultPath);
+                }
+
                 if (step == GroupingRun.Step.Advance)
                 {
                     _queue.TryEnqueue(RefreshCollections);
@@ -1601,19 +1887,13 @@ public sealed class LibrarySession : INotifyPropertyChanged
         }
         catch (Exception ex)
         {
-            _queue.TryEnqueue(() => ErrorMessage = ex.Message);
+            if (announce)
+            {
+                _queue.TryEnqueue(() => ErrorMessage = ex.Message);
+            }
         }
 
-        deferred = run.Deferred.Count;
-        var progress = store.SubjectProgress();
-        var note = SubjectGrouping.FinishedNote(progress.Assigned, progress.Total, deferred);
-        _queue.TryEnqueue(() =>
-        {
-            GroupingRunning = false;
-            GroupingNote = note;
-            RefreshCollections();
-            Reload();
-        });
+        FinishGrouping(store, run, generation, announce, saved);
     }
 
     private static string? PostGrouping(string key, byte[] body, CancellationToken cancel)

@@ -4,7 +4,7 @@ namespace YouTubeDLViewer;
 
 public sealed class VideoItem : INotifyPropertyChanged
 {
-    public VideoItem(VideoListRow row)
+    public VideoItem(VideoListRow row, string? thumbnailFile)
     {
         Id = row.Id;
         IndexedPath = row.Path;
@@ -20,7 +20,7 @@ public sealed class VideoItem : INotifyPropertyChanged
         SizeLabel = DisplayFormat.Bytes(row.FileSize);
         SizeSort = row.FileSize;
         WebpageUrl = row.WebpageUrl;
-        ThumbnailPath = row.ThumbnailPath;
+        ThumbnailPath = thumbnailFile;
         ViewedAt = row.ViewedAt;
         Filename = row.Filename;
         ApplyWatch(row.WatchStatus, row.WatchPosition, row.IsFavorite);

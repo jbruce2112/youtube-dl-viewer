@@ -168,6 +168,7 @@ public sealed partial class LibraryStore : IDisposable
         _database.Execute("DELETE FROM video_tag WHERE video_id NOT IN (SELECT id FROM videos)");
         _database.Execute("DELETE FROM tag_fetch WHERE video_id NOT IN (SELECT id FROM videos)");
         _database.Execute("DELETE FROM model_assignment WHERE video_id NOT IN (SELECT id FROM videos)");
+        // comment_fetch and video_comment stay. They are keyed by YouTube id, not the file row.
         return before - Count();
     }
 
@@ -255,6 +256,98 @@ public sealed partial class LibraryStore : IDisposable
         }
 
         database.Execute(LibrarySchema.Recent);
+        database.Execute(LibrarySchema.Comments);
+    }
+
+    /// <summary>One small read used to decide whether the startup snapshot is still the whole list.</summary>
+    public IndexRevision IndexRevision()
+    {
+        IndexRevision? revision = null;
+        _database.ReadEach(
+            """
+            SELECT
+                (SELECT COUNT(*) FROM videos),
+                (SELECT COUNT(*) FROM favorite),
+                (SELECT COUNT(*) FROM recent_view),
+                (SELECT COALESCE(MAX(indexed_at), 0) FROM videos),
+                (SELECT COALESCE(MAX(updated_at), 0) FROM watch),
+                (SELECT COALESCE(MAX(updated_at), 0) FROM favorite),
+                (SELECT COALESCE(MAX(viewed_at), 0) FROM recent_view),
+                (SELECT COALESCE(MAX(assigned_at), 0) FROM model_assignment),
+                (SELECT COALESCE(MAX(fetched_at), 0) FROM tag_fetch)
+            """,
+            reader => revision = new IndexRevision(
+                VideoCount: reader.IsDBNull(0) ? 0 : (int)reader.GetInt64(0),
+                FavoriteCount: reader.IsDBNull(1) ? 0 : (int)reader.GetInt64(1),
+                RecentCount: reader.IsDBNull(2) ? 0 : (int)reader.GetInt64(2),
+                NewestIndexedAt: reader.IsDBNull(3) ? 0 : reader.GetDouble(3),
+                NewestWatchUpdate: reader.IsDBNull(4) ? 0 : reader.GetDouble(4),
+                NewestFavoriteUpdate: reader.IsDBNull(5) ? 0 : reader.GetDouble(5),
+                NewestRecentView: reader.IsDBNull(6) ? 0 : reader.GetDouble(6),
+                NewestAssignment: reader.IsDBNull(7) ? 0 : reader.GetDouble(7),
+                NewestTagFetch: reader.IsDBNull(8) ? 0 : reader.GetDouble(8)));
+        return revision ?? new IndexRevision(0, 0, 0, 0, 0, 0, 0, 0, 0);
+    }
+
+    /// <summary>Null when this YouTube id has never been fetched. The id is trimmed. An empty id returns null.</summary>
+    public IReadOnlyList<SavedComment>? Comments(string youtubeId)
+    {
+        var id = youtubeId.Trim();
+        if (id.Length == 0)
+        {
+            return null;
+        }
+
+        var fetched = false;
+        _database.ReadEach(
+            "SELECT 1 FROM comment_fetch WHERE youtube_id = ? LIMIT 1",
+            _ => fetched = true,
+            id);
+        if (!fetched)
+        {
+            return null;
+        }
+
+        var comments = new List<SavedComment>();
+        _database.ReadEach(
+            """
+            SELECT comment_id, author, text, like_count, published_at
+            FROM video_comment
+            WHERE youtube_id = ?
+            ORDER BY position
+            """,
+            reader => comments.Add(new SavedComment(
+                Id: reader.IsDBNull(0) ? "" : reader.GetString(0),
+                Author: reader.IsDBNull(1) ? "" : reader.GetString(1),
+                Text: reader.IsDBNull(2) ? "" : reader.GetString(2),
+                LikeCount: reader.IsDBNull(3) ? 0 : (int)reader.GetInt64(3),
+                PublishedAt: reader.IsDBNull(4) ? null : reader.GetDouble(4))),
+            id);
+        return comments;
+    }
+
+    /// <summary>Fetches whose video file is gone and that actually saved comment text.</summary>
+    public IReadOnlyList<CommentArchiveEntry> ArchivedComments()
+    {
+        var entries = new List<CommentArchiveEntry>();
+        _database.ReadEach(
+            """
+            SELECT c.youtube_id, c.title, c.channel, c.webpage_url, c.comment_count
+            FROM comment_fetch c
+            WHERE c.comment_count > 0
+              AND c.youtube_id NOT IN (
+                SELECT trim(video_id) FROM videos
+                WHERE trim(COALESCE(video_id, '')) != ''
+              )
+            ORDER BY c.title COLLATE NOCASE
+            """,
+            reader => entries.Add(new CommentArchiveEntry(
+                Id: reader.IsDBNull(0) ? "" : reader.GetString(0),
+                Title: reader.IsDBNull(1) ? "" : reader.GetString(1),
+                Channel: reader.IsDBNull(2) ? "" : reader.GetString(2),
+                WebpageUrl: reader.IsDBNull(3) ? "" : reader.GetString(3),
+                CommentCount: reader.IsDBNull(4) ? 0 : (int)reader.GetInt64(4))));
+        return entries;
     }
 
     private const string ListColumns = """

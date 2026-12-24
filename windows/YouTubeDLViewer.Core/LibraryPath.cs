@@ -31,11 +31,13 @@ public static class LibraryPath
         return NormalizeWindows(path);
     }
 
-    public static string DatabaseFileName(string rootPath)
+    public static string Sha256Hex(string text)
     {
-        var hash = SHA256.HashData(Encoding.UTF8.GetBytes(Normalize(rootPath)));
-        return Convert.ToHexString(hash).ToLowerInvariant() + ".sqlite";
+        var hash = SHA256.HashData(Encoding.UTF8.GetBytes(text));
+        return Convert.ToHexString(hash).ToLowerInvariant();
     }
+
+    public static string DatabaseFileName(string rootPath) => Sha256Hex(Normalize(rootPath)) + ".sqlite";
 
     /// <summary>
     /// Directory of <paramref name="filePath"/> relative to <paramref name="rootPath"/>.

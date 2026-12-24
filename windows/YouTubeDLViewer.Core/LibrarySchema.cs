@@ -2,7 +2,8 @@ namespace YouTubeDLViewer;
 
 /// <summary>
 /// Schema written by the Mac app. <c>user_version</c> stays at 6.
-/// <c>recent_view</c> is extra and is created on every open, including a database that is already version 6.
+/// <c>recent_view</c>, <c>comment_fetch</c>, and <c>video_comment</c> are extra tables.
+/// They are created on every open, including a database that is already version 6.
 /// </summary>
 internal static class LibrarySchema
 {
@@ -48,6 +49,30 @@ internal static class LibrarySchema
         viewed_at REAL NOT NULL
     );
     CREATE INDEX IF NOT EXISTS idx_recent_view_at ON recent_view(viewed_at);
+    """;
+
+    /// <summary>Comments are keyed by YouTube id, so a rescan can drop the file row and leave the text.</summary>
+    internal const string Comments = """
+    CREATE TABLE IF NOT EXISTS comment_fetch (
+        youtube_id TEXT PRIMARY KEY,
+        title TEXT NOT NULL,
+        channel TEXT NOT NULL,
+        webpage_url TEXT NOT NULL,
+        fetched_at REAL NOT NULL,
+        comment_count INTEGER NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS video_comment (
+        youtube_id TEXT NOT NULL,
+        comment_id TEXT NOT NULL,
+        author TEXT NOT NULL,
+        text TEXT NOT NULL,
+        like_count INTEGER NOT NULL,
+        published_at REAL,
+        position INTEGER NOT NULL,
+        PRIMARY KEY (youtube_id, comment_id)
+    );
+    CREATE INDEX IF NOT EXISTS idx_video_comment_order ON video_comment(youtube_id, position);
     """;
 
     internal const string Watch = """

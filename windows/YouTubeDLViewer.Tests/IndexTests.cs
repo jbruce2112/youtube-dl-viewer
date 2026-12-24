@@ -316,6 +316,8 @@ public class LibraryStoreTests
 
             using var check = new IndexDatabase(path);
             Assert.Equal(1, check.QueryInt64("SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'recent_view'"));
+            Assert.Equal(1, check.QueryInt64("SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'comment_fetch'"));
+            Assert.Equal(1, check.QueryInt64("SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'video_comment'"));
             Assert.Equal(6, check.QueryInt64("PRAGMA user_version"));
         }
         finally
@@ -427,6 +429,137 @@ public class LibraryStoreTests
         }
     }
 
+    [Fact]
+    public void VersionSixCreatesCommentTablesAgainWithoutBumpingTheSchema()
+    {
+        var path = TempDatabase();
+        try
+        {
+            using (new LibraryStore(path))
+            {
+            }
+
+            using (var database = new IndexDatabase(path))
+            {
+                database.Execute("DROP TABLE video_comment");
+                database.Execute("DROP TABLE comment_fetch");
+                Assert.Equal(6, database.QueryInt64("PRAGMA user_version"));
+            }
+
+            using (var reopened = new LibraryStore(path))
+            {
+                Assert.Equal(6, reopened.UserVersion);
+                Assert.Null(reopened.Comments("   "));
+                Assert.Null(reopened.Comments("never"));
+            }
+
+            using var check = new IndexDatabase(path);
+            Assert.Equal(6, check.QueryInt64("PRAGMA user_version"));
+            Assert.Equal(1, check.QueryInt64("SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'comment_fetch'"));
+            Assert.Equal(1, check.QueryInt64("SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'video_comment'"));
+        }
+        finally
+        {
+            DeleteDatabase(path);
+        }
+    }
+
+    [Fact]
+    public void SavedCommentsSurvivePruneAndStayOnSchemaSix()
+    {
+        var path = TempDatabase();
+        try
+        {
+            using var store = new LibraryStore(path);
+            using (var database = new IndexDatabase(path))
+            {
+                database.Execute(
+                    """
+                    INSERT INTO videos (path, filename, title, video_id, indexed_at) VALUES
+                    ('/tmp/gone.mp4', 'gone.mp4', 'Gone', 'gone', 1),
+                    ('/tmp/stay.mp4', 'stay.mp4', 'Stay', 'stay', 2);
+                    INSERT INTO comment_fetch (youtube_id, title, channel, webpage_url, fetched_at, comment_count) VALUES
+                    ('gone', 'Zebra', 'Old Channel', 'https://www.youtube.com/watch?v=gone', 10, 2),
+                    ('stay', 'Stay', 'Still Here', 'https://youtu.be/stay', 11, 1),
+                    ('empty', 'Empty', '', 'https://example.com/empty', 12, 0);
+                    INSERT INTO video_comment (youtube_id, comment_id, author, text, like_count, published_at, position) VALUES
+                    ('gone', 'second', '', 'Later', 2, NULL, 1),
+                    ('gone', 'first', 'Ada', 'Hello', 1, 1700000000, 0),
+                    ('stay', 'only', 'Bea', 'Here', 0, NULL, 0);
+                    """);
+            }
+
+            Assert.Equal(6, store.UserVersion);
+            var comments = store.Comments(" gone ");
+            Assert.NotNull(comments);
+            Assert.Equal(["first", "second"], comments.Select(comment => comment.Id));
+            Assert.Equal("Ada", comments[0].Author);
+            Assert.Equal("Hello", comments[0].Text);
+            Assert.Equal(1, comments[0].LikeCount);
+            Assert.Equal(1700000000, comments[0].PublishedAt);
+            Assert.Equal("", comments[1].Author);
+            Assert.Null(comments[1].PublishedAt);
+            Assert.Null(store.Comments("missing"));
+
+            var removed = store.Prune(["/tmp/stay.mp4"]);
+            Assert.Equal(1, removed);
+            Assert.Equal(["Stay"], store.List("", SearchScope.All).Select(row => row.Title));
+            var archived = store.ArchivedComments();
+            Assert.Equal(["gone"], archived.Select(entry => entry.Id));
+            Assert.Equal("Zebra", archived[0].Title);
+            Assert.Equal("Old Channel", archived[0].Channel);
+            Assert.Equal(2, archived[0].CommentCount);
+            Assert.Equal(["first", "second"], store.Comments("gone")!.Select(comment => comment.Id));
+            Assert.Equal(["only"], store.Comments("stay")!.Select(comment => comment.Id));
+            Assert.Equal(6, store.UserVersion);
+        }
+        finally
+        {
+            DeleteDatabase(path);
+        }
+    }
+
+    [Fact]
+    public void IndexRevisionChangesAfterFavoriteWatchAndRecent()
+    {
+        var path = TempDatabase();
+        try
+        {
+            using var store = new LibraryStore(path);
+            using (var database = new IndexDatabase(path))
+            {
+                database.Execute(
+                    "INSERT INTO videos (path, filename, title, indexed_at) VALUES ('/tmp/alpha.mp4', 'alpha.mp4', 'Alpha', 5)");
+            }
+
+            var before = store.IndexRevision();
+            Assert.Equal(1, before.VideoCount);
+            Assert.Equal(0, before.FavoriteCount);
+            Assert.Equal(0, before.RecentCount);
+            Assert.Equal(5, before.NewestIndexedAt);
+
+            var id = store.List("", SearchScope.All)[0].Id;
+            store.SetFavorite(id, true);
+            var favorited = store.IndexRevision();
+            Assert.Equal(1, favorited.FavoriteCount);
+            Assert.True(favorited.NewestFavoriteUpdate > before.NewestFavoriteUpdate);
+
+            store.SetWatch(id, WatchRules.MarkWatched(DateTime.UnixEpoch.AddSeconds(50_000)));
+            var watched = store.IndexRevision();
+            Assert.Equal(50_000, watched.NewestWatchUpdate, precision: 3);
+
+            store.RecordView(id, DateTime.UnixEpoch.AddSeconds(60_000));
+            var recent = store.IndexRevision();
+            Assert.Equal(1, recent.RecentCount);
+            Assert.Equal(60_000, recent.NewestRecentView, precision: 3);
+            Assert.NotEqual(before, recent);
+        }
+        finally
+        {
+            DeleteDatabase(path);
+        }
+    }
+
     private static string TempDatabase() =>
         Path.Combine(Path.GetTempPath(), "ytv-" + Guid.NewGuid().ToString("N") + ".sqlite");
 
@@ -438,6 +571,102 @@ public class LibraryStoreTests
             if (File.Exists(side))
             {
                 File.Delete(side);
+            }
+        }
+    }
+}
+
+public class StartupCacheTests
+{
+    [Fact]
+    public void SnapshotRoundTripsAndFiltersWithoutTheIndex()
+    {
+        var root = Path.Combine(Path.GetTempPath(), "ytv-cache-" + Guid.NewGuid().ToString("N"));
+        var cache = Path.Combine(root, "startup");
+        var database = Path.Combine(root, "libraries", "sample.sqlite");
+        try
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(database)!);
+            File.WriteAllBytes(database, [1, 2, 3, 4]);
+            var playing = new VideoListRow(
+                1, "/tmp/a.mp4", "a.mp4", "Alpha", "", "Channel", null, 10, 20, 30,
+                "abc", "https://www.youtube.com/watch?v=abc", WatchStatus.InProgress, 12, true, null, 50);
+            var fresh = new VideoListRow(
+                2, "/tmp/b.mp4", "b.mp4", "Beta", "", "Other", null, 9, 20, 30,
+                null, null, WatchStatus.Watched, 0, false, null, 0);
+            var snapshot = new StartupSnapshot
+            {
+                Revision = new IndexRevision(2, 1, 1, 10, 11, 12, 13, 14, 15),
+                DatabaseSize = new FileInfo(database).Length,
+                Rows = [playing, fresh],
+                Collections = [new VideoCollection("music", "Music", 3)],
+                Scan = new ScanInfo("/tmp/archive", DateTime.UnixEpoch.AddSeconds(20)),
+            };
+
+            StartupCache.Write(snapshot, database, cache);
+            var loaded = StartupCache.Load(database, cache);
+            Assert.NotNull(loaded);
+            Assert.True(loaded.Matches(snapshot.Revision, snapshot.DatabaseSize));
+            Assert.Equal(LibraryPath.Sha256Hex(LibraryPath.Normalize(database)), Directory.GetDirectories(cache).Select(Path.GetFileName).Single());
+            Assert.Equal(["Alpha", "Beta"], loaded.DisplayedRows(WatchFilter.All, false, false, false, null)!.Select(row => row.Title));
+            Assert.Equal(["Alpha"], loaded.DisplayedRows(WatchFilter.Unfinished, false, false, false, null)!.Select(row => row.Title));
+            Assert.Equal(["Alpha"], loaded.DisplayedRows(WatchFilter.All, true, false, false, null)!.Select(row => row.Title));
+            Assert.Equal(["Alpha"], loaded.DisplayedRows(WatchFilter.All, false, true, false, null)!.Select(row => row.Title));
+            Assert.Equal(["Beta"], loaded.DisplayedRows(WatchFilter.Watched, false, false, false, null)!.Select(row => row.Title));
+            Assert.Null(loaded.DisplayedRows(WatchFilter.All, false, false, searching: true, collection: null));
+            Assert.Null(loaded.DisplayedRows(WatchFilter.All, false, false, searching: false, collection: "music"));
+            Assert.Equal("Music", loaded.Collections[0].Name);
+            Assert.Equal("/tmp/archive", loaded.Scan.RootPath);
+            Assert.Equal(4, StartupCache.ByteSize(database));
+            Assert.True(StartupCache.DirectoryIsReachable(database));
+            Assert.False(StartupCache.DirectoryIsReachable(Path.Combine(root, "missing", "no.sqlite")));
+            File.WriteAllText(Path.Combine(cache, LibraryPath.Sha256Hex(LibraryPath.Normalize(database)), "snapshot.json"), "{");
+            Assert.Null(StartupCache.Load(database, cache));
+        }
+        finally
+        {
+            if (Directory.Exists(root))
+            {
+                Directory.Delete(root, recursive: true);
+            }
+        }
+    }
+}
+
+public class BackgroundRetryListTests
+{
+    [Fact]
+    public void ParkWaitsAWeekThenBecomesDue()
+    {
+        var root = Path.Combine(Path.GetTempPath(), "ytv-retry-" + Guid.NewGuid().ToString("N"));
+        var path = Path.Combine(root, "grouping-retry.json");
+        try
+        {
+            var now = DateTime.UnixEpoch.AddSeconds(1_700_000_000);
+            var list = new BackgroundRetryList();
+            Assert.Null(list.WaitSeconds(now));
+            list.Park("42", now);
+            list.Write(path);
+            var text = File.ReadAllText(path);
+            Assert.Contains("\"nextRetryByKey\"", text);
+            var loaded = BackgroundRetryList.Load(path);
+            Assert.True(loaded.IsWaiting("42", now.AddSeconds(10)));
+            Assert.False(loaded.IsWaiting("42", now.AddSeconds(BackgroundRetryList.Week)));
+            Assert.Equal(BackgroundRetryList.Week, loaded.WaitSeconds(now));
+            Assert.Equal(0, loaded.WaitSeconds(now.AddSeconds(BackgroundRetryList.Week)));
+            Assert.Empty(loaded.DueKeys(now));
+            Assert.Equal(["42"], loaded.DueKeys(now.AddSeconds(BackgroundRetryList.Week)).OrderBy(key => key));
+            loaded.Clear("42");
+            Assert.Empty(loaded.DueKeys(now.AddSeconds(BackgroundRetryList.Week)));
+            Assert.Null(loaded.WaitSeconds(now));
+            File.WriteAllText(path, "not json");
+            Assert.Empty(BackgroundRetryList.Load(path).DueKeys(now));
+        }
+        finally
+        {
+            if (Directory.Exists(root))
+            {
+                Directory.Delete(root, recursive: true);
             }
         }
     }

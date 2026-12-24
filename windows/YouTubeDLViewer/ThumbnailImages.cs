@@ -1,20 +1,25 @@
 using System.Collections.Concurrent;
+using System.Runtime.InteropServices.WindowsRuntime;
 using Microsoft.UI.Dispatching;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Media.Imaging;
+using Windows.Graphics.Imaging;
 using Windows.Storage.Streams;
 
 namespace YouTubeDLViewer;
 
 /// <summary>
 /// Thumbnail reads stay off the playback path. A playing video pauses new reads.
-/// A network folder decodes at most two at a time.
+/// A network folder reads at most two files at a time. The file read and the decode
+/// run off the UI thread. Only the finished bitmap is handed back to the window.
 /// </summary>
 public static class ThumbnailImages
 {
-    private static readonly ConcurrentDictionary<string, BitmapImage> Cache = new(StringComparer.OrdinalIgnoreCase);
+    private const int MaxEdge = 480;
+
+    private static readonly ConcurrentDictionary<string, ImageSource> Cache = new(StringComparer.OrdinalIgnoreCase);
     private static readonly SemaphoreSlim Slots = new(2, 2);
 
     public static bool Paused { get; private set; }
@@ -33,7 +38,7 @@ public static class ThumbnailImages
         }
     }
 
-    public static async Task<BitmapImage?> LoadAsync(string? path, DispatcherQueue queue)
+    public static async Task<ImageSource?> LoadAsync(string? path, DispatcherQueue queue)
     {
         if (string.IsNullOrEmpty(path))
         {
@@ -50,6 +55,35 @@ public static class ThumbnailImages
             return null;
         }
 
+        // Task.Run is the first real wait, so a free slot cannot keep the file read on the UI thread.
+        var pixels = await Task.Run(() => ReadAndDecodeAsync(path)).ConfigureAwait(false);
+        if (pixels == null || Paused)
+        {
+            return Cache.TryGetValue(path, out cached) ? cached : null;
+        }
+
+        var ready = pixels.Value;
+        var done = new TaskCompletionSource<ImageSource?>();
+        if (!queue.TryEnqueue(() =>
+        {
+            try
+            {
+                done.TrySetResult(Realize(path, ready));
+            }
+            catch (Exception)
+            {
+                done.TrySetResult(null);
+            }
+        }))
+        {
+            done.TrySetResult(null);
+        }
+
+        return await done.Task.ConfigureAwait(false);
+    }
+
+    private static async Task<ThumbnailPixels?> ReadAndDecodeAsync(string path)
+    {
         var limit = LimitConcurrency;
         if (limit)
         {
@@ -58,55 +92,18 @@ public static class ThumbnailImages
 
         try
         {
-            if (Paused || !File.Exists(path))
+            if (Paused || Cache.ContainsKey(path))
             {
                 return null;
             }
 
-            var bytes = await Task.Run(() => File.ReadAllBytes(path)).ConfigureAwait(false);
-            if (Paused || Cache.TryGetValue(path, out cached))
+            var bytes = await Task.Run(() => ReadFile(path)).ConfigureAwait(false);
+            if (bytes == null || Paused)
             {
-                return cached;
+                return null;
             }
 
-            var done = new TaskCompletionSource<BitmapImage?>();
-            if (!queue.TryEnqueue(async () =>
-            {
-                try
-                {
-                    var image = new BitmapImage { DecodePixelWidth = 480 };
-                    using var stream = new MemoryStream(bytes);
-                    using var access = stream.AsRandomAccessStream();
-                    await image.SetSourceAsync(access);
-                    if (Cache.Count > 300)
-                    {
-                        foreach (var key in Cache.Keys.Take(80))
-                        {
-                            Cache.TryRemove(key, out _);
-                        }
-                    }
-
-                    Cache[path] = image;
-                    done.TrySetResult(image);
-                }
-                catch (Exception)
-                {
-                    done.TrySetResult(null);
-                }
-            }))
-            {
-                done.TrySetResult(null);
-            }
-
-            return await done.Task.ConfigureAwait(false);
-        }
-        catch (IOException)
-        {
-            return null;
-        }
-        catch (UnauthorizedAccessException)
-        {
-            return null;
+            return await DecodeAsync(bytes).ConfigureAwait(false);
         }
         finally
         {
@@ -116,6 +113,102 @@ public static class ThumbnailImages
             }
         }
     }
+
+    private static byte[]? ReadFile(string path)
+    {
+        try
+        {
+            return File.ReadAllBytes(path);
+        }
+        catch (Exception)
+        {
+            return null;
+        }
+    }
+
+    private static async Task<ThumbnailPixels?> DecodeAsync(byte[] bytes)
+    {
+        try
+        {
+            using var stream = new InMemoryRandomAccessStream();
+            await stream.WriteAsync(bytes.AsBuffer()).AsTask().ConfigureAwait(false);
+            stream.Seek(0);
+            var decoder = await BitmapDecoder.CreateAsync(stream).AsTask().ConfigureAwait(false);
+            var width = (int)decoder.OrientedPixelWidth;
+            var height = (int)decoder.OrientedPixelHeight;
+            if (width == 0 || height == 0)
+            {
+                return null;
+            }
+
+            var targetWidth = width;
+            var targetHeight = height;
+            if (width > MaxEdge || height > MaxEdge)
+            {
+                if (width >= height)
+                {
+                    targetWidth = MaxEdge;
+                    targetHeight = Math.Max(1, height * MaxEdge / width);
+                }
+                else
+                {
+                    targetHeight = MaxEdge;
+                    targetWidth = Math.Max(1, width * MaxEdge / height);
+                }
+            }
+
+            var data = await decoder.GetPixelDataAsync(
+                BitmapPixelFormat.Bgra8,
+                BitmapAlphaMode.Premultiplied,
+                new BitmapTransform
+                {
+                    ScaledWidth = (uint)targetWidth,
+                    ScaledHeight = (uint)targetHeight,
+                    InterpolationMode = BitmapInterpolationMode.Fant,
+                },
+                ExifOrientationMode.RespectExifOrientation,
+                ColorManagementMode.DoNotColorManage).AsTask().ConfigureAwait(false);
+            var pixels = data.DetachPixelData();
+            if (pixels.Length < (long)targetWidth * targetHeight * 4)
+            {
+                return null;
+            }
+
+            return new ThumbnailPixels((int)targetWidth, (int)targetHeight, pixels);
+        }
+        catch (Exception)
+        {
+            return null;
+        }
+    }
+
+    private static ImageSource? Realize(string path, ThumbnailPixels pixels)
+    {
+        if (Cache.TryGetValue(path, out var existing))
+        {
+            return existing;
+        }
+
+        var bitmap = new WriteableBitmap(pixels.Width, pixels.Height);
+        using (var stream = bitmap.PixelBuffer.AsStream())
+        {
+            stream.Write(pixels.Pixels, 0, Math.Min(pixels.Pixels.Length, (int)stream.Length));
+        }
+
+        bitmap.Invalidate();
+        if (Cache.Count > 300)
+        {
+            foreach (var key in Cache.Keys.Take(80))
+            {
+                Cache.TryRemove(key, out _);
+            }
+        }
+
+        Cache[path] = bitmap;
+        return bitmap;
+    }
+
+    private readonly record struct ThumbnailPixels(int Width, int Height, byte[] Pixels);
 }
 
 public sealed class Poster : Grid
@@ -189,11 +282,34 @@ public sealed class Poster : Grid
 
     private async Task Finish(int ticket, string path, DispatcherQueue queue)
     {
-        var image = await ThumbnailImages.LoadAsync(path, queue);
-        if (ticket == _ticket && image != null)
+        ImageSource? image;
+        try
+        {
+            image = await ThumbnailImages.LoadAsync(path, queue).ConfigureAwait(false);
+        }
+        catch (Exception)
+        {
+            return;
+        }
+
+        if (ticket != _ticket || image == null)
+        {
+            return;
+        }
+
+        if (queue.HasThreadAccess)
         {
             _image.Source = image;
+            return;
         }
+
+        queue.TryEnqueue(() =>
+        {
+            if (ticket == _ticket)
+            {
+                _image.Source = image;
+            }
+        });
     }
 }
 

@@ -22,6 +22,22 @@ public sealed record ScanSummary(
 
 public sealed record ScanInfo(string? RootPath, DateTime? FinishedAt);
 
+/// <summary>One cheap read of the shared index. Startup compares it with the snapshot and skips the full list when nothing changed.</summary>
+public sealed record IndexRevision(
+    int VideoCount,
+    int FavoriteCount,
+    int RecentCount,
+    double NewestIndexedAt,
+    double NewestWatchUpdate,
+    double NewestFavoriteUpdate,
+    double NewestRecentView,
+    double NewestAssignment,
+    double NewestTagFetch);
+
+public sealed record SavedComment(string Id, string Author, string Text, int LikeCount, double? PublishedAt);
+
+public sealed record CommentArchiveEntry(string Id, string Title, string Channel, string WebpageUrl, int CommentCount);
+
 public sealed class ScanSession
 {
     private int _cancelled;

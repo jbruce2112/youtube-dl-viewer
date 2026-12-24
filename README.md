@@ -76,3 +76,23 @@ dotnet run --project windows/YouTubeDLViewer/YouTubeDLViewer.csproj -p:Platform=
 ```
 
 Quit the Mac app before a Windows rescan or subject grouping, including while it is fetching tags or comments, and quit Windows before opening the Mac app on that same index. How to build and run it is in [windows/README.md](windows/README.md).
+
+## Not in this version
+
+### An index server
+
+The shared index is one SQLite file. Two machines writing it at the same time can corrupt it. Locks on the share are not reliable between devices, and `busy_timeout` only helps when the lock holds. The phone cannot open that file in place, so it copies the database and, on close, replaces the file on the share. That replace drops watch progress another device saved while the copy was open.
+
+A server is the fix. The Mac app, the Windows app, and the phone all talk to it, and none of them open or copy the database. A server that only one app uses leaves the others on the file.
+
+- One server process, on a machine that stays on, is the only process that opens `libraries/<database>.sqlite`.
+- The database lives on a local disk of that machine. WAL is allowed there. It does not stay on the share while any app can still open it.
+- Videos stay on the share. Playback does not go through the server. Apps still play from a local path, a UNC path, or `catalog.json` `playbackURL`. They may still read `catalog.json` for that address.
+- `user_version` stays 6. Watch progress, favorites, and recent views stay in the tables they use now.
+- Apps ask the server for the list and search, a video's detail, watch progress, favorites, recent views, saved comments, a rescan, and grouping. Tag download and comment download stay on the Mac.
+- The phone drops its local mirror and does not publish a full-file replace onto the share.
+- A lock file or a lock service in front of the shared SQLite file is not this. Apps would still depend on share locks, and the phone would still replace the file.
+- Away from the server, an app shows the startup snapshot it already keeps and does not write watch progress for that session.
+- The xAI key and the SMB password stay out of the database.
+
+Until the three apps switch together, they keep opening the shared file the way they do now, one writer at a time.

@@ -21,6 +21,9 @@ public sealed class AppSettings
     public bool FavoritesOnly { get; set; }
     public bool RecentOnly { get; set; }
     public double PlayerHeight { get; set; } = 360;
+
+    /// <summary>Width of the picture-in-picture window. 480 until the user resizes it.</summary>
+    public double PipWidth { get; set; } = 480;
     public string? SmbUser { get; set; }
     public string? SmbArchive { get; set; }
 

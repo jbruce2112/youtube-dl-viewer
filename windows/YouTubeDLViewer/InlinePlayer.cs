@@ -34,11 +34,16 @@ public sealed class InlinePlayer : IDisposable
 
     public bool IsReady => _filePlayer != null;
     public bool IsActive => _indexedPath != null;
+    public string? IndexedPath => _indexedPath;
     public bool FromShare => _fromShare;
     public bool IsPaused => _active?.State == VLCState.Paused;
     public string? PlaybackError { get; private set; }
 
     public event Action? Changed;
+
+    /// <summary>Playhead moved. This does not rebuild the page.</summary>
+    public event Action? Clock;
+
     public event Action<string, WatchProgress>? Sampled;
 
     /// <summary>
@@ -282,7 +287,7 @@ public sealed class InlinePlayer : IDisposable
             Capture();
         }
 
-        Changed?.Invoke();
+        Clock?.Invoke();
     }
 
     private void OnEnded()
