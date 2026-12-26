@@ -89,7 +89,7 @@ struct CollectionsScreen: View {
 
     @ViewBuilder
     private var footer: some View {
-        if model.groupingRunning || model.groupingNote != nil || !model.apiKeyIsSet {
+        if model.groupingRunning || model.groupingNote != nil || (model.indexReady && !model.serverKeyConfigured) {
             VStack(alignment: .leading, spacing: 8) {
                 if model.groupingRunning {
                     ProgressView(value: Double(model.groupingCompleted), total: Double(max(model.groupingTotal, 1)))
@@ -106,12 +106,12 @@ struct CollectionsScreen: View {
                     Text(note)
                         .font(.caption)
                         .foregroundStyle(.secondary)
-                    if model.apiKeyIsSet {
+                    if model.serverKeyConfigured {
                         Button("Group Subjects") { model.groupSubjectsNow() }
-                            .disabled(model.mediaRoot == nil || model.isScanning)
+                            .disabled(!model.indexConnected || model.isScanning)
                     }
-                } else if !model.apiKeyIsSet {
-                    Text("Add an xAI API key in Settings to group videos by subject.")
+                } else if model.indexReady && !model.serverKeyConfigured {
+                    Text("Add an xAI API key on the index server to group videos by subject.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }

@@ -109,9 +109,9 @@ struct DetailView: View {
 
     private var welcome: some View {
         VStack(alignment: .leading, spacing: 14) {
-            Text("A local index for a big folder")
+            Text("An index for a big folder")
                 .font(.title3.weight(.semibold))
-            Text("Finder spends a long time drawing a folder full of videos. This app lists it when you ask, saves the index on this Mac, and opens that saved list the next time.")
+            Text("Finder spends a long time drawing a folder full of videos. This app asks the index server for the catalog and opens the last saved list when that server is out of reach.")
             Text("Search covers filenames, titles, channels, descriptions, and tags. Play shows the video in this window and resumes where you stopped. Open in External Player still sends the file to VLC or another app.")
             Text("Titles and descriptions come from the .info.json files yt-dlp writes next to each video (--write-info-json). A .description file is used when that's all you have.")
                 .foregroundStyle(.secondary)

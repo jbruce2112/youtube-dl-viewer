@@ -32,7 +32,37 @@ public sealed record IndexRevision(
     double NewestFavoriteUpdate,
     double NewestRecentView,
     double NewestAssignment,
-    double NewestTagFetch);
+    double NewestTagFetch,
+    double NewestCommentFetch = 0,
+    int CommentCount = 0)
+{
+    /// <summary>Stable across launches. Clients store it where they used to store the database file size.</summary>
+    public long Stamp
+    {
+        get
+        {
+            ulong hash = 0xcbf29ce484222325UL;
+            void Mix(ulong value)
+            {
+                hash ^= value;
+                hash *= 0x100000001b3UL;
+            }
+
+            Mix((ulong)VideoCount);
+            Mix((ulong)FavoriteCount);
+            Mix((ulong)RecentCount);
+            Mix(BitConverter.DoubleToUInt64Bits(NewestIndexedAt));
+            Mix(BitConverter.DoubleToUInt64Bits(NewestWatchUpdate));
+            Mix(BitConverter.DoubleToUInt64Bits(NewestFavoriteUpdate));
+            Mix(BitConverter.DoubleToUInt64Bits(NewestRecentView));
+            Mix(BitConverter.DoubleToUInt64Bits(NewestAssignment));
+            Mix(BitConverter.DoubleToUInt64Bits(NewestTagFetch));
+            Mix(BitConverter.DoubleToUInt64Bits(NewestCommentFetch));
+            Mix((ulong)CommentCount);
+            return unchecked((long)hash);
+        }
+    }
+}
 
 public sealed record SavedComment(string Id, string Author, string Text, int LikeCount, double? PublishedAt);
 

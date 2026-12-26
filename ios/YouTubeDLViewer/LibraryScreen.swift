@@ -37,10 +37,10 @@ struct LibraryScreen: View {
                 } description: {
                     Text(model.folderMissing
                          ? "The video folder isn't available."
-                         : "Rescan picks up videos in the folder you chose.")
+                         : "Rescan asks the index server to read the archive again.")
                 } actions: {
                     Button("Rescan") { model.rescan() }
-                        .disabled(model.isScanning || model.mediaRoot == nil)
+                        .disabled(model.isScanning || !model.indexConnected)
                 }
             }
         }
@@ -186,7 +186,7 @@ struct LibraryScreen: View {
                 }
                 if model.groupingRunning {
                     Button("Stop Grouping") { model.stopGroupingSubjects() }
-                } else if model.apiKeyIsSet {
+                } else if model.serverKeyConfigured {
                     Button("Group Subjects") { model.groupSubjectsNow() }
                 }
             } label: {

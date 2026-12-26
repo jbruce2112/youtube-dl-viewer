@@ -13,6 +13,8 @@ public struct IndexRevision: Codable, Equatable, Sendable {
     public var newestRecentView: Double
     public var newestAssignment: Double
     public var newestTagFetch: Double
+    public var newestCommentFetch: Double
+    public var commentCount: Int
 
     public init(
         videoCount: Int,
@@ -23,7 +25,9 @@ public struct IndexRevision: Codable, Equatable, Sendable {
         newestFavoriteUpdate: Double,
         newestRecentView: Double,
         newestAssignment: Double,
-        newestTagFetch: Double
+        newestTagFetch: Double,
+        newestCommentFetch: Double = 0,
+        commentCount: Int = 0
     ) {
         self.videoCount = videoCount
         self.favoriteCount = favoriteCount
@@ -34,6 +38,29 @@ public struct IndexRevision: Codable, Equatable, Sendable {
         self.newestRecentView = newestRecentView
         self.newestAssignment = newestAssignment
         self.newestTagFetch = newestTagFetch
+        self.newestCommentFetch = newestCommentFetch
+        self.commentCount = commentCount
+    }
+
+    /// Stable across launches. Clients store it where they used to store the database file size.
+    public var stamp: Int64 {
+        var hash: UInt64 = 0xcbf29ce484222325
+        func mix(_ value: UInt64) {
+            hash ^= value
+            hash &*= 0x100000001b3
+        }
+        mix(UInt64(bitPattern: Int64(videoCount)))
+        mix(UInt64(bitPattern: Int64(favoriteCount)))
+        mix(UInt64(bitPattern: Int64(recentCount)))
+        mix(newestIndexedAt.bitPattern)
+        mix(newestWatchUpdate.bitPattern)
+        mix(newestFavoriteUpdate.bitPattern)
+        mix(newestRecentView.bitPattern)
+        mix(newestAssignment.bitPattern)
+        mix(newestTagFetch.bitPattern)
+        mix(newestCommentFetch.bitPattern)
+        mix(UInt64(bitPattern: Int64(commentCount)))
+        return Int64(bitPattern: hash)
     }
 }
 

@@ -1,0 +1,27 @@
+services:
+  index:
+    build: .
+    image: youtube-dl-index
+    restart: unless-stopped
+    ports:
+      - "8765:8765"
+    environment:
+      INDEX_LISTEN_HOST: 0.0.0.0
+      INDEX_LISTEN_PORT: "8765"
+      # Optional. A blank value leaves the key in index-server.json, if one is saved there.
+      XAI_API_KEY: ${XAI_API_KEY:-}
+      # Catalog archive path, then the path where that folder is mounted in this container.
+      # INDEX_MOUNTS: /Volumes/media/videos/youtube-dl=/videos
+    volumes:
+      - index-data:/var/lib/youtube-dl-viewer
+      # Mount the archive read-only. The left side of INDEX_MOUNTS is the path stored in the catalog.
+      # - /mnt/videos/youtube-dl:/videos:ro
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8765/v1/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
+
+volumes:
+  index-data:

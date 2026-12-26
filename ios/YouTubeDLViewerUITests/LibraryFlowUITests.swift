@@ -3,7 +3,8 @@ import XCTest
 /// Drives the sample library: grid, detail, watch state, favorites, playback, search, and settings.
 ///
 /// Requires the archive from `scripts/make-sample-archive.sh` at `/tmp/youtube-dl-viewer-sample`,
-/// including a real mp4 for the Rick Astley file. `--library` does not remember that folder.
+/// including a real mp4 for the Rick Astley file, and an index server that already has that folder.
+/// `--library` selects the video folder for this launch. The catalog comes from the index server.
 final class LibraryFlowUITests: XCTestCase {
     override func setUpWithError() throws {
         continueAfterFailure = false

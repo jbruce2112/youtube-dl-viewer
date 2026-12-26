@@ -30,8 +30,8 @@ final class LibraryModel {
     var lastScan: Date?
     var statusBanner: String?
     var errorMessage: String?
-    var appDataURL: URL
-    var appDataIsDefault: Bool
+    var indexServerURL = ""
+    var indexTokenIsSet = false
     var collections: [VideoCollection] = []
     var collectionTag: String?
     var tagFetchCompleted = 0
@@ -55,10 +55,9 @@ final class LibraryModel {
     var archivedComments: [CommentArchiveEntry] = []
     var archivedCommentID: String?
     var archivedComment: CommentArchiveEntry?
-    var apiKeyIsSet = false
-    var apiKeyFromEnvironment = false
+    var serverKeyConfigured = false
 
-    private var store: LibraryStore?
+    private var store: RemoteIndex?
     private var didStart = false
     private var scanGeneration = 0
     private var scanSession: ScanSession?
@@ -75,8 +74,6 @@ final class LibraryModel {
     private var startupSaveTask: Task<Void, Never>?
     private var toldAboutVLCControl = false
     private var activeObserver: NSObjectProtocol?
-    private var persistLibrary = false
-    private var appDataAccess: URL?
     private var tagFetchTask: Task<Void, Never>?
     private var tagFetchToken = 0
     private var tagFetchSuppressed = false
@@ -85,9 +82,7 @@ final class LibraryModel {
     private var groupingToken = 0
     private var groupingSuppressed = false
     private var tagRetryWake: Task<Void, Never>?
-    private var groupingRetryWake: Task<Void, Never>?
     private var tagRetries = BackgroundRetryList.load(from: LocalRetries.tags)
-    private var groupingRetries = BackgroundRetryList.load(from: LocalRetries.grouping)
     private var commentFetchTask: Task<Void, Never>?
     private var commentFetchToken = 0
     private var commentFetchSuppressed = false
@@ -107,15 +102,8 @@ final class LibraryModel {
         recentOnly = savedRecent
         let layoutRaw = UserDefaults.standard.string(forKey: "libraryLayout") ?? LibraryLayout.list.rawValue
         layout = LibraryLayout(rawValue: layoutRaw) ?? .list
-        apiKeyFromEnvironment = APIKeyStore.environmentKey() != nil
-        apiKeyIsSet = APIKeyStore.load() != nil
-        if let saved = AppDataPreference.savedRoot() {
-            appDataURL = saved
-            appDataIsDefault = false
-        } else {
-            appDataURL = AppDataStore.defaultRoot()
-            appDataIsDefault = true
-        }
+        indexServerURL = UserDefaults.standard.string(forKey: IndexSettings.urlKey) ?? ""
+        indexTokenIsSet = IndexSettings.token() != nil
         viewer.onSample = { path, progress in
             _ = await self.notePlayback(path: path, progress: progress)
         }
@@ -201,9 +189,9 @@ final class LibraryModel {
     }
 
     var listPresentation: ListPresentation {
-        if folderURL == nil { return .welcome }
         if !rows.isEmpty { return .videos }
         if isScanning { return .scanning }
+        if folderURL == nil { return .welcome }
         if !searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return .noMatches }
         if (collectionTag != nil || watchFilter != .all || favoritesOnly || recentOnly), libraryCount > 0 { return .filteredEmpty }
         return .noVideos
@@ -290,9 +278,9 @@ final class LibraryModel {
             }
         }
         if let override = Self.libraryOverride() {
-            await openLibrary(override, persist: false)
-        } else if let saved = Self.savedLibraryURL() {
-            await openLibrary(saved, persist: false)
+            await connect(preferredArchive: override, persistArchive: false)
+        } else {
+            await connect(preferredArchive: Self.savedLibraryURL(), persistArchive: false)
         }
         if CommandLine.arguments.contains("--rescan"), folderURL != nil {
             rescan()
@@ -311,46 +299,21 @@ final class LibraryModel {
             panel.directoryURL = folderURL
         }
         guard panel.runModal() == .OK, let url = panel.url else { return }
-        Task { await openLibrary(url, persist: true) }
+        Task { await connect(preferredArchive: url, persistArchive: true) }
     }
 
-    func chooseAppDataFolder() {
-        guard !isScanning else {
-            errorMessage = "Wait until the scan finishes before changing the app data folder."
-            return
-        }
-        let panel = NSOpenPanel()
-        panel.canChooseFiles = false
-        panel.canChooseDirectories = true
-        panel.allowsMultipleSelection = false
-        panel.canCreateDirectories = true
-        panel.prompt = "Choose"
-        panel.message = "Choose a folder for the video index and watch state. A folder on a shared drive can be used by other devices on your network."
-        panel.directoryURL = appDataURL
-        guard panel.runModal() == .OK, let url = panel.url else { return }
-        Task { await switchAppData(to: url) }
-    }
-
-    func useDefaultAppDataFolder() {
-        guard !appDataIsDefault else { return }
-        guard !isScanning else {
-            errorMessage = "Wait until the scan finishes before changing the app data folder."
-            return
-        }
-        Task { await restoreDefaultAppData() }
-    }
-
-    func revealAppData() {
-        let url = appDataURL
-        if FileManager.default.fileExists(atPath: url.path) {
-            NSWorkspace.shared.activateFileViewerSelecting([url])
-        } else {
-            errorMessage = "The app data folder is unavailable. Connect the drive that holds the shared index, or choose another folder in Settings."
-        }
+    func saveIndexServer(url: String, token: String) {
+        let trimmedURL = url.trimmingCharacters(in: .whitespacesAndNewlines)
+        let typed = token.trimmingCharacters(in: .whitespacesAndNewlines)
+        let kept = typed.isEmpty ? (IndexSettings.token() ?? "") : typed
+        IndexSettings.save(url: trimmedURL, token: kept)
+        indexServerURL = trimmedURL
+        indexTokenIsSet = !kept.isEmpty
+        Task { await connect(preferredArchive: folderURL ?? Self.savedLibraryURL(), persistArchive: false) }
     }
 
     func rescan() {
-        guard let folderURL, !isScanning else { return }
+        guard store != nil, !isScanning else { return }
         stopTagFetch(suppress: tagFetchSuppressed)
         stopCommentFetch(suppress: commentFetchSuppressed)
         stopSubjectGrouping(suppress: groupingSuppressed)
@@ -363,12 +326,17 @@ final class LibraryModel {
         statusBanner = nil
         let started = Date()
         Task {
-            await self.performScan(folder: folderURL, generation: generation, session: session, started: started)
+            await self.performScan(generation: generation, started: started)
         }
     }
 
     func stopScan() {
         scanSession?.cancel()
+        scanGeneration += 1
+        isScanning = false
+        scanProgress = nil
+        let store = store
+        Task { try? await store?.stopRescan() }
     }
 
     var collectionName: String? {
@@ -605,7 +573,7 @@ final class LibraryModel {
 
     func stopFetchingComments() {
         stopCommentFetch(suppress: true)
-        commentFetchNote = "Comment fetch stopped. Saved comments stay in the app data folder."
+        commentFetchNote = "Comment fetch stopped. Saved comments stay on the index server."
     }
 
     func dismissArchivedComments() {
@@ -633,27 +601,7 @@ final class LibraryModel {
 
     func stopFetchingTags() {
         stopTagFetch(suppress: true)
-        tagFetchNote = "Tag fetch stopped. Fetched tags stay in the app data folder."
-    }
-
-    func saveAPIKey(_ raw: String) {
-        do {
-            try APIKeyStore.save(raw)
-            apiKeyIsSet = APIKeyStore.load() != nil
-            guard apiKeyIsSet else { return }
-            groupingNote = nil
-            groupSubjectsNow()
-        } catch {
-            errorMessage = "Couldn't save the API key. \(error.localizedDescription)"
-        }
-    }
-
-    func removeAPIKey() {
-        APIKeyStore.removeFile()
-        apiKeyIsSet = APIKeyStore.load() != nil
-        guard !apiKeyIsSet else { return }
-        stopSubjectGrouping(suppress: true)
-        groupingNote = "Add an xAI API key in Settings to group videos by subject."
+        tagFetchNote = "Tag fetch stopped. Fetched tags stay on the index server."
     }
 
     func groupSubjectsNow() {
@@ -663,7 +611,7 @@ final class LibraryModel {
 
     func stopGroupingSubjects() {
         stopSubjectGrouping(suppress: true)
-        groupingNote = "Grouping stopped. Subjects already saved stay in the app data folder."
+        groupingNote = "Grouping stopped. Subjects already saved stay on the index server."
     }
 
     private func refreshCollections() async {
@@ -832,7 +780,7 @@ final class LibraryModel {
     }
 
     /// The first comment pass used a parent limit of 0, so every video was saved with no text.
-    private func repairEmptyCommentFetchesIfNeeded(store: LibraryStore) async throws {
+    private func repairEmptyCommentFetchesIfNeeded(store: RemoteIndex) async throws {
         let marker = LocalRetries.commentRefetch
         guard !FileManager.default.fileExists(atPath: marker.path) else { return }
         _ = try await store.discardEmptyCommentFetches()
@@ -841,7 +789,7 @@ final class LibraryModel {
         FileManager.default.createFile(atPath: marker.path, contents: Data())
     }
 
-    private func commentWorklist(store: LibraryStore) async throws -> [CommentFetchTarget] {
+    private func commentWorklist(store: RemoteIndex) async throws -> [CommentFetchTarget] {
         let now = Date()
         var targets = try await store.commentFetchQueue().filter {
             !commentRetries.isWaiting(YouTubeTagLine.retryKey(videoID: $0.youtubeID, webpageURL: ""), now: now)
@@ -1028,7 +976,7 @@ final class LibraryModel {
     }
 
     /// Fresh videos, plus parked videos whose wait has elapsed. Videos still inside their wait are left out.
-    private func tagWorklist(store: LibraryStore, includeFresh: Bool) async throws -> [TagFetchTarget] {
+    private func tagWorklist(store: RemoteIndex, includeFresh: Bool) async throws -> [TagFetchTarget] {
         let now = Date()
         var seen: Set<Int64> = []
         var targets: [TagFetchTarget] = []
@@ -1082,9 +1030,9 @@ final class LibraryModel {
     }
 
     private func startSubjectGrouping(announce: Bool = true) {
-        guard !groupingSuppressed, groupingTask == nil, !isScanning, folderURL != nil else { return }
+        guard !groupingSuppressed, groupingTask == nil, !isScanning, store != nil else { return }
         let token = groupingToken
-        groupingTask = Task { await self.runSubjectGrouping(token: token, announce: announce) }
+        groupingTask = Task { await self.watchGrouping(token: token, announce: announce) }
     }
 
     private func stopSubjectGrouping(suppress: Bool) {
@@ -1092,189 +1040,56 @@ final class LibraryModel {
         groupingToken += 1
         groupingTask?.cancel()
         groupingTask = nil
-        groupingRetryWake?.cancel()
-        groupingRetryWake = nil
         groupingRunning = false
+        let store = store
+        Task { try? await store?.stopGrouping() }
     }
 
-    private func runSubjectGrouping(token: Int, announce: Bool) async {
+    private func watchGrouping(token: Int, announce: Bool) async {
         defer {
             if token == groupingToken {
                 groupingRunning = false
                 groupingTask = nil
-                scheduleGroupingRetryWake()
             }
         }
         guard let store else { return }
-        guard APIKeyStore.load() != nil else {
-            apiKeyIsSet = false
+        var lastAssigned = -1
+        do {
             if announce {
-                groupingNote = "Add an xAI API key in Settings to group videos by subject."
+                _ = try await store.startGrouping()
             }
-            return
-        }
-        apiKeyIsSet = true
-        if announce {
-            groupingRunning = true
-            groupingNote = nil
+            while !Task.isCancelled && token == groupingToken {
+                let status = try await store.groupingStatus()
+                guard token == groupingToken else { return }
+                groupingRunning = status.running
+                groupingCompleted = status.assigned
+                groupingTotal = status.total
+                groupingNote = status.note
+                groupingDetail = status.detail
+                serverKeyConfigured = status.keyConfigured
+                if status.assigned != lastAssigned {
+                    lastAssigned = status.assigned
+                    try? await reloadSubjectCollections()
+                    await captureStartupSnapshot()
+                    if collectionTag != nil { scheduleReload() }
+                }
+                if !status.running { break }
+                try await Task.sleep(nanoseconds: 1_000_000_000)
+            }
+        } catch {
+            guard token == groupingToken else { return }
+            groupingNote = error.localizedDescription
             groupingDetail = nil
         }
-        var run = GroupingRun()
-        var waitedForTagFetch = false
-        while !Task.isCancelled && token == groupingToken {
-            if let progress = try? await store.subjectProgress() {
-                groupingCompleted = progress.assigned
-                groupingTotal = progress.total
-            }
-            let batch: [SubjectCandidate]
-            do {
-                batch = try await nextSubjectBatch(run)
-            } catch {
-                groupingNote = error.localizedDescription
-                groupingDetail = nil
-                return
-            }
-            if batch.isEmpty {
-                let tagsAreArriving = tagFetchRunning || tagFetchTask != nil
-                if tagsAreArriving || !waitedForTagFetch {
-                    waitedForTagFetch = true
-                    if tagsAreArriving, announce {
-                        groupingDetail = "Waiting for YouTube tags."
-                    }
-                    do {
-                        try await Task.sleep(nanoseconds: tagsAreArriving ? 2_000_000_000 : 1_000_000_000)
-                    } catch {
-                        return
-                    }
-                    continue
-                }
-                break
-            }
-            waitedForTagFetch = true
-            let names = (try? await store.knownSubjectNames(limit: 120)) ?? []
-            let body: Data
-            do {
-                body = try SubjectGrouping.requestBody(videos: batch, existingSubjects: names)
-            } catch {
-                groupingNote = error.localizedDescription
-                groupingDetail = nil
-                return
-            }
-            guard let key = APIKeyStore.load() else {
-                apiKeyIsSet = false
-                groupingNote = "Add an xAI API key in Settings to group videos by subject."
-                groupingDetail = nil
-                return
-            }
-            let outcome = await SubjectGrouper.complete(apiKey: key, body: body)
-            if Task.isCancelled || token != groupingToken { return }
-            let matched: [SubjectAssignment]
-            let busy: Bool
-            switch outcome {
-            case .assignments(let text):
-                let ids = Set(batch.map(\.id))
-                matched = SubjectGrouping.assignments(in: text).filter { ids.contains($0.id) }
-                busy = false
-                if !matched.isEmpty {
-                    do {
-                        try await store.saveSubjectAssignments(matched, candidates: batch)
-                        try? await reloadSubjectCollections()
-                        await captureStartupSnapshot()
-                        if collectionTag != nil { scheduleReload() }
-                    } catch {
-                        groupingNote = error.localizedDescription
-                        groupingDetail = nil
-                        return
-                    }
-                }
-            case .busy(let message):
-                matched = []
-                busy = true
-                if announce { groupingDetail = message }
-            case .unauthorized:
-                groupingNote = "The xAI API key was rejected. Check it in Settings."
-                groupingDetail = nil
-                return
-            case .failed(let message):
-                if message == "Grouping stopped." { return }
-                groupingNote = "Grouping paused. \(message) Subjects already saved stay in the app data folder."
-                groupingDetail = nil
-                return
-            }
-            let before = run.deferred
-            if run.record(batchIDs: batch.map(\.id), matched: matched.count, busy: busy) == .retry {
-                let parked = run.deferred.subtracting(before)
-                if !parked.isEmpty {
-                    for id in parked {
-                        groupingRetries.park(String(id))
-                    }
-                    groupingRetries.write(to: LocalRetries.grouping)
-                }
-                if !busy, announce {
-                    groupingDetail = "The xAI API returned no subject list. Trying again."
-                }
-                do {
-                    try await Task.sleep(nanoseconds: UInt64(max(run.waitSeconds, 1)) * 1_000_000_000)
-                } catch {
-                    return
-                }
-            } else {
-                groupingDetail = nil
-            }
-        }
-        guard token == groupingToken else { return }
-        if let progress = try? await store.subjectProgress() {
-            groupingCompleted = progress.assigned
-            groupingTotal = progress.total
-        }
-        groupingDetail = nil
-        if announce {
-            groupingNote = SubjectGrouping.finishedNote(
-                assigned: groupingCompleted,
-                total: groupingTotal,
-                deferred: run.deferred.count
-            )
-        }
     }
 
-    /// A video that stayed unreadable is parked for a week. The next launch skips it, so the sidebar stays quiet.
-    private func scheduleGroupingRetryWake() {
-        groupingRetryWake?.cancel()
-        groupingRetryWake = nil
-        guard !groupingSuppressed, APIKeyStore.load() != nil else { return }
-        guard let wait = groupingRetries.waitSeconds(), wait > 0 else { return }
-        let nanoseconds = UInt64(wait * 1_000_000_000)
-        groupingRetryWake = Task { [weak self] in
-            try? await Task.sleep(nanoseconds: nanoseconds)
-            guard !Task.isCancelled else { return }
-            self?.startSubjectGrouping(announce: false)
-        }
-    }
-
-    private func nextSubjectBatch(_ run: GroupingRun) async throws -> [SubjectCandidate] {
-        guard let store else { return [] }
-        var fetchLimit = SubjectGrouping.batchSize
-        while true {
-            let queue = try await store.subjectQueue(limit: fetchLimit)
-            let pending = queue.filter {
-                !run.deferred.contains($0.id) && !groupingRetries.isWaiting(String($0.id))
-            }
-            if !pending.isEmpty || queue.count < fetchLimit {
-                return Array(pending.prefix(run.limit))
-            }
-            fetchLimit += SubjectGrouping.batchSize
-            if fetchLimit > 4_096 { return [] }
-        }
-    }
-
-    private func openLibrary(_ url: URL, persist: Bool) async {
+    private func connect(preferredArchive: URL?, persistArchive: Bool) async {
         tagFetchSuppressed = false
         commentFetchSuppressed = false
         groupingSuppressed = false
         stopTagFetch(suppress: false)
         stopCommentFetch(suppress: false)
         stopSubjectGrouping(suppress: false)
-        persistLibrary = persist
         libraryToken += 1
         collectionTag = nil
         collections = []
@@ -1291,6 +1106,7 @@ final class LibraryModel {
         groupingDetail = nil
         groupingCompleted = 0
         groupingTotal = 0
+        serverKeyConfigured = false
         scanGeneration += 1
         scanSession?.cancel()
         playback?.stop()
@@ -1305,44 +1121,87 @@ final class LibraryModel {
         thumbnail = nil
         detailGeneration += 1
         libraryCount = 0
+        favoriteCount = 0
+        recentCount = 0
         lastScan = nil
+        folderURL = nil
+        folderMissing = false
+        store = nil
+        startupSnapshot = nil
+        startupDatabasePath = nil
 
-        startAccess(url)
-        if persist {
-            saveBookmark(url)
-        }
-        let folder = URL(fileURLWithPath: LibraryPath.normalize(url.path), isDirectory: true)
-        folderURL = folder
-        prepareAppDataAccess()
-        let expectedDatabase = appDataURL
-            .appendingPathComponent(AppDataStore.librariesName, isDirectory: true)
-            .appendingPathComponent(LibraryPath.databaseFileName(for: folder.path))
-            .path
-        startupDatabasePath = expectedDatabase
-        let snapshot = StartupCache.load(databasePath: expectedDatabase)
-        if let snapshot {
-            applyStartupSnapshot(snapshot)
-        }
-        do {
-            let database = try databasePath(for: folder)
-            startupDatabasePath = database
-            store = try LibraryStore(path: database)
-            let playback = SMBMount.playbackUpdate(for: folder.path)
-            if playback.update {
-                try? AppDataStore.record(
-                    archivePath: folder.path,
-                    root: appDataURL,
-                    createRoot: appDataIsDefault,
-                    playbackURL: playback.url,
-                    updatePlaybackURL: true
-                )
-            } else {
-                try? AppDataStore.record(archivePath: folder.path, root: appDataURL, createRoot: appDataIsDefault)
+        if let preferredArchive {
+            startAccess(preferredArchive)
+            if persistArchive {
+                saveBookmark(preferredArchive)
             }
-        } catch {
-            if snapshot != nil, !StartupCache.directoryIsReachable(expectedDatabase) {
-                statusBanner = "The shared index isn't available. Showing the library from the last time it opened. Changes from this session are not saved."
+        }
+
+        guard let base = IndexSettings.url(), let token = IndexSettings.token() else {
+            statusBanner = "Add the index server in Settings."
+            return
+        }
+        indexServerURL = base.absoluteString
+
+        let preferredPath = preferredArchive.map { LibraryPath.normalize($0.path) }
+        let savedDatabase = UserDefaults.standard.string(forKey: IndexSettings.databaseKey)
+        do {
+            let catalog = try await IndexDirectory.catalog(baseURL: base, token: token)
+            let entry: AppDataCatalog.Entry
+            if persistArchive, let preferredPath {
+                let playback = SMBMount.playbackUpdate(for: preferredPath)
+                let created = try await IndexDirectory.createLibrary(
+                    baseURL: base,
+                    token: token,
+                    archivePath: preferredPath,
+                    playbackURL: playback.url
+                )
+                entry = AppDataCatalog.Entry(
+                    archivePath: created.archivePath,
+                    database: created.database,
+                    playbackURL: created.playbackURL
+                )
+            } else if let preferredPath,
+                      let match = catalog.libraries.first(where: { LibraryPath.normalize($0.archivePath) == preferredPath }) {
+                entry = match
+            } else if let savedDatabase,
+                      let match = catalog.libraries.first(where: { $0.database == savedDatabase }) {
+                entry = match
+            } else if catalog.libraries.count == 1, let only = catalog.libraries.first {
+                entry = only
+            } else if catalog.libraries.isEmpty {
+                statusBanner = "Choose an archive folder. The index server keeps the catalog."
                 return
+            } else {
+                statusBanner = "This server has more than one library. Choose the archive folder."
+                return
+            }
+
+            UserDefaults.standard.set(entry.database, forKey: IndexSettings.databaseKey)
+            let snapshotKey = IndexSettings.snapshotKey(base: base, database: entry.database)
+            startupDatabasePath = snapshotKey
+            if let snapshot = StartupCache.load(databasePath: snapshotKey) {
+                applyStartupSnapshot(snapshot)
+            }
+            let remote = RemoteIndex(baseURL: base, token: token, database: entry.database)
+            store = remote
+            let info = try await remote.info()
+            folderURL = URL(fileURLWithPath: info.archivePath, isDirectory: true)
+            serverKeyConfigured = info.keyConfigured
+        } catch {
+            store = nil
+            if let savedDatabase {
+                let key = IndexSettings.snapshotKey(base: base, database: savedDatabase)
+                if let snapshot = StartupCache.load(databasePath: key) {
+                    startupDatabasePath = key
+                    applyStartupSnapshot(snapshot)
+                    if let root = snapshot.scan.rootPath, !root.isEmpty {
+                        folderURL = URL(fileURLWithPath: root, isDirectory: true)
+                    }
+                    statusBanner = "The index server isn't available. Showing the library from the last time it opened. Changes from this session are not saved."
+                    refreshAvailabilityInBackground()
+                    return
+                }
             }
             rows = []
             collections = []
@@ -1373,7 +1232,7 @@ final class LibraryModel {
         refreshAvailabilityInBackground()
     }
 
-    private func performScan(folder: URL, generation: Int, session: ScanSession, started: Date) async {
+    private func performScan(generation: Int, started: Date) async {
         defer {
             if self.scanGeneration == generation {
                 self.isScanning = false
@@ -1387,25 +1246,29 @@ final class LibraryModel {
         guard let store else { return }
         let includeSubfolders = UserDefaults.standard.object(forKey: "includeSubfolders") as? Bool ?? true
         do {
-            let summary = try await LibraryScanner.scan(
-                root: folder,
-                includeSubfolders: includeSubfolders,
-                store: store,
-                session: session,
-                progress: { progress in
-                    Task { @MainActor in
-                        LibraryModel.shared.consume(progress, generation: generation)
-                    }
+            _ = try await store.startRescan(includeSubfolders: includeSubfolders)
+            while scanGeneration == generation {
+                let status = try await store.rescanStatus()
+                guard scanGeneration == generation else { return }
+                if let progress = status.progress {
+                    consume(progress, generation: generation)
                 }
-            )
-            guard scanGeneration == generation else { return }
-            statusBanner = Self.banner(for: summary, started: started)
-            await reloadAndWait()
-            guard scanGeneration == generation else { return }
-            await refreshCollections()
-            await captureStartupSnapshot()
-            if selection.count == 1, let id = selection.first {
-                await loadDetail(id: id)
+                if !status.running {
+                    if let message = status.error, !message.isEmpty {
+                        errorMessage = message
+                    } else if let summary = status.summary {
+                        statusBanner = Self.banner(for: summary, started: started)
+                    }
+                    await reloadAndWait()
+                    guard scanGeneration == generation else { return }
+                    await refreshCollections()
+                    await captureStartupSnapshot()
+                    if selection.count == 1, let id = selection.first {
+                        await loadDetail(id: id)
+                    }
+                    return
+                }
+                try await Task.sleep(nanoseconds: 400_000_000)
             }
         } catch {
             guard scanGeneration == generation else { return }
@@ -1425,7 +1288,7 @@ final class LibraryModel {
             }.value
             guard self.folderURL?.path == path else { return }
             self.folderMissing = !readable
-            if readable, self.libraryCount == 0, !self.isScanning {
+            if self.store != nil, self.libraryCount == 0, !self.isScanning {
                 self.rescan()
             }
         }
@@ -1706,79 +1569,6 @@ final class LibraryModel {
         }
     }
 
-    private func switchAppData(to url: URL) async {
-        if let folderURL {
-            let archive = LibraryPath.normalize(folderURL.path)
-            let chosen = LibraryPath.normalize(url.path)
-            if chosen == archive || chosen.hasPrefix(archive + "/") {
-                errorMessage = "Choose a folder that is not inside the video archive."
-                return
-            }
-        }
-        let destination = URL(fileURLWithPath: LibraryPath.normalize(url.path), isDirectory: true)
-        if LibraryPath.normalize(destination.path) == LibraryPath.normalize(AppDataStore.defaultRoot().path) {
-            await restoreDefaultAppData()
-            return
-        }
-        if LibraryPath.normalize(appDataURL.path) == destination.path { return }
-        let copy: AppDataCopy
-        do {
-            await flushPlayback()
-            copy = try AppDataStore.copyMissingLibraries(from: appDataURL, to: destination)
-        } catch {
-            errorMessage = "Couldn't copy the index to that folder. \(error.localizedDescription)"
-            if let folderURL {
-                await openLibrary(folderURL, persist: persistLibrary)
-            }
-            return
-        }
-        AppDataPreference.save(destination)
-        appDataURL = destination
-        appDataIsDefault = false
-        let notice: String
-        if copy.copied > 0 {
-            let label = copy.copied == 1 ? "index" : "indexes"
-            notice = "App data folder updated. Copied \(copy.copied) \(label) that folder did not already have."
-        } else if copy.kept > 0 {
-            notice = "App data folder updated. An index already there was left as it is."
-        } else {
-            notice = "App data folder updated."
-        }
-        if let folderURL {
-            await openLibrary(folderURL, persist: persistLibrary)
-        }
-        if store != nil {
-            statusBanner = notice
-        }
-    }
-
-    private func restoreDefaultAppData() async {
-        await flushPlayback()
-        AppDataPreference.reset()
-        appDataURL = AppDataStore.defaultRoot()
-        appDataIsDefault = true
-        if let folderURL {
-            await openLibrary(folderURL, persist: persistLibrary)
-        }
-        if store != nil {
-            statusBanner = "Using the index stored on this Mac. Progress saved only in the other folder stays there."
-        }
-    }
-
-    /// Write the current playhead, then close the index so a copy includes that write.
-    private func flushPlayback() async {
-        if let sample = viewer.currentSample() {
-            _ = await notePlayback(path: sample.0, progress: sample.1)
-        }
-        playback?.stop()
-        viewer.stop()
-        await flushStartupSnapshot()
-        if let store {
-            await store.close()
-            self.store = nil
-        }
-    }
-
     private func applyStartupSnapshot(_ snapshot: StartupSnapshot) {
         startupSnapshot = snapshot
         libraryCount = snapshot.revision.videoCount
@@ -1799,7 +1589,7 @@ final class LibraryModel {
     }
 
     private func startupSnapshotIsCurrent() async -> Bool {
-        guard let store, let startupDatabasePath, let startupSnapshot else { return false }
+        guard let store, startupDatabasePath != nil, let startupSnapshot else { return false }
         let searching = !searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         guard startupSnapshot.displayedRows(
             watch: watchFilter,
@@ -1810,8 +1600,7 @@ final class LibraryModel {
         ) != nil else { return false }
         do {
             let revision = try await store.indexRevision()
-            let size = StartupCache.byteSize(startupDatabasePath) ?? -1
-            return startupSnapshot.matches(revision: revision, databaseSize: size)
+            return startupSnapshot.matches(revision: revision, databaseSize: revision.stamp)
         } catch {
             return false
         }
@@ -1822,11 +1611,10 @@ final class LibraryModel {
         do {
             let listed = try await store.list(matching: "", scope: .all)
             let revision = try await store.indexRevision()
-            guard let size = StartupCache.byteSize(startupDatabasePath) else { return }
             let info = try await store.scanInfo()
             let snapshot = StartupSnapshot(
                 revision: revision,
-                databaseSize: size,
+                databaseSize: revision.stamp,
                 rows: listed,
                 collections: collections,
                 scan: info
@@ -1846,42 +1634,12 @@ final class LibraryModel {
         if let updated = progress.updatedAt?.timeIntervalSince1970 {
             snapshot.revision.newestWatchUpdate = max(snapshot.revision.newestWatchUpdate, updated)
         }
-        if let size = StartupCache.byteSize(startupDatabasePath) {
-            snapshot.databaseSize = size
-        }
+        snapshot.databaseSize = snapshot.revision.stamp
         startupSnapshot = snapshot
         startupSaveTask?.cancel()
         startupSaveTask = Task {
             await StartupCache.save(snapshot, databasePath: startupDatabasePath)
         }
-    }
-
-    private func flushStartupSnapshot() async {
-        startupSaveTask?.cancel()
-        startupSaveTask = nil
-        guard let startupSnapshot, let startupDatabasePath else { return }
-        await StartupCache.save(startupSnapshot, databasePath: startupDatabasePath)
-    }
-
-    private func prepareAppDataAccess() {
-        guard let saved = AppDataPreference.savedRoot() else {
-            appDataAccess?.stopAccessingSecurityScopedResource()
-            appDataAccess = nil
-            return
-        }
-        if appDataAccess != saved {
-            appDataAccess?.stopAccessingSecurityScopedResource()
-            _ = saved.startAccessingSecurityScopedResource()
-            appDataAccess = saved
-        }
-    }
-
-    private func databasePath(for folder: URL) throws -> String {
-        try AppDataStore.databasePath(
-            archivePath: folder.path,
-            root: appDataURL,
-            createRoot: appDataIsDefault
-        )
     }
 
     private static func banner(for summary: ScanSummary, started: Date) -> String {
@@ -1963,7 +1721,6 @@ final class LibraryModel {
 /// Retry lists stay in Application Support on this Mac. They are not part of the shared app-data folder.
 private enum LocalRetries {
     static var tags: URL { AppDataStore.defaultRoot().appendingPathComponent("tag-retry.json") }
-    static var grouping: URL { AppDataStore.defaultRoot().appendingPathComponent("grouping-retry.json") }
     static var comments: URL { AppDataStore.defaultRoot().appendingPathComponent("comment-retry.json") }
     /// Written after the empty fetches from the old comment limit are cleared once.
     static var commentRefetch: URL { AppDataStore.defaultRoot().appendingPathComponent("comment-refetch-empty") }

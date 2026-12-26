@@ -4,7 +4,9 @@ Build this on a Windows PC after cloning the repo. Do not cross-compile it from 
 
 The Swift sources are the specification for stored data and for behavior the Mac app already ships. When this plan and the Swift code disagree about a path, a catalog field, a SQLite table, or a watch rule, follow the Swift code and update this plan.
 
-Work in the milestone order below. Finish the check at the end of a milestone before starting the next one.
+The catalog now lives on the index server. `YouTubeDLIndexServer` is the only process that opens the SQLite file. This app, the Mac app, and the iPhone app talk to it over HTTP. Sections below that say to open the shared file, convert its journal, or call xAI from this PC describe the earlier shared-file design. Watch rules, search, playback, and the on-screen layout still apply. Rescan and subject grouping run on the server. See the root README, under Index server.
+
+The milestone checks below were the shared-file build. They are done as source in this repo, then pointed at the server. Build and run the app on a Windows PC.
 
 ## What to end up with
 
@@ -18,7 +20,7 @@ The current Mac app is the feature target. The iOS app is a work in progress tha
 - Runtime: the newest .NET LTS that the current Windows App SDK templates support.
 - Player: LibVLCSharp with the Windows libVLC package (`LibVLCSharp.WinUI` and `VideoLAN.LibVLC.Windows`, or the current equivalents). One video surface for the whole window.
 - Database: `Microsoft.Data.Sqlite` (or another SQLite binding) built with FTS5 and the `unicode61` tokenizer. The shared index already contains a `videos_fts` virtual table. A SQLite build without FTS5 cannot open it.
-- Secrets: Windows Credential Manager, or DPAPI if Credential Manager is awkward. The xAI key and any SMB password stay on this PC.
+- Secrets: Windows Credential Manager. The SMB password stays on this PC. The xAI key stays on the index server.
 - Project location: `windows/` in this repo. Solution name `YouTubeDLViewer.sln`.
 
 Do not port the Mac UI to a cross-platform framework, and do not rewrite the Mac or iOS apps as part of this work. Do not add a second Swift target.
@@ -27,7 +29,7 @@ Do not port the Mac UI to a cross-platform framework, and do not rewrite the Mac
 
 - Do not delete, move, or rewrite video files. A rescan may remove index rows for files that are gone. It must not touch the files themselves.
 - Do not download YouTube tags. Tag fetch uses yt-dlp and stays on the Mac. A video with no completed fetch stays out of the grouping queue. When YouTube or another host refuses the video (age gate, members-only, region block, removed, or gone), the Mac records an empty fetch so the title can still be grouped, and retries that fetch about once a week without a sidebar note. The reminder is a local file, not a row in the shared index. Windows leaves `tag_fetch` alone.
-- Do not run a rescan, a grouping pass, or any other index write while the Mac app is scanning, fetching tags, fetching comments, or grouping. One writer at a time. `busy_timeout` is a backstop, not permission to write concurrently.
+- Do not open the SQLite file from this app. The index server is the only writer. This app reads comments from the server and does not call yt-dlp. Tag download and comment download stay on the Mac.
 - Do not put a password, a username, or an API key in the SQLite file, in `catalog.json`, or in an `smb://` URL.
 - Do not bump `PRAGMA user_version` past 6. The Mac app refuses to open an index whose `user_version` is greater than 6, with the message "This index was written by a newer version of the app."
 - Do not hardcode the server name, the share name, or the archive path. Read them from the catalog and from the folder the user picks.

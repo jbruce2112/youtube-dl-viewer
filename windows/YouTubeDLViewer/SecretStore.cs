@@ -3,40 +3,13 @@ using Windows.Security.Credentials;
 namespace YouTubeDLViewer;
 
 /// <summary>
-/// The xAI key and the SMB password stay in Credential Manager.
+/// The SMB password stays in Credential Manager.
 /// A blank password on save keeps the one already stored. Clear removes the password.
+/// The xAI key stays on the index server.
 /// </summary>
 public static class SecretStore
 {
-    private const string ApiResource = "YouTubeDLViewer.xai";
     private const string SmbResource = "YouTubeDLViewer.smb";
-
-    public static string? ApiKey()
-    {
-        var fromEnvironment = Environment.GetEnvironmentVariable("XAI_API_KEY")?.Trim();
-        if (!string.IsNullOrEmpty(fromEnvironment))
-        {
-            return fromEnvironment;
-        }
-
-        return Read(ApiResource, "default");
-    }
-
-    public static bool ApiKeyIsEnvironment =>
-        !string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("XAI_API_KEY"));
-
-    public static void SaveApiKey(string key)
-    {
-        var trimmed = key.Trim();
-        if (trimmed.Length == 0)
-        {
-            return;
-        }
-
-        Write(ApiResource, "default", trimmed);
-    }
-
-    public static void RemoveApiKey() => Delete(ApiResource, "default");
 
     public static string? SmbPassword(string username) => Read(SmbResource, username.Trim());
 

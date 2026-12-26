@@ -7,7 +7,12 @@
 		<string>_smb._tcp</string>
 	</array>
 	<key>NSLocalNetworkUsageDescription</key>
-	<string>Playback reads videos from the shared folder on your network.</string>
+	<string>The app talks to the index server on your network and plays videos from the shared folder.</string>
+	<key>NSAppTransportSecurity</key>
+	<dict>
+		<key>NSAllowsLocalNetworking</key>
+		<true/>
+	</dict>
 	<key>UIBackgroundModes</key>
 	<array>
 		<string>audio</string>

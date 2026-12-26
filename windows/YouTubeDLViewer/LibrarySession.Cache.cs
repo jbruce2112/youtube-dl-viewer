@@ -21,75 +21,142 @@ public sealed partial class LibrarySession
         Changed?.Invoke();
     }
 
-    private void OpenIndex(
-        string database,
-        string root,
-        bool useDefault,
-        string databaseName,
-        string storedRoot,
-        string? video,
-        bool persistSettings)
+    private void Connect(string url, string token, string? database, string? video, bool persist)
     {
-        _databasePath = database;
-        if (!File.Exists(database))
+        try
         {
-            if (_snapshot != null && !StartupCache.DirectoryIsReachable(database))
+            var catalog = IndexDirectory.Catalog(url, token);
+            AppDataCatalog.Entry? entry = null;
+            if (!string.IsNullOrEmpty(database))
             {
-                HoldSnapshot(root, useDefault, databaseName, storedRoot, video);
+                entry = catalog.Libraries.FirstOrDefault(item => item.Database == database);
+            }
+
+            if (entry == null && !string.IsNullOrEmpty(video))
+            {
+                var normalized = LibraryPath.Normalize(video);
+                entry = catalog.Libraries.FirstOrDefault(item =>
+                    string.Equals(LibraryPath.Normalize(item.ArchivePath), normalized, StringComparison.OrdinalIgnoreCase));
+                if (entry == null)
+                {
+                    var matches = AppDataStore.Archives(LibraryPath.FolderName(video), catalog).ToList();
+                    if (matches.Count == 1)
+                    {
+                        entry = matches[0];
+                    }
+                    else if (matches.Count > 1)
+                    {
+                        _queue.TryEnqueue(() =>
+                        {
+                            CatalogChoices.Clear();
+                            CatalogChoices.AddRange(matches);
+                            OpenError = "More than one archive uses this folder name. Choose which library to open.";
+                            OpenVisible = true;
+                            Announce();
+                        });
+                        return;
+                    }
+                }
+            }
+
+            if (entry == null && catalog.Libraries.Count == 1)
+            {
+                entry = catalog.Libraries[0];
+            }
+
+            if (entry == null)
+            {
+                _queue.TryEnqueue(() =>
+                {
+                    CatalogChoices.Clear();
+                    CatalogChoices.AddRange(catalog.Libraries);
+                    OpenVisible = true;
+                    OpenError = catalog.Libraries.Count == 0
+                        ? "The index server has no library yet. Add one from the Mac."
+                        : "This server has more than one library. Choose one.";
+                    Announce();
+                });
                 return;
             }
 
-            DropSnapshot();
-            PrepareOpen(video);
-            OpenError = "The saved index is not in that app data folder.";
-            return;
-        }
-
-        try
-        {
-            if (_player.IsActive)
+            var infoClient = new RemoteIndex(url, token, entry.Database);
+            IndexLibraryInfo info;
+            try
             {
-                _player.Stop();
+                info = infoClient.Info();
+            }
+            catch
+            {
+                infoClient.Dispose();
+                throw;
             }
 
-            FinishWatchPersist();
-            _store?.Close();
-            _store = new LibraryStore(database);
+            var key = IndexDirectory.SnapshotKey(url, entry.Database);
+            _queue.TryEnqueue(() => Attach(infoClient, info, key, video, persist));
         }
         catch (Exception ex)
         {
-            FinishWatchPersist();
-            _store?.Close();
-            _store = null;
-            if (_snapshot != null && !StartupCache.DirectoryIsReachable(database))
+            _queue.TryEnqueue(() =>
             {
-                HoldSnapshot(root, useDefault, databaseName, storedRoot, video);
-                return;
-            }
+                _store = null;
+                if (!string.IsNullOrEmpty(database))
+                {
+                    var key = IndexDirectory.SnapshotKey(url, database);
+                    var snapshot = StartupCache.Load(key);
+                    if (snapshot != null)
+                    {
+                        _databasePath = key;
+                        _databaseName = database;
+                        ApplyStartupSnapshot(snapshot);
+                        _indexUnavailable = true;
+                        OpenVisible = false;
+                        _statusBanner = IndexUnavailableBanner;
+                        Announce();
+                        return;
+                    }
+                }
 
-            DropSnapshot();
-            PrepareOpen(video);
-            OpenError = ex.Message;
-            return;
+                OpenVisible = true;
+                OpenError = ex.Message;
+                Announce();
+            });
+        }
+    }
+
+    private void Attach(RemoteIndex remote, IndexLibraryInfo info, string snapshotKey, string? video, bool persist)
+    {
+        if (_player.IsActive)
+        {
+            _player.Stop();
         }
 
+        FinishWatchPersist();
+        _store?.Close();
+        _store = remote;
         _indexUnavailable = false;
-        _appDataRoot = root;
-        _appDataIsDefault = useDefault;
-        _databaseName = databaseName;
-        _storedRoot = storedRoot;
-        _videoFolder = video;
-        ThumbnailImages.LimitConcurrency = !string.IsNullOrEmpty(video) && !IndexDatabase.VolumeIsLocal(video);
-        FolderMissing = string.IsNullOrEmpty(video) || !Directory.Exists(video);
-        if (persistSettings)
+        _databasePath = snapshotKey;
+        _databaseName = info.Database;
+        _storedRoot = info.ArchivePath;
+        _videoFolder = string.IsNullOrEmpty(video) ? _settings.VideoFolder : video;
+        _playbackUrl = info.PlaybackURL;
+        ServerKeyConfigured = info.KeyConfigured;
+        ApiKeyIsSet = info.KeyConfigured;
+        FolderMissing = !string.IsNullOrEmpty(_videoFolder) && !Directory.Exists(_videoFolder);
+        if (persist)
         {
-            _settings.VideoFolder = video;
-            _settings.AppDataRoot = useDefault ? null : root;
-            _settings.DatabaseName = databaseName;
-            _settings.StoredRoot = storedRoot;
+            _settings.VideoFolder = _videoFolder;
+            _settings.IndexServerURL = PendingServerURL ?? _settings.IndexServerURL;
+            _settings.DatabaseName = info.Database;
+            _settings.StoredRoot = info.ArchivePath;
             _settings.Save();
             _collectionTag = null;
             Selection.Clear();
+        }
+
+        var loaded = StartupCache.Load(snapshotKey);
+        if (loaded != null)
+        {
+            ApplyStartupSnapshot(loaded);
         }
 
         OpenVisible = false;
@@ -100,6 +167,11 @@ public sealed partial class LibrarySession
             ApplyStartupSnapshot(_snapshot!);
             ScheduleGroupingRetry();
             Announce();
+            if (_libraryCount == 0 && !_isScanning)
+            {
+                Rescan();
+            }
+
             return;
         }
 
@@ -108,6 +180,10 @@ public sealed partial class LibrarySession
         CaptureSnapshot();
         ScheduleGroupingRetry();
         Announce();
+        if (_libraryCount == 0 && !_isScanning)
+        {
+            Rescan();
+        }
     }
 
     private void HoldSnapshot(string root, bool useDefault, string databaseName, string storedRoot, string? video)
@@ -219,8 +295,8 @@ public sealed partial class LibrarySession
 
         try
         {
-            var size = StartupCache.ByteSize(_databasePath) ?? -1;
-            return _snapshot.Matches(_store.IndexRevision(), size);
+            var revision = _store.IndexRevision();
+            return _snapshot.Matches(revision, revision.Stamp);
         }
         catch (Exception)
         {
@@ -239,15 +315,10 @@ public sealed partial class LibrarySession
         {
             var listed = _store.List("", SearchScope.All).ToList();
             var revision = _store.IndexRevision();
-            if (StartupCache.ByteSize(_databasePath) is not long size)
-            {
-                return;
-            }
-
             var snapshot = new StartupSnapshot
             {
                 Revision = revision,
-                DatabaseSize = size,
+                DatabaseSize = revision.Stamp,
                 Rows = listed,
                 Collections = Collections.ToList(),
                 Scan = _store.ScanInfo(),
@@ -269,16 +340,6 @@ public sealed partial class LibrarySession
 
     private void PatchStartupWatch(string databasePath, string normalizedPath, WatchProgress progress)
     {
-        long? size;
-        try
-        {
-            size = StartupCache.ByteSize(databasePath);
-        }
-        catch (Exception)
-        {
-            size = null;
-        }
-
         lock (_snapshotGate)
         {
             if (_snapshot == null || _databasePath == null
@@ -302,10 +363,7 @@ public sealed partial class LibrarySession
                 _snapshot.Revision = revision with { NewestWatchUpdate = Math.Max(revision.NewestWatchUpdate, UnixSeconds(at)) };
             }
 
-            if (size is long measured)
-            {
-                _snapshot.DatabaseSize = measured;
-            }
+            _snapshot.DatabaseSize = _snapshot.Revision.Stamp;
 
             StartupCache.Save(_snapshot, databasePath);
         }
@@ -371,49 +429,13 @@ public sealed partial class LibrarySession
 
     private void ScheduleGroupingRetry()
     {
-        _groupingRetryTimer?.Stop();
-        _groupingRetryTimer = null;
-        if (_store == null || SecretStore.ApiKey() == null || _groupingRunning || _groupingQuiet || _isScanning)
-        {
-            return;
-        }
-
-        var due = _groupingRetries.DueKeys();
-        if (due.Count > 0)
-        {
-            StartGrouping(announce: false, only: due);
-            return;
-        }
-
-        var wait = _groupingRetries.WaitSeconds();
-        if (wait is not > 0)
-        {
-            return;
-        }
-
-        var timer = new Microsoft.UI.Xaml.DispatcherTimer { Interval = TimeSpan.FromSeconds(wait.Value) };
-        timer.Tick += (_, _) =>
-        {
-            timer.Stop();
-            if (ReferenceEquals(_groupingRetryTimer, timer))
-            {
-                _groupingRetryTimer = null;
-            }
-
-            ScheduleGroupingRetry();
-        };
-        _groupingRetryTimer = timer;
-        timer.Start();
+        StartGrouping(announce: false, only: null);
     }
 
     private void StartGrouping(bool announce, IReadOnlySet<string>? only)
     {
-        if (_store == null || _isScanning || SecretStore.ApiKey() is not string key)
-        {
-            return;
-        }
-
-        if (_groupingRunning)
+        _ = only;
+        if (_store == null || _isScanning || _groupingRunning)
         {
             return;
         }
@@ -434,123 +456,88 @@ public sealed partial class LibrarySession
         }
 
         var store = _store;
-        var onlyCopy = only == null ? null : new HashSet<string>(only, StringComparer.Ordinal);
-        _ = Task.Run(() => RunGrouping(store, key, generation, announce, onlyCopy, cancel.Token));
+        _ = Task.Run(() => WatchGrouping(store, generation, announce, cancel.Token));
     }
 
-    private void FinishGrouping(LibraryStore store, GroupingRun run, int generation, bool announce, bool saved)
+    private void WatchGrouping(RemoteIndex store, int generation, bool announce, CancellationToken cancel)
     {
-        if (Volatile.Read(ref _groupGeneration) != generation)
-        {
-            return;
-        }
-
-        SubjectProgress progress;
         try
         {
-            progress = store.SubjectProgress();
-        }
-        catch (Exception)
-        {
-            progress = new SubjectProgress(0, 0);
-        }
-
-        var note = announce
-            ? SubjectGrouping.FinishedNote(progress.Assigned, progress.Total, run.Deferred.Count)
-            : null;
-        _queue.TryEnqueue(() =>
-        {
-            if (Volatile.Read(ref _groupGeneration) != generation)
-            {
-                return;
-            }
-
-            _groupingQuiet = false;
-            GroupingRunning = false;
             if (announce)
             {
-                GroupingNote = note;
+                store.StartGrouping();
             }
 
-            if (saved)
+            var lastAssigned = -1;
+            while (!cancel.IsCancellationRequested && Volatile.Read(ref _groupGeneration) == generation)
             {
-                CaptureSnapshot();
-            }
-
-            RefreshCollections();
-            Reload();
-            ScheduleGroupingRetry();
-        });
-    }
-
-    private void ForgetGroupedRetries(LibraryStore store, IReadOnlySet<string> due)
-    {
-        var fetchLimit = SubjectGrouping.BatchSize;
-        var seen = new HashSet<string>(StringComparer.Ordinal);
-        while (true)
-        {
-            var queue = store.SubjectQueue(fetchLimit);
-            foreach (var item in queue)
-            {
-                seen.Add(item.Id.ToString(CultureInfo.InvariantCulture));
-            }
-
-            if (queue.Count < fetchLimit)
-            {
-                break;
-            }
-
-            fetchLimit += SubjectGrouping.BatchSize;
-            if (fetchLimit > 4096)
-            {
-                break;
-            }
-        }
-
-        var changed = false;
-        foreach (var key in due)
-        {
-            if (seen.Contains(key))
-            {
-                continue;
-            }
-
-            _groupingRetries.Clear(key);
-            changed = true;
-        }
-
-        if (changed)
-        {
-            _groupingRetries.Write(BackgroundRetryList.DefaultPath);
-        }
-    }
-
-    private List<SubjectCandidate> NextSubjectBatch(LibraryStore store, GroupingRun run, IReadOnlySet<string>? only)
-    {
-        var fetchLimit = SubjectGrouping.BatchSize;
-        while (true)
-        {
-            var queue = store.SubjectQueue(fetchLimit);
-            var pending = queue.Where(item =>
-            {
-                var key = item.Id.ToString(CultureInfo.InvariantCulture);
-                if (run.Deferred.Contains(item.Id) || _groupingRetries.IsWaiting(key))
+                var status = store.GroupingStatus();
+                var changed = status.Assigned != lastAssigned;
+                lastAssigned = status.Assigned;
+                _queue.TryEnqueue(() =>
                 {
-                    return false;
+                    if (Volatile.Read(ref _groupGeneration) != generation)
+                    {
+                        return;
+                    }
+
+                    GroupingRunning = status.Running;
+                    ServerKeyConfigured = status.KeyConfigured;
+                    ApiKeyIsSet = status.KeyConfigured;
+                    if (status.Running)
+                    {
+                        GroupingNote = "Grouping subjects · " + status.Assigned.ToString(CultureInfo.InvariantCulture)
+                            + " of " + status.Total.ToString(CultureInfo.InvariantCulture);
+                    }
+                    else if (!string.IsNullOrEmpty(status.Note))
+                    {
+                        GroupingNote = status.Note;
+                    }
+
+                    if (changed)
+                    {
+                        RefreshCollections();
+                        CaptureSnapshot();
+                        if (_collectionTag != null)
+                        {
+                            Reload();
+                        }
+                    }
+                });
+                if (!status.Running)
+                {
+                    break;
                 }
 
-                return only == null || only.Contains(key);
-            }).Take(run.Limit).ToList();
-            if (pending.Count > 0 || queue.Count < fetchLimit)
-            {
-                return pending;
+                if (cancel.WaitHandle.WaitOne(TimeSpan.FromSeconds(1)))
+                {
+                    return;
+                }
             }
+        }
+        catch (Exception ex)
+        {
+            _queue.TryEnqueue(() =>
+            {
+                if (Volatile.Read(ref _groupGeneration) != generation)
+                {
+                    return;
+                }
 
-            fetchLimit += SubjectGrouping.BatchSize;
-            if (fetchLimit > 4096)
+                GroupingRunning = false;
+                GroupingNote = ex.Message;
+            });
+        }
+        finally
+        {
+            _queue.TryEnqueue(() =>
             {
-                return [];
-            }
+                if (Volatile.Read(ref _groupGeneration) == generation)
+                {
+                    GroupingRunning = false;
+                    _groupingQuiet = false;
+                }
+            });
         }
     }
 

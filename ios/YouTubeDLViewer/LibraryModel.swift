@@ -32,13 +32,7 @@ enum LibrarySort: String, CaseIterable, Identifiable {
 
 enum FolderRequest: String, Identifiable {
     case videos
-    case appData
     var id: String { rawValue }
-}
-
-enum IndexIdentity: Equatable {
-    case local
-    case shared(String)
 }
 
 enum LibraryPresentation {
@@ -57,9 +51,6 @@ final class LibraryModel {
     private enum Key {
         static let libraryPath = "libraryPath"
         static let libraryBookmark = "libraryBookmark"
-        static let appDataPath = "appDataPath"
-        static let appDataBookmark = "appDataBookmark"
-        static let identityPrefix = "indexIdentity."
     }
 
     var rows: [VideoListRow] = []
@@ -87,8 +78,11 @@ final class LibraryModel {
     var lastScan: Date?
     var statusBanner: String?
     var errorMessage: String?
-    var appDataURL: URL
-    var appDataIsDefault: Bool
+    var indexServerURL = ""
+    var indexTokenIsSet = false
+    var indexReady = false
+    var indexConnected = false
+    var serverKeyConfigured = false
     var collections: [VideoCollection] = []
     var collectionTag: String?
     var groupingCompleted = 0
@@ -96,8 +90,6 @@ final class LibraryModel {
     var groupingRunning = false
     var groupingNote: String?
     var groupingDetail: String?
-    var apiKeyIsSet = false
-    var apiKeyFromEnvironment = false
     var smbArchiveRoot = ""
     var smbUsername = ""
     var smbPasswordIsSet = false
@@ -117,7 +109,7 @@ final class LibraryModel {
 
     let player = LibraryPlayer()
 
-    private var store: LibraryStore?
+    private var store: RemoteIndex?
     private var scanGeneration = 0
     private var scanSession: ScanSession?
     private var libraryToken = 0
@@ -126,14 +118,14 @@ final class LibraryModel {
     private var reloadTask: Task<Void, Never>?
     private var lastNoted: [String: WatchProgress] = [:]
     private var mediaAccess: URL?
-    private var appDataAccess: URL?
+    private var startupDatabasePath: String?
+    private var startupSnapshot: StartupSnapshot?
     private var groupingTask: Task<Void, Never>?
     private var groupingToken = 0
     private var groupingSuppressed = false
     private var activePick: FolderRequest?
     private var presentingFolderPicker = false
     private var videoPickToken = 0
-    private var appDataPickToken = 0
     private var setupVideoBookmark: Data?
     private var setupVideoAccessing = false
 
@@ -154,10 +146,8 @@ final class LibraryModel {
         let sortRaw = UserDefaults.standard.string(forKey: "librarySort") ?? LibrarySort.date.rawValue
         sort = LibrarySort(rawValue: sortRaw) ?? .date
         sortAscending = UserDefaults.standard.object(forKey: "librarySortAscending") as? Bool ?? false
-        apiKeyFromEnvironment = APIKeyStore.environmentKey() != nil
-        apiKeyIsSet = APIKeyStore.load() != nil
-        appDataURL = AppDataStore.defaultRoot()
-        appDataIsDefault = true
+        indexServerURL = UserDefaults.standard.string(forKey: IndexSettings.urlKey) ?? ""
+        indexTokenIsSet = IndexSettings.token() != nil
         player.onSample = { path, progress in
             await self.notePlayback(localPath: path, progress: progress)
         }
@@ -253,17 +243,24 @@ final class LibraryModel {
 
     func startup() async {
         guard !didStart else { return }
-        didStart = true
         if let override = Self.libraryOverride() {
-            appDataURL = AppDataStore.defaultRoot()
-            appDataIsDefault = true
-            await openLibrary(override, bookmark: nil, alreadyAccessing: false, forceLocal: true)
-            return
+            adoptMedia(override, bookmark: nil, alreadyAccessing: false)
+        } else if let library = BookmarkStore.resolve(dataKey: Key.libraryBookmark, pathKey: Key.libraryPath) {
+            let accessing = library.startAccessingSecurityScopedResource()
+            adoptMedia(library, bookmark: nil, alreadyAccessing: accessing)
         }
-        restoreAppData()
-        guard let library = BookmarkStore.resolve(dataKey: Key.libraryBookmark, pathKey: Key.libraryPath) else { return }
-        let accessing = library.startAccessingSecurityScopedResource()
-        await openLibrary(library, bookmark: nil, alreadyAccessing: accessing, forceLocal: false)
+        await connect()
+        didStart = true
+    }
+
+    func saveIndexServer(url: String, token: String) {
+        let trimmedURL = url.trimmingCharacters(in: .whitespacesAndNewlines)
+        let typed = token.trimmingCharacters(in: .whitespacesAndNewlines)
+        let kept = typed.isEmpty ? (IndexSettings.token() ?? "") : typed
+        IndexSettings.save(url: trimmedURL, token: kept)
+        indexServerURL = trimmedURL
+        indexTokenIsSet = !kept.isEmpty
+        Task { await connect() }
     }
 
     func beginPick(_ request: FolderRequest) {
@@ -315,44 +312,30 @@ final class LibraryModel {
             if ns.domain == NSCocoaErrorDomain, ns.code == NSUserCancelledError { return }
             errorMessage = error.localizedDescription
         case .success(let urls):
-            guard let url = urls.first, let request else { return }
+            guard let url = urls.first, request != nil else { return }
             let token: Int
-            switch request {
-            case .videos:
-                videoPickToken += 1
-                token = videoPickToken
-                if mediaRoot == nil {
-                    setupFolderStatus = url.path
-                }
-            case .appData:
-                appDataPickToken += 1
-                token = appDataPickToken
+            videoPickToken += 1
+            token = videoPickToken
+            if mediaRoot == nil {
+                setupFolderStatus = url.path
             }
             Task {
                 // Bookmarking a Files-provider folder waits on the file provider, which needs the main thread.
-                // Doing that work here froze the welcome screen, so the app-data button never ran.
+                // Doing that work on the welcome screen can stall it. The video-folder button still uses this picker.
                 let prepared = await Self.preparePickedFolder(url)
-                switch request {
-                case .videos:
-                    guard token == self.videoPickToken else {
-                        if prepared.accessing { url.stopAccessingSecurityScopedResource() }
-                        if self.setupFolderStatus == url.path, self.setupVideoURL == nil {
-                            self.setupFolderStatus = nil
-                        }
-                        return
-                    }
-                    if self.mediaRoot == nil {
+                guard token == self.videoPickToken else {
+                    if prepared.accessing { url.stopAccessingSecurityScopedResource() }
+                    if self.setupFolderStatus == url.path, self.setupVideoURL == nil {
                         self.setupFolderStatus = nil
-                        self.holdSetupVideo(url, bookmark: prepared.bookmark, alreadyAccessing: prepared.accessing)
-                    } else {
-                        await self.openLibrary(url, bookmark: prepared.bookmark, alreadyAccessing: prepared.accessing, forceLocal: false)
                     }
-                case .appData:
-                    guard token == self.appDataPickToken else {
-                        if prepared.accessing { url.stopAccessingSecurityScopedResource() }
-                        return
-                    }
-                    await self.switchAppData(to: url, bookmark: prepared.bookmark, alreadyAccessing: prepared.accessing)
+                    return
+                }
+                if self.indexReady {
+                    self.setupFolderStatus = nil
+                    self.adoptMedia(url, bookmark: prepared.bookmark, alreadyAccessing: prepared.accessing)
+                } else {
+                    self.setupFolderStatus = nil
+                    self.holdSetupVideo(url, bookmark: prepared.bookmark, alreadyAccessing: prepared.accessing)
                 }
             }
         }
@@ -366,15 +349,15 @@ final class LibraryModel {
         }.value
     }
 
-    /// Opens the library with the video folder held on the first screen.
-    func openSetupLibrary() async {
+    /// Keeps a video folder chosen on the welcome screen. Playback uses it when the file is on this device.
+    func adoptSetupVideo() {
         guard let url = setupVideoURL else { return }
         let bookmark = setupVideoBookmark
         let accessing = setupVideoAccessing
         setupVideoURL = nil
         setupVideoBookmark = nil
         setupVideoAccessing = false
-        await openLibrary(url, bookmark: bookmark, alreadyAccessing: accessing, forceLocal: false)
+        adoptMedia(url, bookmark: bookmark, alreadyAccessing: accessing)
     }
 
     private func holdSetupVideo(_ url: URL, bookmark: Data?, alreadyAccessing: Bool) {
@@ -392,23 +375,17 @@ final class LibraryModel {
         setupVideoBookmark = bookmark
     }
 
-    func chooseIdentity(_ identity: IndexIdentity) async {
-        guard let mediaRoot else { return }
-        await finishOpen(mediaRoot, identity: identity, remember: true)
-    }
-
-    func useIdentity(_ identity: IndexIdentity) async {
-        guard let mediaRoot else { return }
+    func chooseLibrary(_ entry: AppDataCatalog.Entry) async {
         guard !isScanning else {
-            errorMessage = "Wait until the scan finishes before changing the index."
+            errorMessage = "Wait until the scan finishes before changing the library."
             return
         }
         await prepareForNewLibrary()
-        await finishOpen(mediaRoot, identity: identity, remember: true)
+        await openRemote(entry)
     }
 
     func rescan() {
-        guard let mediaRoot, store != nil, !isScanning else { return }
+        guard store != nil, !isScanning else { return }
         stopSubjectGrouping(suppress: groupingSuppressed)
         scanGeneration += 1
         let generation = scanGeneration
@@ -419,12 +396,17 @@ final class LibraryModel {
         statusBanner = nil
         let started = Date()
         Task {
-            await self.performScan(folder: mediaRoot, generation: generation, session: session, started: started)
+            await self.performScan(generation: generation, started: started)
         }
     }
 
     func stopScan() {
         scanSession?.cancel()
+        scanGeneration += 1
+        isScanning = false
+        scanProgress = nil
+        let store = store
+        Task { try? await store?.stopRescan() }
     }
 
     func searchChanged() {
@@ -615,9 +597,11 @@ final class LibraryModel {
     }
 
     func refreshSuggestedPlayback() {
-        guard let mediaRoot else { return }
-        if let matches = try? loadMatches(for: mediaRoot) {
-            catalogMatches = matches
+        guard let base = IndexSettings.url(), let token = IndexSettings.token() else { return }
+        Task {
+            if let catalog = try? await IndexDirectory.catalog(baseURL: base, token: token) {
+                self.catalogMatches = catalog.libraries
+            }
         }
     }
 
@@ -664,7 +648,7 @@ final class LibraryModel {
         player.checkpoint()
         Task {
             try? await Task.sleep(for: .milliseconds(500))
-            try? await store?.flush()
+            await store?.flush()
         }
     }
 
@@ -785,28 +769,6 @@ final class LibraryModel {
         return URL(string: raw)
     }
 
-    func saveAPIKey(_ raw: String) {
-        do {
-            try APIKeyStore.save(raw)
-            apiKeyIsSet = APIKeyStore.load() != nil
-            apiKeyFromEnvironment = APIKeyStore.environmentKey() != nil
-            guard apiKeyIsSet else { return }
-            groupingNote = nil
-            groupSubjectsNow()
-        } catch {
-            errorMessage = "Couldn't save the API key. \(error.localizedDescription)"
-        }
-    }
-
-    func removeAPIKey() {
-        APIKeyStore.removeFile()
-        apiKeyIsSet = APIKeyStore.load() != nil
-        apiKeyFromEnvironment = APIKeyStore.environmentKey() != nil
-        guard !apiKeyIsSet else { return }
-        stopSubjectGrouping(suppress: true)
-        groupingNote = "Add an xAI API key in Settings to group videos by subject."
-    }
-
     func groupSubjectsNow() {
         groupingSuppressed = false
         startSubjectGrouping()
@@ -814,99 +776,119 @@ final class LibraryModel {
 
     func stopGroupingSubjects() {
         stopSubjectGrouping(suppress: true)
-        groupingNote = "Grouping stopped. Subjects already saved stay in the app data folder."
+        groupingNote = "Grouping stopped. Subjects already saved stay on the index server."
+        let store = store
+        Task { try? await store?.stopGrouping() }
     }
 
-    func switchAppData(to url: URL, bookmark: Data?, alreadyAccessing: Bool) async {
-        guard !isScanning else {
-            errorMessage = "Wait until the scan finishes before changing the app data folder."
-            if alreadyAccessing { url.stopAccessingSecurityScopedResource() }
+    private func connect() async {
+        await prepareForNewLibrary()
+        adoptSetupVideo()
+        guard let base = IndexSettings.url(), let token = IndexSettings.token() else {
+            indexReady = false
+            indexConnected = false
+            statusBanner = "Add the index server in Settings."
             return
         }
-        let chosen = LibraryPath.normalize(url.path)
-        if let videos = mediaRoot ?? setupVideoURL {
-            let archive = LibraryPath.normalize(videos.path)
-            if chosen == archive || chosen.hasPrefix(archive + "/") {
-                errorMessage = "Choose a folder that is not inside the video archive."
-                if alreadyAccessing { url.stopAccessingSecurityScopedResource() }
+        indexServerURL = base.absoluteString
+        let savedDatabase = UserDefaults.standard.string(forKey: IndexSettings.databaseKey)
+        do {
+            let catalog = try await IndexDirectory.catalog(baseURL: base, token: token)
+            catalogMatches = catalog.libraries
+            if let savedDatabase, let match = catalog.libraries.first(where: { $0.database == savedDatabase }) {
+                await openRemote(match)
+            } else if catalog.libraries.count == 1, let only = catalog.libraries.first {
+                await openRemote(only)
+            } else if catalog.libraries.isEmpty {
+                indexReady = false
+                indexConnected = false
+                statusBanner = "The index server has no library yet. Add one from the Mac."
+            } else {
+                identityChoices = catalog.libraries
+                indexReady = false
+                indexConnected = false
+            }
+        } catch {
+            await showOfflineSnapshot(base: base, database: savedDatabase, error: error)
+        }
+    }
+
+    private func openRemote(_ entry: AppDataCatalog.Entry) async {
+        identityChoices = nil
+        guard let base = IndexSettings.url(), let token = IndexSettings.token() else {
+            indexReady = false
+            indexConnected = false
+            statusBanner = "Add the index server in Settings."
+            return
+        }
+        UserDefaults.standard.set(entry.database, forKey: IndexSettings.databaseKey)
+        let snapshotKey = IndexSettings.snapshotKey(base: base, database: entry.database)
+        startupDatabasePath = snapshotKey
+        if let snapshot = StartupCache.load(databasePath: snapshotKey) {
+            applyStartupSnapshot(snapshot)
+        }
+        let remote = RemoteIndex(baseURL: base, token: token, database: entry.database)
+        store = remote
+        do {
+            let info = try await remote.info()
+            indexRoot = info.archivePath
+            sharedArchivePath = info.archivePath
+            serverKeyConfigured = info.keyConfigured
+            if !catalogMatches.contains(where: { $0.database == info.database }) {
+                catalogMatches.append(
+                    AppDataCatalog.Entry(
+                        archivePath: info.archivePath,
+                        database: info.database,
+                        playbackURL: info.playbackURL
+                    )
+                )
+            }
+            indexConnected = true
+            indexReady = true
+            folderMissing = mediaRoot.map { !FileManager.default.isReadableFile(atPath: $0.path) } ?? false
+        } catch {
+            store = nil
+            indexConnected = false
+            await showOfflineSnapshot(base: base, database: entry.database, error: error)
+            return
+        }
+        if await startupSnapshotIsCurrent() {
+            startSubjectGrouping()
+            if libraryCount == 0, !isScanning { rescan() }
+            return
+        }
+        await reloadAndWait()
+        await refreshCollections()
+        await captureStartupSnapshot()
+        startSubjectGrouping()
+        if libraryCount == 0, !isScanning { rescan() }
+    }
+
+    private func showOfflineSnapshot(base: URL, database: String?, error: Error) async {
+        store = nil
+        indexConnected = false
+        if let database {
+            let key = IndexSettings.snapshotKey(base: base, database: database)
+            if let snapshot = StartupCache.load(databasePath: key) {
+                startupDatabasePath = key
+                applyStartupSnapshot(snapshot)
+                if let root = snapshot.scan.rootPath, !root.isEmpty {
+                    indexRoot = root
+                    sharedArchivePath = root
+                }
+                indexReady = true
+                statusBanner = "The index server isn't available. Showing the library from the last time it opened. Changes from this session are not saved."
                 return
             }
         }
-        if chosen == LibraryPath.normalize(AppDataStore.defaultRoot().path) {
-            if alreadyAccessing { url.stopAccessingSecurityScopedResource() }
-            await useDeviceAppData()
-            return
-        }
-        if chosen == LibraryPath.normalize(appDataURL.path) {
-            if alreadyAccessing { url.stopAccessingSecurityScopedResource() }
-            return
-        }
-        let copy: AppDataCopy
-        do {
-            await prepareForNewLibrary()
-            let source = appDataURL
-            copy = try await Task.detached {
-                try AppDataStore.copyMissingLibraries(from: source, to: url)
-            }.value
-        } catch {
-            errorMessage = "Couldn't copy the index to that folder. \(error.localizedDescription)"
-            if let mediaRoot, let indexRoot {
-                let identity: IndexIdentity = sharedArchivePath == nil ? .local : .shared(indexRoot)
-                await finishOpen(mediaRoot, identity: identity, remember: false)
-            }
-            return
-        }
-        appDataAccess?.stopAccessingSecurityScopedResource()
-        if alreadyAccessing || url.startAccessingSecurityScopedResource() {
-            appDataAccess = url
-        }
-        if let bookmark {
-            UserDefaults.standard.set(bookmark, forKey: Key.appDataBookmark)
-        }
-        UserDefaults.standard.set(chosen, forKey: Key.appDataPath)
-        appDataURL = url
-        appDataIsDefault = false
-        let notice: String
-        if copy.copied > 0 {
-            let label = copy.copied == 1 ? "index" : "indexes"
-            notice = "App data folder updated. Copied \(copy.copied) \(label) that folder did not already have."
-        } else if copy.kept > 0 {
-            notice = "App data folder updated. An index already there was left as it is."
-        } else {
-            notice = "App data folder updated."
-        }
-        if let mediaRoot {
-            await openResolved(mediaRoot, forceLocal: false)
-        }
-        if store != nil {
-            statusBanner = notice
-        }
+        indexReady = false
+        rows = []
+        libraryCount = 0
+        errorMessage = error.localizedDescription
+        statusBanner = error.localizedDescription
     }
 
-    func useDeviceAppData() async {
-        guard !isScanning else {
-            errorMessage = "Wait until the scan finishes before changing the app data folder."
-            return
-        }
-        await prepareForNewLibrary()
-        appDataAccess?.stopAccessingSecurityScopedResource()
-        appDataAccess = nil
-        UserDefaults.standard.removeObject(forKey: Key.appDataPath)
-        UserDefaults.standard.removeObject(forKey: Key.appDataBookmark)
-        appDataURL = AppDataStore.defaultRoot()
-        appDataIsDefault = true
-        if let mediaRoot {
-            await openResolved(mediaRoot, forceLocal: false)
-        }
-        if store != nil {
-            statusBanner = "Using the index stored on this iPhone. Progress saved only in the other folder stays there."
-        }
-    }
-
-    private func openLibrary(_ url: URL, bookmark: Data?, alreadyAccessing: Bool, forceLocal: Bool) async {
-        await prepareForNewLibrary()
-        // URL is a struct, so a second pick of the same folder is a new value with the same path.
-        // Drop the extra security scope when we already hold that folder.
+    private func adoptMedia(_ url: URL, bookmark: Data?, alreadyAccessing: Bool) {
         if mediaAccess == url {
             if alreadyAccessing {
                 url.stopAccessingSecurityScopedResource()
@@ -919,98 +901,14 @@ final class LibraryModel {
             mediaAccess = url
         }
         mediaRoot = url
+        folderMissing = !FileManager.default.isReadableFile(atPath: url.path)
         if let bookmark {
             UserDefaults.standard.set(bookmark, forKey: Key.libraryBookmark)
             UserDefaults.standard.set(LibraryPath.normalize(url.path), forKey: Key.libraryPath)
         }
-        await openResolved(url, forceLocal: forceLocal)
     }
 
-    private func openResolved(_ folder: URL, forceLocal: Bool) async {
-        let identity: IndexIdentity
-        do {
-            guard let decided = try decideIdentity(for: folder, forceLocal: forceLocal) else { return }
-            identity = decided
-        } catch {
-            errorMessage = error.localizedDescription
-            statusBanner = error.localizedDescription
-            return
-        }
-        await finishOpen(folder, identity: identity, remember: !forceLocal)
-    }
-
-    private func decideIdentity(for folder: URL, forceLocal: Bool) throws -> IndexIdentity? {
-        if forceLocal {
-            catalogMatches = []
-            return .local
-        }
-        catalogMatches = try loadMatches(for: folder)
-        if let saved = savedIdentity(for: folder) {
-            if saved == "local" { return .local }
-            let normalized = LibraryPath.normalize(saved)
-            if catalogMatches.contains(where: { LibraryPath.normalize($0.archivePath) == normalized }) {
-                return .shared(normalized)
-            }
-        }
-        if catalogMatches.count == 1 {
-            return .shared(LibraryPath.normalize(catalogMatches[0].archivePath))
-        }
-        if catalogMatches.isEmpty { return .local }
-        identityChoices = catalogMatches
-        return nil
-    }
-
-    private func finishOpen(_ folder: URL, identity: IndexIdentity, remember: Bool) async {
-        identityChoices = nil
-        if remember {
-            storeIdentity(identity, for: folder)
-        }
-        let root: String
-        switch identity {
-        case .local:
-            root = LibraryPath.normalize(folder.path)
-            sharedArchivePath = nil
-        case .shared(let path):
-            root = LibraryPath.normalize(path)
-            sharedArchivePath = root
-        }
-        indexRoot = root
-        folderMissing = !FileManager.default.isReadableFile(atPath: folder.path)
-        groupingSuppressed = false
-        do {
-            let database = try AppDataStore.databasePath(
-                archivePath: root,
-                root: appDataURL,
-                createRoot: appDataIsDefault
-            )
-            store = try LibraryStore(path: database)
-            if case .shared = identity {
-                // The entry is already in the shared catalog. Rewriting it from a cached copy can drop playbackURL.
-                let listed = catalogMatches.contains { LibraryPath.normalize($0.archivePath) == root }
-                if !listed {
-                    try? AppDataStore.record(archivePath: root, root: appDataURL, createRoot: appDataIsDefault)
-                }
-            } else if appDataIsDefault {
-                try? AppDataStore.record(archivePath: root, root: appDataURL, createRoot: true)
-            }
-        } catch {
-            errorMessage = error.localizedDescription
-            statusBanner = error.localizedDescription
-            return
-        }
-        if folderMissing {
-            statusBanner = "The video folder isn't available. Connect the drive, or choose the folder again."
-        }
-        await reloadAndWait()
-        if libraryCount == 0, !folderMissing, !isScanning {
-            rescan()
-        } else {
-            startSubjectGrouping()
-            Task { await self.refreshCollections() }
-        }
-    }
-
-    private func performScan(folder: URL, generation: Int, session: ScanSession, started: Date) async {
+    private func performScan(generation: Int, started: Date) async {
         defer {
             if self.scanGeneration == generation {
                 self.isScanning = false
@@ -1018,28 +916,32 @@ final class LibraryModel {
                 self.startSubjectGrouping()
             }
         }
-        guard let store, let indexRoot else { return }
+        guard let store else { return }
         let includeSubfolders = UserDefaults.standard.object(forKey: "includeSubfolders") as? Bool ?? true
         do {
-            let summary = try await LibraryScanner.scan(
-                root: folder,
-                includeSubfolders: includeSubfolders,
-                store: store,
-                session: session,
-                storedRoot: indexRoot,
-                progress: { progress in
-                    Task { @MainActor in
-                        self.consume(progress, generation: generation)
-                    }
+            _ = try await store.startRescan(includeSubfolders: includeSubfolders)
+            while scanGeneration == generation {
+                let status = try await store.rescanStatus()
+                guard scanGeneration == generation else { return }
+                if let progress = status.progress {
+                    consume(progress, generation: generation)
                 }
-            )
-            guard scanGeneration == generation else { return }
-            statusBanner = Self.banner(for: summary, started: started)
-            await reloadAndWait()
-            guard scanGeneration == generation else { return }
-            await refreshCollections()
-            if let selectedID {
-                await loadDetail(id: selectedID)
+                if !status.running {
+                    if let message = status.error, !message.isEmpty {
+                        errorMessage = message
+                    } else if let summary = status.summary {
+                        statusBanner = Self.banner(for: summary, started: started)
+                    }
+                    await reloadAndWait()
+                    guard scanGeneration == generation else { return }
+                    await refreshCollections()
+                    await captureStartupSnapshot()
+                    if let selectedID {
+                        await loadDetail(id: selectedID)
+                    }
+                    return
+                }
+                try await Task.sleep(nanoseconds: 400_000_000)
             }
         } catch {
             guard scanGeneration == generation else { return }
@@ -1218,9 +1120,14 @@ final class LibraryModel {
     }
 
     private func notePlayback(localPath: String, progress: WatchProgress) async {
-        guard let store, let mediaRoot, let indexRoot else { return }
-        let stored = LibraryPath.indexedPath(localPath: localPath, readRoot: mediaRoot.path, storedRoot: indexRoot)
-            ?? LibraryPath.normalize(localPath)
+        guard let store, let indexRoot else { return }
+        let stored: String
+        if let mediaRoot {
+            stored = LibraryPath.indexedPath(localPath: localPath, readRoot: mediaRoot.path, storedRoot: indexRoot)
+                ?? LibraryPath.normalize(localPath)
+        } else {
+            stored = LibraryPath.normalize(localPath)
+        }
         let normalized = LibraryPath.normalize(stored)
         do {
             guard try await store.videoID(forPath: normalized) != nil else { return }
@@ -1262,9 +1169,9 @@ final class LibraryModel {
     }
 
     private func startSubjectGrouping() {
-        guard !groupingSuppressed, groupingTask == nil, !isScanning, mediaRoot != nil, store != nil else { return }
+        guard !groupingSuppressed, groupingTask == nil, !isScanning, store != nil else { return }
         let token = groupingToken
-        groupingTask = Task { await self.runSubjectGrouping(token: token) }
+        groupingTask = Task { await self.watchGrouping(token: token) }
     }
 
     private func stopSubjectGrouping(suppress: Bool) {
@@ -1275,7 +1182,7 @@ final class LibraryModel {
         groupingRunning = false
     }
 
-    private func runSubjectGrouping(token: Int) async {
+    private func watchGrouping(token: Int) async {
         defer {
             if token == groupingToken {
                 groupingRunning = false
@@ -1283,157 +1190,88 @@ final class LibraryModel {
             }
         }
         guard let store else { return }
-        guard APIKeyStore.load() != nil else {
-            apiKeyIsSet = false
-            groupingNote = "Add an xAI API key in Settings to group videos by subject."
+        var lastAssigned = -1
+        do {
+            _ = try await store.startGrouping()
+            while !Task.isCancelled && token == groupingToken {
+                let status = try await store.groupingStatus()
+                guard token == groupingToken else { return }
+                groupingRunning = status.running
+                groupingCompleted = status.assigned
+                groupingTotal = status.total
+                groupingNote = status.note
+                groupingDetail = status.detail
+                serverKeyConfigured = status.keyConfigured
+                if status.assigned != lastAssigned {
+                    lastAssigned = status.assigned
+                    await refreshCollections()
+                    await captureStartupSnapshot()
+                }
+                if !status.running { break }
+                try await Task.sleep(nanoseconds: 1_000_000_000)
+            }
+        } catch {
+            guard token == groupingToken else { return }
+            groupingNote = error.localizedDescription
+            groupingDetail = nil
+        }
+    }
+
+    private func applyStartupSnapshot(_ snapshot: StartupSnapshot) {
+        startupSnapshot = snapshot
+        libraryCount = snapshot.revision.videoCount
+        favoriteCount = snapshot.revision.favoriteCount
+        recentCount = snapshot.revision.recentCount
+        lastScan = snapshot.scan.finishedAt
+        collections = snapshot.collections
+        let searching = !searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        guard let listed = snapshot.displayedRows(
+            watch: watchFilter,
+            favoritesOnly: favoritesOnly,
+            recentOnly: recentOnly,
+            searching: searching,
+            collection: collectionTag
+        ) else { return }
+        rows = listed
+        applySort()
+    }
+
+    private func startupSnapshotIsCurrent() async -> Bool {
+        guard let store, startupDatabasePath != nil, let startupSnapshot else { return false }
+        let searching = !searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        guard startupSnapshot.displayedRows(
+            watch: watchFilter,
+            favoritesOnly: favoritesOnly,
+            recentOnly: recentOnly,
+            searching: searching,
+            collection: collectionTag
+        ) != nil else { return false }
+        do {
+            let revision = try await store.indexRevision()
+            return startupSnapshot.matches(revision: revision, databaseSize: revision.stamp)
+        } catch {
+            return false
+        }
+    }
+
+    private func captureStartupSnapshot() async {
+        guard let store, let startupDatabasePath else { return }
+        do {
+            let listed = try await store.list(matching: "", scope: .all)
+            let revision = try await store.indexRevision()
+            let info = try await store.scanInfo()
+            let snapshot = StartupSnapshot(
+                revision: revision,
+                databaseSize: revision.stamp,
+                rows: listed,
+                collections: collections,
+                scan: info
+            )
+            startupSnapshot = snapshot
+            await StartupCache.save(snapshot, databasePath: startupDatabasePath)
+        } catch {
             return
         }
-        apiKeyIsSet = true
-        groupingRunning = true
-        groupingNote = nil
-        groupingDetail = nil
-        var run = GroupingRun()
-        while !Task.isCancelled && token == groupingToken {
-            if let progress = try? await store.subjectProgress() {
-                groupingCompleted = progress.assigned
-                groupingTotal = progress.total
-            }
-            let batch: [SubjectCandidate]
-            do {
-                batch = try await nextSubjectBatch(run)
-            } catch {
-                groupingNote = error.localizedDescription
-                groupingDetail = nil
-                return
-            }
-            if batch.isEmpty { break }
-            let names = (try? await store.knownSubjectNames(limit: 120)) ?? []
-            let body: Data
-            do {
-                body = try SubjectGrouping.requestBody(videos: batch, existingSubjects: names)
-            } catch {
-                groupingNote = error.localizedDescription
-                groupingDetail = nil
-                return
-            }
-            guard let key = APIKeyStore.load() else {
-                apiKeyIsSet = false
-                groupingNote = "Add an xAI API key in Settings to group videos by subject."
-                groupingDetail = nil
-                return
-            }
-            let outcome = await SubjectGrouper.complete(apiKey: key, body: body)
-            if Task.isCancelled || token != groupingToken { return }
-            let matched: [SubjectAssignment]
-            let busy: Bool
-            switch outcome {
-            case .assignments(let text):
-                let ids = Set(batch.map(\.id))
-                matched = SubjectGrouping.assignments(in: text).filter { ids.contains($0.id) }
-                busy = false
-                if !matched.isEmpty {
-                    do {
-                        try await store.saveSubjectAssignments(matched, candidates: batch)
-                        await refreshCollections()
-                        if collectionTag != nil { scheduleReload() }
-                    } catch {
-                        groupingNote = error.localizedDescription
-                        groupingDetail = nil
-                        return
-                    }
-                }
-            case .busy(let message):
-                matched = []
-                busy = true
-                groupingDetail = message
-            case .unauthorized:
-                groupingNote = "The xAI API key was rejected. Check it in Settings."
-                groupingDetail = nil
-                return
-            case .failed(let message):
-                if message == "Grouping stopped." { return }
-                groupingNote = "Grouping paused. \(message) Subjects already saved stay in the app data folder."
-                groupingDetail = nil
-                return
-            }
-            if run.record(batchIDs: batch.map(\.id), matched: matched.count, busy: busy) == .retry {
-                if !busy {
-                    groupingDetail = "The xAI API returned no subject list. Trying again."
-                }
-                do {
-                    try await Task.sleep(for: .seconds(max(run.waitSeconds, 1)))
-                } catch {
-                    return
-                }
-            } else {
-                groupingDetail = nil
-            }
-        }
-        guard token == groupingToken else { return }
-        if let progress = try? await store.subjectProgress() {
-            groupingCompleted = progress.assigned
-            groupingTotal = progress.total
-        }
-        groupingDetail = nil
-        groupingNote = SubjectGrouping.finishedNote(
-            assigned: groupingCompleted,
-            total: groupingTotal,
-            deferred: run.deferred.count
-        )
-    }
-
-    private func nextSubjectBatch(_ run: GroupingRun) async throws -> [SubjectCandidate] {
-        guard let store else { return [] }
-        var fetchLimit = SubjectGrouping.batchSize
-        while true {
-            let queue = try await store.subjectQueue(limit: fetchLimit)
-            let pending = queue.filter { !run.deferred.contains($0.id) }
-            if !pending.isEmpty || queue.count < fetchLimit {
-                return Array(pending.prefix(run.limit))
-            }
-            fetchLimit += SubjectGrouping.batchSize
-            if fetchLimit > 4_096 { return [] }
-        }
-    }
-
-    private func loadMatches(for folder: URL) throws -> [AppDataCatalog.Entry] {
-        guard let catalog = try AppDataStore.loadCatalog(root: appDataURL) else { return [] }
-        return AppDataStore.archives(matchingFolderName: folder.lastPathComponent, in: catalog)
-    }
-
-    private func savedIdentity(for folder: URL) -> String? {
-        UserDefaults.standard.string(forKey: Key.identityPrefix + LibraryPath.normalize(folder.path))
-    }
-
-    private func storeIdentity(_ identity: IndexIdentity, for folder: URL) {
-        let value: String
-        switch identity {
-        case .local:
-            value = "local"
-        case .shared(let path):
-            value = LibraryPath.normalize(path)
-        }
-        UserDefaults.standard.set(value, forKey: Key.identityPrefix + LibraryPath.normalize(folder.path))
-    }
-
-    private func restoreAppData() {
-        guard let saved = BookmarkStore.resolve(dataKey: Key.appDataBookmark, pathKey: Key.appDataPath) else {
-            appDataURL = AppDataStore.defaultRoot()
-            appDataIsDefault = true
-            return
-        }
-        _ = saved.startAccessingSecurityScopedResource()
-        appDataAccess = saved
-        appDataURL = saved
-        appDataIsDefault = LibraryPath.normalize(saved.path) == LibraryPath.normalize(AppDataStore.defaultRoot().path)
-    }
-
-    private static func libraryOverride() -> URL? {
-        let arguments = CommandLine.arguments
-        guard let index = arguments.firstIndex(of: "--library"), index + 1 < arguments.count else { return nil }
-        let path = arguments[index + 1]
-        guard !path.isEmpty else { return nil }
-        return URL(fileURLWithPath: path, isDirectory: true)
     }
 
     private static func banner(for summary: ScanSummary, started: Date) -> String {
@@ -1447,5 +1285,18 @@ final class LibraryModel {
         }
         let removed = Format.decimal(Int64(summary.removed))
         return "Scan finished in \(elapsed) · \(updated) updated · \(removed) removed"
+    }
+
+    /// The video folder for this launch. The catalog still comes from the index server.
+    private static func libraryOverride() -> URL? {
+        let args = CommandLine.arguments
+        if let flag = args.firstIndex(of: "--library"), flag + 1 < args.count {
+            let expanded = (args[flag + 1] as NSString).expandingTildeInPath
+            return URL(fileURLWithPath: expanded)
+        }
+        if let env = ProcessInfo.processInfo.environment["YTVIEWER_LIBRARY"], !env.isEmpty {
+            return URL(fileURLWithPath: (env as NSString).expandingTildeInPath)
+        }
+        return nil
     }
 }

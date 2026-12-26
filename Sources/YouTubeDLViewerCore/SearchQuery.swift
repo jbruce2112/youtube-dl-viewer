@@ -1,6 +1,6 @@
 import Foundation
 
-public enum SearchScope: String, CaseIterable, Sendable, Hashable {
+public enum SearchScope: String, CaseIterable, Sendable, Hashable, Codable {
     case all
     case filename
     case metadata

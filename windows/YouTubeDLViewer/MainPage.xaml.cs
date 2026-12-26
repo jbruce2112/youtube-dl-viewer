@@ -139,12 +139,10 @@ public sealed partial class MainPage : Page
         OpenPanel.Visibility = _session.OpenVisible ? Visibility.Visible : Visibility.Collapsed;
         Browser.Visibility = _session.OpenVisible ? Visibility.Collapsed : Visibility.Visible;
         VideoFolderBox.Text = _session.PendingVideoFolder ?? _session.VideoFolder ?? "";
-        SetChecked(DefaultDataRadio, _session.PendingUseDefault);
-        SetChecked(CustomDataRadio, !_session.PendingUseDefault);
-        AppDataBox.Text = _session.PendingUseDefault
-            ? AppDataStore.DefaultRoot()
-            : _session.PendingAppData ?? "";
-        AppDataBrowse.IsEnabled = !_session.PendingUseDefault;
+        if (string.IsNullOrEmpty(ServerUrlBox.Text))
+        {
+            ServerUrlBox.Text = _session.PendingServerURL ?? "";
+        }
         var catalog = string.Join("\n", _session.CatalogChoices.Select(entry => entry.ArchivePath));
         if (_catalogSignature != catalog)
         {
@@ -841,7 +839,10 @@ public sealed partial class MainPage : Page
 
     private void Open_Click(object sender, RoutedEventArgs e)
     {
+        _session.PendingServerURL = ServerUrlBox.Text;
+        _session.PendingToken = ServerTokenBox.Password;
         _session.ConfirmOpen();
+        ServerTokenBox.Password = "";
         Refresh();
     }
 
@@ -1215,7 +1216,8 @@ public sealed partial class MainPage : Page
     private async void Settings_Click(object sender, RoutedEventArgs e)
     {
         var include = new ToggleSwitch { Header = "Include subfolders", IsOn = _session.IncludeSubfolders };
-        var api = new PasswordBox { Header = "xAI API key", PlaceholderText = _session.ApiKeyIsSet ? "A key is saved" : "Paste a key" };
+        var server = new TextBox { Header = "Index server", Text = _session.PendingServerURL ?? "", PlaceholderText = "http://server:8765" };
+        var token = new PasswordBox { Header = "Access token", PlaceholderText = "Leave blank to keep the saved token" };
         var user = new TextBox { Header = "SMB username", Text = _session.SmbUser };
         var password = new PasswordBox { Header = "SMB password", PlaceholderText = "Leave blank to keep the saved password" };
         var after = 0;
@@ -1228,37 +1230,16 @@ public sealed partial class MainPage : Page
             after = 1;
             dialog?.Hide();
         }));
-        panel.Children.Add(new TextBlock { Text = "App data", FontWeight = Microsoft.UI.Text.FontWeights.SemiBold });
-        panel.Children.Add(new TextBlock { Text = _session.AppDataDisplay, TextWrapping = TextWrapping.Wrap });
-        panel.Children.Add(MakeButton("Show in File Explorer", () => _session.RevealAppData()));
-        panel.Children.Add(MakeButton("Choose app data folder…", () =>
-        {
-            after = 2;
-            dialog?.Hide();
-        }));
-        panel.Children.Add(MakeButton("Use the index on this PC", () =>
-        {
-            after = 3;
-            dialog?.Hide();
-        }));
+        panel.Children.Add(server);
+        panel.Children.Add(token);
         panel.Children.Add(new TextBlock
         {
-            Text = "An index already in the folder you choose is kept. This PC's index is copied only when that folder does not have one yet.",
+            Text = "The catalog, watch progress, and subjects live on the index server. The token stays on this PC. The xAI API key stays on the server. Leave the token blank to keep the one already saved.",
             TextWrapping = TextWrapping.Wrap,
             Opacity = 0.75,
         });
         panel.Children.Add(include);
         panel.Children.Add(new TextBlock { Text = "Applies the next time you rescan.", Opacity = 0.7 });
-        panel.Children.Add(api);
-        panel.Children.Add(MakeButton("Remove saved API key", () => _session.RemoveApiKey()));
-        panel.Children.Add(new TextBlock
-        {
-            Text = _session.ApiKeyFromEnvironment
-                ? "XAI_API_KEY in the environment is used instead of the saved key. Grouping calls xAI only when you ask, and only while the Mac and the phone are not grouping."
-                : "The key stays in Credential Manager on this PC. It is never written into the index. Group only while the Mac and the phone are not grouping.",
-            TextWrapping = TextWrapping.Wrap,
-            Opacity = 0.75,
-        });
         panel.Children.Add(user);
         panel.Children.Add(password);
         panel.Children.Add(new TextBlock
@@ -1281,11 +1262,13 @@ public sealed partial class MainPage : Page
         _session.SaveIncludeSubfolders();
         if (result == ContentDialogResult.Primary)
         {
-            if (!string.IsNullOrWhiteSpace(api.Password))
+            _session.PendingServerURL = server.Text;
+            if (!string.IsNullOrWhiteSpace(token.Password))
             {
-                _session.SaveApiKey(api.Password);
+                _session.PendingToken = token.Password;
             }
 
+            _session.ConfirmOpen();
             if (!string.IsNullOrWhiteSpace(user.Text))
             {
                 _session.SaveShare(user.Text, string.IsNullOrEmpty(password.Password) ? null : password.Password);
@@ -1299,14 +1282,6 @@ public sealed partial class MainPage : Page
         if (after == 1)
         {
             _session.PrepareOpen(_session.VideoFolder);
-        }
-        else if (after == 2)
-        {
-            await _session.ChangeAppDataAsync(WindowHandle);
-        }
-        else if (after == 3)
-        {
-            await _session.UseLocalAppDataAsync();
         }
 
         Refresh();

@@ -2,7 +2,7 @@ import CoreFoundation
 import Foundation
 
 /// One saved top-level YouTube comment. Keyed by the YouTube id, so it outlives the video file.
-public struct SavedComment: Identifiable, Equatable, Sendable {
+public struct SavedComment: Identifiable, Equatable, Sendable, Codable {
     public var id: String
     public var author: String
     public var text: String
@@ -18,7 +18,7 @@ public struct SavedComment: Identifiable, Equatable, Sendable {
     }
 }
 
-public struct CommentArchiveEntry: Identifiable, Equatable, Sendable {
+public struct CommentArchiveEntry: Identifiable, Equatable, Sendable, Codable {
     public var id: String
     public var title: String
     public var channel: String
@@ -34,7 +34,7 @@ public struct CommentArchiveEntry: Identifiable, Equatable, Sendable {
     }
 }
 
-public struct CommentFetchTarget: Equatable, Sendable {
+public struct CommentFetchTarget: Equatable, Sendable, Codable {
     public var youtubeID: String
     public var title: String
     public var channel: String

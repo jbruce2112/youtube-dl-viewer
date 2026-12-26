@@ -1,5 +1,9 @@
 import Foundation
+#if os(Linux)
+import CSQLite3
+#else
 import SQLite3
+#endif
 
 public struct StoreError: LocalizedError, Sendable {
     public var message: String
@@ -162,6 +166,7 @@ final class SQLiteConnection: @unchecked Sendable {
     }
 
     private static func fileSystemType(_ path: String) -> String {
+        #if canImport(Darwin)
         var info = statfs()
         let probed = statfs(path, &info) == 0 ? path : (path as NSString).deletingLastPathComponent
         guard statfs(probed, &info) == 0 else { return "" }
@@ -169,6 +174,10 @@ final class SQLiteConnection: @unchecked Sendable {
             guard let base = buffer.baseAddress?.assumingMemoryBound(to: CChar.self) else { return "" }
             return String(cString: base)
         }
+        #else
+        _ = path
+        return ""
+        #endif
     }
 
     private static func makeLocalMirror(of path: String) throws -> String {

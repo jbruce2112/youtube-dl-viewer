@@ -9,8 +9,11 @@
             <StackPanel MaxWidth="640" HorizontalAlignment="Center" VerticalAlignment="Center" Spacing="12">
                 <TextBlock Text="YouTube DL Viewer" FontSize="28" FontWeight="SemiBold" />
                 <TextBlock TextWrapping="Wrap">
-                    Pick the folder of videos saved with youtube-dl or yt-dlp, then confirm where the shared index lives. Choosing the video folder does not open the library.
+                    Enter the index server address and token. The catalog lives there. Choose a video folder only when the files are on this PC.
                 </TextBlock>
+                <TextBlock Text="Index server" FontWeight="SemiBold" />
+                <TextBox x:Name="ServerUrlBox" PlaceholderText="http://server:8765" />
+                <PasswordBox x:Name="ServerTokenBox" PlaceholderText="Access token" />
                 <TextBlock Text="Video folder" FontWeight="SemiBold" />
                 <Grid ColumnSpacing="8">
                     <Grid.ColumnDefinitions>
@@ -20,18 +23,7 @@
                     <TextBox x:Name="VideoFolderBox" IsReadOnly="True" />
                     <Button Grid.Column="1" Content="Browse…" Click="PickVideo_Click" />
                 </Grid>
-                <TextBlock Text="App data folder" FontWeight="SemiBold" />
-                <RadioButton x:Name="DefaultDataRadio" Content="On this PC" GroupName="AppData" Checked="DefaultData_Checked" />
-                <RadioButton x:Name="CustomDataRadio" Content="A folder you choose" GroupName="AppData" Checked="CustomData_Checked" />
-                <Grid ColumnSpacing="8">
-                    <Grid.ColumnDefinitions>
-                        <ColumnDefinition Width="*" />
-                        <ColumnDefinition Width="Auto" />
-                    </Grid.ColumnDefinitions>
-                    <TextBox x:Name="AppDataBox" IsReadOnly="True" />
-                    <Button x:Name="AppDataBrowse" Grid.Column="1" Content="Browse…" Click="PickAppData_Click" />
-                </Grid>
-                <TextBlock x:Name="CatalogPrompt" Text="This folder name matches more than one archive. Open one of them. The catalog is not rewritten." TextWrapping="Wrap" Visibility="Collapsed" />
+                <TextBlock x:Name="CatalogPrompt" Text="This server has more than one library. Choose one." TextWrapping="Wrap" Visibility="Collapsed" />
                 <ListView x:Name="CatalogList" SelectionChanged="CatalogList_SelectionChanged" MaxHeight="160" />
                 <TextBlock x:Name="OpenErrorText" Foreground="{ThemeResource SystemFillColorCriticalBrush}" TextWrapping="Wrap" />
                 <Button Content="Open library" Click="Open_Click" Style="{ThemeResource AccentButtonStyle}" HorizontalAlignment="Left" />

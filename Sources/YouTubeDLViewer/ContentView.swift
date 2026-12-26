@@ -184,7 +184,7 @@ struct ContentView: View {
         ContentUnavailableView {
             Label("Choose Your Archive", systemImage: "folder")
         } description: {
-            Text("Pick the folder where youtube-dl or yt-dlp saved your videos. The index stays on this Mac, so the next launch opens straight away.")
+            Text("Pick the folder where youtube-dl or yt-dlp saved your videos. The catalog lives on the index server. Set that server in Settings, then choose the folder.")
         } actions: {
             Button("Choose Archive Folder…") { model.chooseFolder() }
                 .buttonStyle(.borderedProminent)
@@ -753,7 +753,7 @@ struct CollectionSidebar: View {
         model.tagFetchRunning || model.tagFetchNote != nil
             || model.commentFetchRunning || model.commentFetchNote != nil
             || model.groupingRunning || model.groupingNote != nil
-            || !model.apiKeyIsSet
+            || (model.folderURL != nil && !model.serverKeyConfigured)
     }
 
     private static let favoritesTag = "\u{1}favorites"
@@ -840,13 +840,13 @@ struct CollectionSidebar: View {
                 Text(note)
                     .font(.caption)
                     .foregroundStyle(.secondary)
-                if model.apiKeyIsSet {
+                if model.serverKeyConfigured {
                     Button("Group Subjects") { model.groupSubjectsNow() }
                         .buttonStyle(.borderless)
                         .disabled(model.folderURL == nil || model.isScanning)
                 }
-            } else if !model.apiKeyIsSet {
-                Text("Add an xAI API key in Settings to group videos by subject.")
+            } else if model.folderURL != nil && !model.serverKeyConfigured {
+                Text("Add an xAI API key on the index server to group videos by subject.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }

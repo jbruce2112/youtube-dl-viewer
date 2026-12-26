@@ -55,7 +55,8 @@ struct SettingsView: View {
     var model: LibraryModel
     @AppStorage(Players.preferredKey) private var preferredPlayerID = "system"
     @AppStorage("includeSubfolders") private var includeSubfolders = true
-    @State private var apiKeyDraft = ""
+    @State private var serverURLDraft = ""
+    @State private var serverTokenDraft = ""
 
     var body: some View {
         Form {
@@ -86,61 +87,35 @@ struct SettingsView: View {
                 model.chooseFolder()
             }
 
-            LabeledContent("App Data") {
-                Text(model.appDataURL.path)
-                    .lineLimit(3)
-                    .truncationMode(.middle)
-                    .textSelection(.enabled)
+            TextField("Index server", text: $serverURLDraft)
+                .textFieldStyle(.roundedBorder)
+            SecureField("Access token", text: $serverTokenDraft)
+                .textFieldStyle(.roundedBorder)
+            Button("Save Index Server") {
+                model.saveIndexServer(url: serverURLDraft, token: serverTokenDraft)
+                serverTokenDraft = ""
             }
-            HStack {
-                Button("Choose App Data Folder…") {
-                    model.chooseAppDataFolder()
-                }
-                .disabled(model.isScanning)
-                Button("Show in Finder") {
-                    model.revealAppData()
-                }
-            }
-            if !model.appDataIsDefault {
-                Button("Use the Folder on This Mac") {
-                    model.useDefaultAppDataFolder()
-                }
-                .disabled(model.isScanning)
-            }
-            Text("The video index and watch state are stored here. A shared drive lets a Mac, iPhone, iPad, and Apple TV on your network use the same progress. An index already in the folder you choose is kept. This Mac's index is copied only when that folder does not have one yet.")
-                .font(.callout)
-                .foregroundStyle(.secondary)
-
-            SecureField("xAI API key", text: $apiKeyDraft)
-            HStack {
-                Button("Save Key") {
-                    model.saveAPIKey(apiKeyDraft)
-                    apiKeyDraft = ""
-                }
-                .disabled(apiKeyDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                if model.apiKeyIsSet {
-                    Button("Remove Key") {
-                        model.removeAPIKey()
-                        apiKeyDraft = ""
-                    }
-                }
-            }
-            Text(apiKeyHelp)
+            .disabled(serverURLDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            Text(serverHelp)
                 .font(.callout)
                 .foregroundStyle(.secondary)
         }
         .formStyle(.grouped)
         .padding(20)
         .frame(width: 560)
+        .onAppear {
+            if serverURLDraft.isEmpty {
+                serverURLDraft = model.indexServerURL
+            }
+        }
     }
 
-    private var apiKeyHelp: String {
-        var text = "Collections ask the xAI API to name a subject for each video. The request includes the title and the YouTube tags, and a video is sent again only when those change. The key stays on this Mac. It is not copied into the shared app data folder."
-        if model.apiKeyFromEnvironment {
-            text += " This launch is using the XAI_API_KEY environment variable. A key saved here is what the Dock uses."
-        } else if model.apiKeyIsSet {
-            text += " A key is saved on this Mac."
+    private var serverHelp: String {
+        var text = "This Mac asks the index server for the catalog, watch progress, and subjects. Tags and comments are still downloaded here and sent to the server. The token stays in this app's settings."
+        if model.indexTokenIsSet {
+            text += " A token is already saved. Leave the token field blank to keep it."
         }
+        text += " The xAI API key stays on the index server."
         return text
     }
 }

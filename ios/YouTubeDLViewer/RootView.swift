@@ -12,7 +12,7 @@ struct RootView: View {
                 ProgressView("Opening Library")
             } else if model.identityChoices != nil {
                 IdentityPicker(model: model)
-            } else if model.mediaRoot == nil {
+            } else if !model.indexReady {
                 WelcomeView(model: model)
             } else if sizeClass == .regular {
                 PadShell(model: model)
@@ -116,12 +116,33 @@ struct PadShell: View {
 
 struct WelcomeView: View {
     @Bindable var model: LibraryModel
+    @State private var serverURLDraft = ""
+    @State private var serverTokenDraft = ""
 
     var body: some View {
         NavigationStack {
             Form {
                 Section {
-                    Text("Choose the video folder, then choose where the index lives. The library opens after that.")
+                    Text("Enter the index server address and token. The catalog, watch progress, and subjects live there.")
+                }
+                Section {
+                    TextField("http://server:8765", text: $serverURLDraft)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                        .keyboardType(.URL)
+                    SecureField("Access token", text: $serverTokenDraft)
+                        .textContentType(.password)
+                    Button("Connect") {
+                        model.saveIndexServer(url: serverURLDraft, token: serverTokenDraft)
+                        serverTokenDraft = ""
+                    }
+                    .disabled(serverURLDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                } header: {
+                    Text("Index Server")
+                } footer: {
+                    Text(model.indexTokenIsSet
+                         ? "A token is already saved. Leave the token blank to keep it."
+                         : "The token stays on this iPhone. It is not written into the catalog.")
                 }
                 Section {
                     Text(model.setupVideoURL?.path ?? model.setupFolderStatus ?? "Not chosen")
@@ -130,36 +151,17 @@ struct WelcomeView: View {
                         .textSelection(.enabled)
                     Button("Choose Video Folder") { model.beginPick(.videos) }
                 } header: {
-                    Text("Videos")
+                    Text("Videos On This iPhone")
                 } footer: {
-                    Text("This folder can sit at a different path than the one on the Mac. The shared catalog keeps the archive's original path.")
-                }
-                Section {
-                    Text(model.appDataIsDefault ? "On this iPhone" : model.appDataURL.path)
-                        .font(.callout)
-                        .foregroundStyle(model.appDataIsDefault ? .secondary : .primary)
-                        .textSelection(.enabled)
-                    Button(model.appDataIsDefault ? "Choose the Mac's App Data Folder" : "Choose a Different App Data Folder") {
-                        model.beginPick(.appData)
-                    }
-                    if !model.appDataIsDefault {
-                        Button("Use the Index on This iPhone") {
-                            Task { await model.useDeviceAppData() }
-                        }
-                    }
-                } header: {
-                    Text("Index")
-                } footer: {
-                    Text("Watch progress, favorites, and recent videos are stored here. Choose the folder the Mac uses to share them, or leave the index on this iPhone.")
-                }
-                Section {
-                    Button("Open Library") {
-                        Task { await model.openSetupLibrary() }
-                    }
-                    .disabled(model.setupVideoURL == nil)
+                    Text("Choose a folder only when the video files are on this iPhone. Playback from the share uses the address stored with the library.")
                 }
             }
             .navigationTitle("YouTube DL Viewer")
+            .onAppear {
+                if serverURLDraft.isEmpty {
+                    serverURLDraft = model.indexServerURL
+                }
+            }
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
                     Button {
@@ -200,14 +202,14 @@ struct IdentityPicker: View {
         NavigationStack {
             List {
                 Section {
-                    Text("This folder name matches more than one library in the shared index. Choose which index should record watch progress.")
+                    Text("This server has more than one library. Choose which catalog should record watch progress.")
                         .font(.callout)
                         .foregroundStyle(.secondary)
                 }
-                Section("Shared indexes") {
-                    ForEach(model.identityChoices ?? [], id: \.archivePath) { entry in
+                Section("Libraries") {
+                    ForEach(model.identityChoices ?? [], id: \.database) { entry in
                         Button {
-                            Task { await model.chooseIdentity(.shared(entry.archivePath)) }
+                            Task { await model.chooseLibrary(entry) }
                         } label: {
                             VStack(alignment: .leading, spacing: 4) {
                                 Text(entry.archivePath)
@@ -217,11 +219,6 @@ struct IdentityPicker: View {
                                     .foregroundStyle(.secondary)
                             }
                         }
-                    }
-                }
-                Section {
-                    Button("Keep a Separate Index on This iPhone") {
-                        Task { await model.chooseIdentity(.local) }
                     }
                 }
             }

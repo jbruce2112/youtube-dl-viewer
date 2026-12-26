@@ -274,7 +274,9 @@ public sealed partial class LibraryStore : IDisposable
                 (SELECT COALESCE(MAX(updated_at), 0) FROM favorite),
                 (SELECT COALESCE(MAX(viewed_at), 0) FROM recent_view),
                 (SELECT COALESCE(MAX(assigned_at), 0) FROM model_assignment),
-                (SELECT COALESCE(MAX(fetched_at), 0) FROM tag_fetch)
+                (SELECT COALESCE(MAX(fetched_at), 0) FROM tag_fetch),
+                (SELECT COALESCE(MAX(fetched_at), 0) FROM comment_fetch),
+                (SELECT COUNT(*) FROM video_comment)
             """,
             reader => revision = new IndexRevision(
                 VideoCount: reader.IsDBNull(0) ? 0 : (int)reader.GetInt64(0),
@@ -285,7 +287,9 @@ public sealed partial class LibraryStore : IDisposable
                 NewestFavoriteUpdate: reader.IsDBNull(5) ? 0 : reader.GetDouble(5),
                 NewestRecentView: reader.IsDBNull(6) ? 0 : reader.GetDouble(6),
                 NewestAssignment: reader.IsDBNull(7) ? 0 : reader.GetDouble(7),
-                NewestTagFetch: reader.IsDBNull(8) ? 0 : reader.GetDouble(8)));
+                NewestTagFetch: reader.IsDBNull(8) ? 0 : reader.GetDouble(8),
+                NewestCommentFetch: reader.IsDBNull(9) ? 0 : reader.GetDouble(9),
+                CommentCount: reader.IsDBNull(10) ? 0 : (int)reader.GetInt64(10)));
         return revision ?? new IndexRevision(0, 0, 0, 0, 0, 0, 0, 0, 0);
     }
 

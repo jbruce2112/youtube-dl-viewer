@@ -1,6 +1,6 @@
 import Foundation
 
-public enum WatchStatus: String, Sendable, Hashable {
+public enum WatchStatus: String, Sendable, Hashable, Codable {
     case unwatched
     case inProgress
     case watched
@@ -14,7 +14,7 @@ public enum WatchStatus: String, Sendable, Hashable {
     }
 }
 
-public enum WatchFilter: String, CaseIterable, Sendable, Hashable {
+public enum WatchFilter: String, CaseIterable, Sendable, Hashable, Codable {
     case all
     case unfinished
     case inProgress
@@ -30,7 +30,7 @@ public enum WatchFilter: String, CaseIterable, Sendable, Hashable {
     }
 }
 
-public struct WatchProgress: Sendable, Equatable {
+public struct WatchProgress: Sendable, Equatable, Codable {
     public var status: WatchStatus
     public var position: TimeInterval
     public var updatedAt: Date?

@@ -13,7 +13,7 @@ public struct VideoCollection: Identifiable, Equatable, Codable, Sendable {
     }
 }
 
-public struct TagFetchTarget: Equatable, Sendable {
+public struct TagFetchTarget: Equatable, Sendable, Codable {
     public var id: Int64
     public var videoID: String
     public var webpageURL: String

@@ -272,7 +272,9 @@ public actor LibraryStore {
                 (SELECT COALESCE(MAX(updated_at), 0) FROM favorite),
                 (SELECT COALESCE(MAX(viewed_at), 0) FROM recent_view),
                 (SELECT COALESCE(MAX(assigned_at), 0) FROM model_assignment),
-                (SELECT COALESCE(MAX(fetched_at), 0) FROM tag_fetch)
+                (SELECT COALESCE(MAX(fetched_at), 0) FROM tag_fetch),
+                (SELECT COALESCE(MAX(fetched_at), 0) FROM comment_fetch),
+                (SELECT COUNT(*) FROM video_comment)
             """
         )
         guard try statement.step() else {
@@ -297,7 +299,9 @@ public actor LibraryStore {
             newestFavoriteUpdate: statement.columnDouble(5) ?? 0,
             newestRecentView: statement.columnDouble(6) ?? 0,
             newestAssignment: statement.columnDouble(7) ?? 0,
-            newestTagFetch: statement.columnDouble(8) ?? 0
+            newestTagFetch: statement.columnDouble(8) ?? 0,
+            newestCommentFetch: statement.columnDouble(9) ?? 0,
+            commentCount: Int(statement.columnInt(10) ?? 0)
         )
     }
 

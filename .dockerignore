@@ -1,0 +1,9 @@
+.build
+.derivedData
+dist
+.git
+**/.DS_Store
+windows/**/bin
+windows/**/obj
+**/*.xcuserstate
+**/xcuserdata

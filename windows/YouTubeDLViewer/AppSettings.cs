@@ -9,8 +9,13 @@ public sealed class AppSettings
 {
     public string? VideoFolder { get; set; }
 
-    /// <summary>Empty means the index on this PC, under LocalAppData.</summary>
+    /// <summary>Empty means the index on this PC, under LocalAppData. The app no longer opens that folder.</summary>
     public string? AppDataRoot { get; set; }
+
+    public string? IndexServerURL { get; set; }
+
+    /// <summary>Shared with the index server. It is not written into the catalog.</summary>
+    public string? IndexServerToken { get; set; }
 
     public string? DatabaseName { get; set; }
     public string? StoredRoot { get; set; }

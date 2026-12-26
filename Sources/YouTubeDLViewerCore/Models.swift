@@ -127,7 +127,7 @@ public struct VideoListRow: Identifiable, Equatable, Sendable {
 }
 
 /// A subject stored for one video. `tag` is the collection key.
-public struct DetailSubject: Hashable, Sendable {
+public struct DetailSubject: Hashable, Sendable, Codable {
     public var tag: String
     public var name: String
 
@@ -137,7 +137,7 @@ public struct DetailSubject: Hashable, Sendable {
     }
 }
 
-public struct VideoDetail: Identifiable, Sendable {
+public struct VideoDetail: Identifiable, Sendable, Codable {
     public let id: Int64
     public let path: String
     public let filename: String
@@ -216,7 +216,7 @@ struct IndexedFile: Sendable {
     var metadataVersion: Int
 }
 
-public struct ScanProgress: Sendable, Equatable {
+public struct ScanProgress: Sendable, Equatable, Codable {
     public var seenEntries: Int
     public var videosFound: Int
     public var updated: Int
@@ -235,7 +235,7 @@ public struct ScanProgress: Sendable, Equatable {
     )
 }
 
-public struct ScanSummary: Sendable, Equatable {
+public struct ScanSummary: Sendable, Equatable, Codable {
     public var videosFound: Int
     public var updated: Int
     public var unchanged: Int
@@ -245,7 +245,7 @@ public struct ScanSummary: Sendable, Equatable {
     public var cancelled: Bool
 }
 
-public struct ScanInfo: Sendable, Equatable {
+public struct ScanInfo: Sendable, Equatable, Codable {
     public var rootPath: String?
     public var finishedAt: Date?
 }

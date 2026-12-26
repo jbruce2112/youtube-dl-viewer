@@ -1,5 +1,9 @@
-import CryptoKit
 import Foundation
+#if os(Linux)
+import Crypto
+#else
+import CryptoKit
+#endif
 
 public enum LibraryPath {
     /// Lexical path identity for the index. `/private/var` and `/private/tmp` are folded

@@ -1,0 +1,1138 @@
+import Foundation
+#if canImport(FoundationNetworking)
+import FoundationNetworking
+#endif
+
+#if canImport(Darwin)
+import Darwin
+private enum POSIX {
+    static func close(_ fd: Int32) { Darwin.close(fd) }
+    static func bind(_ fd: Int32, _ addr: UnsafePointer<sockaddr>, _ len: socklen_t) -> Int32 {
+        Darwin.bind(fd, addr, len)
+    }
+    static func listen(_ fd: Int32, _ backlog: Int32) -> Int32 {
+        Darwin.listen(fd, backlog)
+    }
+    static func accept(
+        _ fd: Int32,
+        _ addr: UnsafeMutablePointer<sockaddr>?,
+        _ len: UnsafeMutablePointer<socklen_t>?
+    ) -> Int32 {
+        Darwin.accept(fd, addr, len)
+    }
+    static func recv(_ fd: Int32, _ buf: UnsafeMutableRawPointer, _ count: Int, _ flags: Int32) -> Int {
+        Darwin.recv(fd, buf, count, flags)
+    }
+    static func send(_ fd: Int32, _ buf: UnsafeRawPointer, _ count: Int, _ flags: Int32) -> Int {
+        Darwin.send(fd, buf, count, flags)
+    }
+}
+#else
+import Glibc
+private enum POSIX {
+    static func close(_ fd: Int32) { _ = Glibc.close(fd) }
+    static func bind(_ fd: Int32, _ addr: UnsafePointer<sockaddr>?, _ len: socklen_t) -> Int32 {
+        Glibc.bind(fd, addr, len)
+    }
+    static func listen(_ fd: Int32, _ backlog: Int32) -> Int32 {
+        Glibc.listen(fd, backlog)
+    }
+    static func accept(
+        _ fd: Int32,
+        _ addr: UnsafeMutablePointer<sockaddr>?,
+        _ len: UnsafeMutablePointer<socklen_t>?
+    ) -> Int32 {
+        Glibc.accept(fd, addr, len)
+    }
+    static func recv(_ fd: Int32, _ buf: UnsafeMutableRawPointer!, _ count: Int, _ flags: Int32) -> Int {
+        Glibc.recv(fd, buf, count, flags)
+    }
+    static func send(_ fd: Int32, _ buf: UnsafeRawPointer!, _ count: Int, _ flags: Int32) -> Int {
+        Glibc.send(fd, buf, count, flags)
+    }
+}
+#endif
+
+/// Settings for the process that owns the library databases.
+/// The database stays on this machine's disk. `mounts` maps a catalog archive path
+/// to the folder this machine reads when that path is mounted somewhere else.
+public struct IndexServerOptions: Sendable {
+    public var dataRoot: URL
+    public var token: String
+    public var listenHost: String
+    public var listenPort: UInt16
+    public var xaiKey: String?
+    public var mounts: [String: String]
+
+    public init(
+        dataRoot: URL,
+        token: String,
+        listenHost: String = "127.0.0.1",
+        listenPort: UInt16 = 0,
+        xaiKey: String? = nil,
+        mounts: [String: String] = [:]
+    ) {
+        self.dataRoot = dataRoot
+        self.token = token
+        self.listenHost = listenHost
+        self.listenPort = listenPort
+        let trimmed = xaiKey?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        self.xaiKey = trimmed.isEmpty ? nil : trimmed
+        var mapped: [String: String] = [:]
+        for (archive, local) in mounts {
+            mapped[LibraryPath.normalize(archive)] = LibraryPath.normalize(local)
+        }
+        self.mounts = mapped
+    }
+}
+
+/// The only process that opens `libraries/*.sqlite`. Clients talk to it over HTTP.
+public final class IndexServer: @unchecked Sendable {
+    public let port: UInt16
+    private let listenFD: Int32
+    private let service: IndexService
+    private let lock = NSLock()
+    private var stopped = false
+    private var started = false
+
+    public init(options: IndexServerOptions) throws {
+        let trimmed = options.token.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            throw StoreError(message: "The index server needs a token.")
+        }
+        var options = options
+        options.token = trimmed
+        try FileManager.default.createDirectory(at: options.dataRoot, withIntermediateDirectories: true)
+        let (fd, port) = try IndexSocket.listen(host: options.listenHost, port: options.listenPort)
+        self.listenFD = fd
+        self.port = port
+        self.service = IndexService(options: options)
+    }
+
+    public func start() {
+        lock.lock()
+        let already = started
+        started = true
+        lock.unlock()
+        guard !already else { return }
+        let thread = Thread { [self] in
+            self.acceptLoop()
+        }
+        thread.name = "index-server"
+        thread.start()
+    }
+
+    /// Group every library when an xAI key is configured. A library with nothing new to group finishes quietly.
+    public func groupAll() async {
+        await service.groupAll()
+    }
+
+    public func stop() {
+        lock.lock()
+        let already = stopped
+        stopped = true
+        lock.unlock()
+        guard !already else { return }
+        POSIX.close(listenFD)
+        let service = service
+        Task { await service.shutdown() }
+    }
+
+    private func acceptLoop() {
+        while !isStopped {
+            var storage = sockaddr_in()
+            var length = socklen_t(MemoryLayout<sockaddr_in>.size)
+            let client = withUnsafeMutablePointer(to: &storage) { pointer in
+                pointer.withMemoryRebound(to: sockaddr.self, capacity: 1) { rebound in
+                    POSIX.accept(listenFD, rebound, &length)
+                }
+            }
+            if client < 0 { continue }
+            Thread.detachNewThread { [service] in
+                IndexSocket.configure(client)
+                guard let request = IndexSocket.readRequest(client) else {
+                    POSIX.close(client)
+                    return
+                }
+                let result = IndexWait.wait {
+                    await service.handle(
+                        method: request.method,
+                        path: request.path,
+                        query: request.query,
+                        headers: request.headers,
+                        body: request.body
+                    )
+                }
+                IndexSocket.write(client, status: result.status, body: result.body)
+                POSIX.close(client)
+            }
+        }
+    }
+
+    private var isStopped: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return stopped
+    }
+}
+
+private struct IndexRequestBytes: Sendable {
+    var method: String
+    var path: String
+    var query: [String: String]
+    var headers: [String: String]
+    var body: Data
+}
+
+private struct IndexHTTPResult: Sendable {
+    var status: Int
+    var body: Data
+
+    static func json<T: Encodable>(_ value: T, status: Int = 200) -> IndexHTTPResult {
+        guard let body = try? IndexJSON.data(value) else {
+            return failure("The index server could not write a response.", status: 500)
+        }
+        return IndexHTTPResult(status: status, body: body)
+    }
+
+    static func failure(_ message: String, status: Int) -> IndexHTTPResult {
+        let body = (try? IndexJSON.data(IndexErrorBody(error: message))) ?? Data()
+        return IndexHTTPResult(status: status, body: body)
+    }
+}
+
+private final class IndexBox<T: Sendable>: @unchecked Sendable {
+    private let lock = NSLock()
+    private var value: T?
+
+    func store(_ value: T) {
+        lock.lock()
+        self.value = value
+        lock.unlock()
+    }
+
+    func take() -> T {
+        lock.lock()
+        defer { lock.unlock() }
+        return value!
+    }
+}
+
+private enum IndexWait {
+    static func wait<T: Sendable>(_ body: @escaping @Sendable () async -> T) -> T {
+        let box = IndexBox<T>()
+        let semaphore = DispatchSemaphore(value: 0)
+        Task {
+            let value = await body()
+            box.store(value)
+            semaphore.signal()
+        }
+        semaphore.wait()
+        return box.take()
+    }
+}
+
+private enum IndexSocket {
+    static func listen(host: String, port: UInt16) throws -> (Int32, UInt16) {
+        let fd = socket(AF_INET, SOCK_STREAM, 0)
+        guard fd >= 0 else {
+            throw StoreError(message: "Couldn't open a socket for the index server.")
+        }
+        var reuse: Int32 = 1
+        _ = setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &reuse, socklen_t(MemoryLayout.size(ofValue: reuse)))
+        var address = sockaddr_in()
+        #if canImport(Darwin)
+        address.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+        #endif
+        address.sin_family = sa_family_t(AF_INET)
+        address.sin_port = port.bigEndian
+        if host == "0.0.0.0" {
+            address.sin_addr.s_addr = 0
+        } else {
+            let parsed = host.withCString { inet_pton(AF_INET, $0, &address.sin_addr) }
+            guard parsed == 1 else {
+                POSIX.close(fd)
+                throw StoreError(message: "The index server listen address \(host) is not an IPv4 address.")
+            }
+        }
+        let bound = withUnsafePointer(to: &address) { pointer in
+            pointer.withMemoryRebound(to: sockaddr.self, capacity: 1) { rebound in
+                POSIX.bind(fd, rebound, socklen_t(MemoryLayout<sockaddr_in>.size))
+            }
+        }
+        guard bound == 0 else {
+            let message = String(cString: strerror(errno))
+            POSIX.close(fd)
+            throw StoreError(message: "Couldn't listen on \(host):\(port). \(message)")
+        }
+        guard POSIX.listen(fd, 128) == 0 else {
+            let message = String(cString: strerror(errno))
+            POSIX.close(fd)
+            throw StoreError(message: "Couldn't listen on \(host):\(port). \(message)")
+        }
+        var length = socklen_t(MemoryLayout<sockaddr_in>.size)
+        _ = withUnsafeMutablePointer(to: &address) { pointer in
+            pointer.withMemoryRebound(to: sockaddr.self, capacity: 1) { rebound in
+                getsockname(fd, rebound, &length)
+            }
+        }
+        return (fd, UInt16(bigEndian: address.sin_port))
+    }
+
+    static func configure(_ fd: Int32) {
+        var timeout = timeval()
+        timeout.tv_sec = 120
+        timeout.tv_usec = 0
+        _ = setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size))
+        _ = setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size))
+        var yes: Int32 = 1
+        _ = setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &yes, socklen_t(MemoryLayout.size(ofValue: yes)))
+    }
+
+    static func readRequest(_ fd: Int32) -> IndexRequestBytes? {
+        var buffer = Data()
+        var chunk = [UInt8](repeating: 0, count: 16_384)
+        let headerEnd = Data("\r\n\r\n".utf8)
+        while buffer.range(of: headerEnd) == nil {
+            if buffer.count > 65_536 { return nil }
+            let count = POSIX.recv(fd, &chunk, chunk.count, 0)
+            if count <= 0 { return nil }
+            buffer.append(contentsOf: chunk.prefix(count))
+        }
+        guard let split = buffer.range(of: headerEnd) else { return nil }
+        guard let headerText = String(data: buffer[..<split.lowerBound], encoding: .utf8) else { return nil }
+        var rest = Data(buffer[split.upperBound...])
+        let lines = headerText.components(separatedBy: "\r\n")
+        guard let requestLine = lines.first else { return nil }
+        let pieces = requestLine.split(separator: " ")
+        guard pieces.count >= 2 else { return nil }
+        var headers: [String: String] = [:]
+        for line in lines.dropFirst() where !line.isEmpty {
+            guard let colon = line.firstIndex(of: ":") else { continue }
+            let name = line[..<colon].trimmingCharacters(in: .whitespaces).lowercased()
+            let value = line[line.index(after: colon)...].trimmingCharacters(in: .whitespaces)
+            headers[name] = value
+        }
+        let length = Int(headers["content-length"] ?? "") ?? 0
+        guard length >= 0, length <= 8_000_000 else { return nil }
+        while rest.count < length {
+            let count = POSIX.recv(fd, &chunk, chunk.count, 0)
+            if count <= 0 { return nil }
+            rest.append(contentsOf: chunk.prefix(count))
+        }
+        let target = String(pieces[1])
+        let (path, query) = splitTarget(target)
+        return IndexRequestBytes(
+            method: String(pieces[0]),
+            path: path,
+            query: query,
+            headers: headers,
+            body: Data(rest.prefix(length))
+        )
+    }
+
+    static func write(_ fd: Int32, status: Int, body: Data) {
+        let reason: String
+        switch status {
+        case 200: reason = "OK"
+        case 400: reason = "Bad Request"
+        case 401: reason = "Unauthorized"
+        case 404: reason = "Not Found"
+        default: reason = "Error"
+        }
+        var header = "HTTP/1.1 \(status) \(reason)\r\n"
+        header += "Content-Type: application/json; charset=utf-8\r\n"
+        header += "Content-Length: \(body.count)\r\n"
+        header += "Connection: close\r\n\r\n"
+        var bytes = Data(header.utf8)
+        bytes.append(body)
+        var offset = 0
+        let total = bytes.count
+        bytes.withUnsafeBytes { raw in
+            guard let base = raw.baseAddress else { return }
+            while offset < total {
+                let sent = POSIX.send(fd, base.advanced(by: offset), total - offset, 0)
+                if sent <= 0 { return }
+                offset += sent
+            }
+        }
+    }
+
+    private static func splitTarget(_ target: String) -> (String, [String: String]) {
+        let parts = target.split(separator: "?", maxSplits: 1, omittingEmptySubsequences: false).map(String.init)
+        let path = parts[0].removingPercentEncoding ?? parts[0]
+        var query: [String: String] = [:]
+        guard parts.count == 2 else { return (path, query) }
+        for pair in parts[1].split(separator: "&") {
+            let bits = pair.split(separator: "=", maxSplits: 1, omittingEmptySubsequences: false).map(String.init)
+            guard let name = bits.first?.removingPercentEncoding else { continue }
+            let raw = bits.count > 1 ? bits[1] : ""
+            query[name] = raw.removingPercentEncoding ?? raw
+        }
+        return (path, query)
+    }
+}
+
+private actor IndexService {
+    private let dataRoot: URL
+    private let token: String
+    private let xaiKey: String?
+    private let mounts: [String: String]
+    private var stores: [String: LibraryStore] = [:]
+    private var scans: [String: ScanJob] = [:]
+    private var groups: [String: GroupJob] = [:]
+    private var wakes: [String: Task<Void, Never>] = [:]
+
+    init(options: IndexServerOptions) {
+        dataRoot = options.dataRoot
+        token = options.token
+        xaiKey = options.xaiKey
+        mounts = options.mounts
+    }
+
+    func shutdown() async {
+        for job in scans.values {
+            job.session.cancel()
+        }
+        for job in groups.values {
+            job.task?.cancel()
+        }
+        for wake in wakes.values {
+            wake.cancel()
+        }
+        for store in stores.values {
+            await store.close()
+        }
+        stores.removeAll()
+    }
+
+    func groupAll() async {
+        guard xaiKey != nil, let catalog = try? AppDataStore.loadCatalog(root: dataRoot) else { return }
+        for entry in catalog.libraries {
+            beginGrouping(entry.database)
+        }
+    }
+
+    func handle(method: String, path: String, query: [String: String], headers: [String: String], body: Data) async -> IndexHTTPResult {
+        if method == "GET", path == "/v1/health" {
+            return .json(IndexAck(ok: true))
+        }
+        guard authorized(headers) else {
+            return .failure("The index server refused the token.", status: 401)
+        }
+        let parts = path.split(separator: "/").map(String.init)
+        guard parts.first == "v1" else {
+            return .failure("That index request is not available.", status: 404)
+        }
+        if parts.count == 2, parts[1] == "catalog", method == "GET" {
+            let catalog = (try? AppDataStore.loadCatalog(root: dataRoot)) ?? AppDataCatalog(version: 1, libraries: [])
+            return .json(catalog)
+        }
+        if parts.count == 2, parts[1] == "libraries", method == "POST" {
+            return await createLibrary(body)
+        }
+        guard parts.count >= 4, parts[1] == "libraries" else {
+            return .failure("That index request is not available.", status: 404)
+        }
+        let database = parts[2]
+        return await route(method: method, database: database, head: parts[3], rest: Array(parts.dropFirst(4)), query: query, body: body)
+    }
+
+    private func route(
+        method: String,
+        database: String,
+        head: String,
+        rest: [String],
+        query: [String: String],
+        body: Data
+    ) async -> IndexHTTPResult {
+        switch (method, head, rest) {
+        case ("GET", "info", []):
+            return await catching { try await self.libraryInfo(database) }
+        case ("GET", "videos", []):
+            return await catching { try await self.list(database, query: query) }
+        case ("GET", "videos", let rest) where rest.count == 1:
+            return await catching { try await self.detail(database, id: rest[0]) }
+        case ("PUT", "videos", let rest) where rest.count == 2 && rest[1] == "watch":
+            return await catching { try await self.setWatch(database, id: rest[0], body: body) }
+        case ("PUT", "videos", let rest) where rest.count == 2 && rest[1] == "favorite":
+            return await catching { try await self.setFavorite(database, id: rest[0], body: body) }
+        case ("POST", "videos", let rest) where rest.count == 2 && rest[1] == "view":
+            return await catching { try await self.recordView(database, id: rest[0], body: body) }
+        case ("PUT", "watch", []):
+            return await catching { try await self.setWatchPath(database, body: body) }
+        case ("GET", "video-id", []):
+            return await catching { try await self.videoID(database, path: query["path"] ?? "") }
+        case ("GET", "count", []):
+            return await catching { try await self.count(database) }
+        case ("GET", "favorite-count", []):
+            return await catching { try await self.favoriteCount(database) }
+        case ("GET", "recent-count", []):
+            return await catching { try await self.recentCount(database) }
+        case ("POST", "tags", ["refresh"]):
+            return await catching { try await self.refreshTags(database) }
+        case ("GET", "collections", []):
+            return await catching { try await self.collections(database) }
+        case ("GET", "comments", []):
+            return await catching { try await self.comments(database, youtubeID: query["youtubeId"] ?? "") }
+        case ("PUT", "comments", []):
+            return await catching { try await self.saveComments(database, body: body) }
+        case ("GET", "comments", ["queue"]):
+            return await catching { try await self.commentQueue(database) }
+        case ("POST", "comments", ["targets"]):
+            return await catching { try await self.commentTargets(database, body: body) }
+        case ("GET", "comments", ["archived"]):
+            return await catching { try await self.archivedComments(database) }
+        case ("POST", "comments", ["discard-empty"]):
+            return await catching { try await self.discardEmpty(database) }
+        case ("GET", "tags", ["queue"]):
+            return await catching { try await self.tagQueue(database) }
+        case ("POST", "tags", ["targets"]):
+            return await catching { try await self.tagTargets(database, body: body) }
+        case ("GET", "tags", ["exists"]):
+            return await catching { try await self.tagExists(database, videoID: query["videoId"] ?? "") }
+        case ("PUT", "tags", []):
+            return await catching { try await self.saveTags(database, body: body) }
+        case ("POST", "group", []):
+            return await startGrouping(database)
+        case ("POST", "group", ["stop"]):
+            return await stopGrouping(database)
+        case ("GET", "group", []):
+            return await groupStatus(database)
+        case ("POST", "rescan", []):
+            return await startRescan(database, body: body)
+        case ("POST", "rescan", ["stop"]):
+            return await stopRescan(database)
+        case ("GET", "rescan", []):
+            return await scanStatus(database)
+        default:
+            return .failure("That index request is not available.", status: 404)
+        }
+    }
+
+    private func catching<T: Encodable>(_ body: () async throws -> T) async -> IndexHTTPResult {
+        do {
+            return .json(try await body())
+        } catch let error as StoreError {
+            let status = error.message == "That video is not in the index." || error.message == "That library is not on this server." ? 404 : 400
+            return .failure(error.message, status: status)
+        } catch {
+            return .failure(error.localizedDescription, status: 400)
+        }
+    }
+
+    private func libraryInfo(_ database: String) async throws -> IndexLibraryInfo {
+        let store = try libraryStore(database)
+        let record = try catalogEntry(database)
+        return IndexLibraryInfo(
+            archivePath: record.archivePath,
+            database: record.database,
+            playbackURL: record.playbackURL,
+            revision: try await store.indexRevision(),
+            scan: try await store.scanInfo(),
+            keyConfigured: xaiKey != nil
+        )
+    }
+
+    private func list(_ database: String, query: [String: String]) async throws -> IndexListPage {
+        let store = try libraryStore(database)
+        let scope = SearchScope(rawValue: query["scope"] ?? "") ?? .all
+        let watch = WatchFilter(rawValue: query["watch"] ?? "") ?? .all
+        let favorites = query["favorites"] == "1" || query["favorites"] == "true"
+        let recent = query["recent"] == "1" || query["recent"] == "true"
+        let collection = query["collection"].flatMap { $0.isEmpty ? nil : $0 }
+        let rows = try await store.list(
+            matching: query["q"] ?? "",
+            scope: scope,
+            watch: watch,
+            collection: collection,
+            favoritesOnly: favorites,
+            recentOnly: recent
+        )
+        return IndexListPage(rows: rows.map(IndexListRow.init))
+    }
+
+    private func detail(_ database: String, id raw: String) async throws -> VideoDetail {
+        guard let id = Int64(raw) else { throw StoreError(message: "That video is not in the index.") }
+        let store = try libraryStore(database)
+        guard let detail = try await store.detail(id: id) else {
+            throw StoreError(message: "That video is not in the index.")
+        }
+        return detail
+    }
+
+    private func setWatch(_ database: String, id raw: String, body: Data) async throws -> IndexAck {
+        guard let id = Int64(raw) else { throw StoreError(message: "That video is not in the index.") }
+        let request = try decode(IndexWatchBody.self, from: body)
+        guard let status = WatchStatus(rawValue: request.status) else {
+            throw StoreError(message: "That watch state is not valid.")
+        }
+        let store = try libraryStore(database)
+        try await store.setWatch(
+            videoID: id,
+            progress: WatchProgress(status: status, position: request.position, updatedAt: request.updatedAt)
+        )
+        return IndexAck(ok: true)
+    }
+
+    private func setFavorite(_ database: String, id raw: String, body: Data) async throws -> IndexAck {
+        guard let id = Int64(raw) else { throw StoreError(message: "That video is not in the index.") }
+        let request = try decode(IndexFavoriteBody.self, from: body)
+        let store = try libraryStore(database)
+        try await store.setFavorite(videoID: id, isFavorite: request.isFavorite)
+        return IndexAck(ok: true)
+    }
+
+    private func recordView(_ database: String, id raw: String, body: Data) async throws -> IndexAck {
+        guard let id = Int64(raw) else { throw StoreError(message: "That video is not in the index.") }
+        let request = try decode(IndexViewBody.self, from: body)
+        let store = try libraryStore(database)
+        try await store.recordView(videoID: id, at: request.viewedAt)
+        return IndexAck(ok: true)
+    }
+
+    private func setWatchPath(_ database: String, body: Data) async throws -> IndexUpdated {
+        let request = try decode(IndexPathWatchBody.self, from: body)
+        guard let status = WatchStatus(rawValue: request.status) else {
+            throw StoreError(message: "That watch state is not valid.")
+        }
+        let store = try libraryStore(database)
+        let updated = try await store.setWatch(
+            path: request.path,
+            progress: WatchProgress(status: status, position: request.position, updatedAt: request.updatedAt)
+        )
+        return IndexUpdated(updated: updated)
+    }
+
+    private func videoID(_ database: String, path: String) async throws -> IndexVideoID {
+        let store = try libraryStore(database)
+        return IndexVideoID(id: try await store.videoID(forPath: path))
+    }
+
+    private func count(_ database: String) async throws -> IndexCount {
+        IndexCount(count: try await libraryStore(database).count())
+    }
+
+    private func favoriteCount(_ database: String) async throws -> IndexCount {
+        IndexCount(count: try await libraryStore(database).favoriteCount())
+    }
+
+    private func recentCount(_ database: String) async throws -> IndexCount {
+        IndexCount(count: try await libraryStore(database).recentCount())
+    }
+
+    private func refreshTags(_ database: String) async throws -> IndexAck {
+        try await libraryStore(database).refreshLocalTags()
+        return IndexAck(ok: true)
+    }
+
+    private func collections(_ database: String) async throws -> [VideoCollection] {
+        try await libraryStore(database).subjectCollections()
+    }
+
+    private func comments(_ database: String, youtubeID: String) async throws -> IndexCommentPage {
+        let comments = try await libraryStore(database).comments(for: youtubeID)
+        return IndexCommentPage(fetched: comments != nil, comments: comments ?? [])
+    }
+
+    private func saveComments(_ database: String, body: Data) async throws -> IndexAck {
+        let request = try decode(IndexCommentSave.self, from: body)
+        try await libraryStore(database).saveComments(
+            youtubeID: request.youtubeID,
+            title: request.title,
+            channel: request.channel,
+            webpageURL: request.webpageURL,
+            comments: request.comments
+        )
+        return IndexAck(ok: true)
+    }
+
+    private func commentQueue(_ database: String) async throws -> [CommentFetchTarget] {
+        try await libraryStore(database).commentFetchQueue()
+    }
+
+    private func commentTargets(_ database: String, body: Data) async throws -> [CommentFetchTarget] {
+        let request = try decode(IndexYouTubeIDs.self, from: body)
+        return try await libraryStore(database).commentTargets(youtubeIDs: request.youtubeIDs)
+    }
+
+    private func archivedComments(_ database: String) async throws -> [CommentArchiveEntry] {
+        try await libraryStore(database).archivedComments()
+    }
+
+    private func discardEmpty(_ database: String) async throws -> IndexRemoved {
+        IndexRemoved(removed: try await libraryStore(database).discardEmptyCommentFetches())
+    }
+
+    private func tagQueue(_ database: String) async throws -> [TagFetchTarget] {
+        try await libraryStore(database).tagFetchQueue()
+    }
+
+    private func tagTargets(_ database: String, body: Data) async throws -> [TagFetchTarget] {
+        let request = try decode(IndexTagKeys.self, from: body)
+        return try await libraryStore(database).tagFetchTargets(matchingKeys: Set(request.keys))
+    }
+
+    private func tagExists(_ database: String, videoID raw: String) async throws -> IndexExists {
+        guard let id = Int64(raw) else { throw StoreError(message: "That video is not in the index.") }
+        return IndexExists(exists: try await libraryStore(database).tagFetchExists(videoID: id))
+    }
+
+    private func saveTags(_ database: String, body: Data) async throws -> IndexAck {
+        let request = try decode(IndexTagSave.self, from: body)
+        try await libraryStore(database).saveFetchedTags(videoID: request.videoID, tags: request.tags)
+        beginGrouping(database)
+        return IndexAck(ok: true)
+    }
+
+    private func createLibrary(_ body: Data) async -> IndexHTTPResult {
+        do {
+            let request = try decode(IndexLibraryCreate.self, from: body)
+            let archive = LibraryPath.normalize(request.archivePath)
+            guard archive != "/", !archive.isEmpty else {
+                throw StoreError(message: "Choose an archive folder.")
+            }
+            let playback = Self.playbackAddress(request.playbackURL)
+            try AppDataStore.record(
+                archivePath: archive,
+                root: dataRoot,
+                createRoot: true,
+                playbackURL: playback,
+                updatePlaybackURL: playback != nil
+            )
+            let database = LibraryPath.databaseFileName(for: archive)
+            _ = try libraryStore(database, create: true)
+            return .json(try await libraryInfo(database))
+        } catch let error as StoreError {
+            return .failure(error.message, status: 400)
+        } catch {
+            return .failure(error.localizedDescription, status: 400)
+        }
+    }
+
+    private func startRescan(_ database: String, body: Data) async -> IndexHTTPResult {
+        do {
+            let request = try decode(IndexRescanBody.self, from: body)
+            let store = try libraryStore(database)
+            let record = try catalogEntry(database)
+            if scans[database]?.running == true {
+                return scanResult(database)
+            }
+            let session = ScanSession()
+            scans[database] = ScanJob(session: session, running: true, progress: .empty, summary: nil, error: nil)
+            let readPath = mounts[record.archivePath] ?? record.archivePath
+            let root = URL(fileURLWithPath: readPath, isDirectory: true)
+            Task {
+                do {
+                    let summary = try await LibraryScanner.scan(
+                        root: root,
+                        includeSubfolders: request.includeSubfolders,
+                        store: store,
+                        session: session,
+                        storedRoot: record.archivePath,
+                        progress: { progress in
+                            Task { await self.noteScan(database, session: session, progress: progress) }
+                        }
+                    )
+                    await self.finishScan(database, session: session, summary: summary, error: nil)
+                } catch {
+                    await self.finishScan(database, session: session, summary: nil, error: error.localizedDescription)
+                }
+            }
+            return scanResult(database)
+        } catch let error as StoreError {
+            return .failure(error.message, status: 400)
+        } catch {
+            return .failure(error.localizedDescription, status: 400)
+        }
+    }
+
+    private func stopRescan(_ database: String) async -> IndexHTTPResult {
+        scans[database]?.session.cancel()
+        return scanResult(database)
+    }
+
+    private func scanStatus(_ database: String) async -> IndexHTTPResult {
+        do {
+            _ = try libraryStore(database)
+            return scanResult(database)
+        } catch let error as StoreError {
+            return .failure(error.message, status: 404)
+        } catch {
+            return .failure(error.localizedDescription, status: 400)
+        }
+    }
+
+    private func noteScan(_ database: String, session: ScanSession, progress: ScanProgress) {
+        guard scans[database]?.session === session else { return }
+        scans[database]?.progress = progress
+    }
+
+    private func finishScan(_ database: String, session: ScanSession, summary: ScanSummary?, error: String?) async {
+        guard scans[database]?.session === session else { return }
+        if let store = stores[database] {
+            try? await store.refreshLocalTags()
+        }
+        scans[database]?.running = false
+        scans[database]?.summary = summary
+        scans[database]?.error = error
+        if summary != nil {
+            beginGrouping(database)
+        }
+    }
+
+    private func scanResult(_ database: String) -> IndexHTTPResult {
+        let job = scans[database]
+        return .json(IndexScanStatus(
+            running: job?.running ?? false,
+            progress: job?.progress,
+            summary: job?.summary,
+            error: job?.error
+        ))
+    }
+
+    private func startGrouping(_ database: String) async -> IndexHTTPResult {
+        do {
+            _ = try libraryStore(database)
+            _ = try catalogEntry(database)
+        } catch let error as StoreError {
+            return .failure(error.message, status: 404)
+        } catch {
+            return .failure(error.localizedDescription, status: 400)
+        }
+        beginGrouping(database)
+        return await groupStatus(database)
+    }
+
+    private func stopGrouping(_ database: String) async -> IndexHTTPResult {
+        guard var job = groups[database] else { return await groupStatus(database) }
+        job.token += 1
+        job.task?.cancel()
+        job.running = false
+        job.note = "Grouping stopped. Subjects already saved stay on the index server."
+        job.detail = nil
+        groups[database] = job
+        wakes[database]?.cancel()
+        return await groupStatus(database)
+    }
+
+    private func groupStatus(_ database: String) async -> IndexHTTPResult {
+        do {
+            let store = try libraryStore(database)
+            let progress = try await store.subjectProgress()
+            let job = groups[database]
+            return .json(IndexGroupStatus(
+                running: job?.running ?? false,
+                assigned: progress.assigned,
+                total: progress.total,
+                note: job?.note,
+                detail: job?.detail,
+                keyConfigured: xaiKey != nil
+            ))
+        } catch let error as StoreError {
+            return .failure(error.message, status: 404)
+        } catch {
+            return .failure(error.localizedDescription, status: 400)
+        }
+    }
+
+    private func beginGrouping(_ database: String) {
+        if groups[database]?.running == true { return }
+        if xaiKey == nil {
+            groups[database] = GroupJob(
+                task: nil,
+                token: (groups[database]?.token ?? 0) + 1,
+                running: false,
+                note: "Add an xAI API key on the index server to group videos by subject.",
+                detail: nil
+            )
+            return
+        }
+        let token = (groups[database]?.token ?? 0) + 1
+        let task = Task { await self.runGrouping(database: database, token: token) }
+        groups[database] = GroupJob(
+            task: task,
+            token: token,
+            running: true,
+            note: groups[database]?.note,
+            detail: nil
+        )
+    }
+
+    private func runGrouping(database: String, token: Int) async {
+        defer {
+            if groups[database]?.token == token {
+                groups[database]?.running = false
+                groups[database]?.task = nil
+            }
+        }
+        guard let key = xaiKey else {
+            guard groups[database]?.token == token else { return }
+            groups[database]?.running = false
+            groups[database]?.note = "Add an xAI API key on the index server to group videos by subject."
+            groups[database]?.detail = nil
+            return
+        }
+        let store: LibraryStore
+        do {
+            store = try libraryStore(database)
+        } catch {
+            guard groups[database]?.token == token else { return }
+            groups[database]?.note = error.localizedDescription
+            return
+        }
+        let retryURL = dataRoot.appendingPathComponent("grouping-retry-\(database).json")
+        var retries = BackgroundRetryList.load(from: retryURL)
+        if let queue = try? await store.subjectQueue(limit: 4_096) {
+            let pending = Set(queue.map { String($0.id) })
+            for key in retries.dueKeys() where !pending.contains(key) {
+                retries.clear(key)
+            }
+            retries.write(to: retryURL)
+        }
+        var run = GroupingRun()
+        while !Task.isCancelled && groups[database]?.token == token {
+            if let progress = try? await store.subjectProgress() {
+                groups[database]?.assigned = progress.assigned
+                groups[database]?.total = progress.total
+            }
+            let batch: [SubjectCandidate]
+            do {
+                batch = try await nextBatch(store: store, run: run, retries: retries)
+            } catch {
+                guard groups[database]?.token == token else { return }
+                groups[database]?.note = error.localizedDescription
+                return
+            }
+            if batch.isEmpty { break }
+            let names = (try? await store.knownSubjectNames(limit: 120)) ?? []
+            let outcome: IndexGrouper.Outcome
+            do {
+                let body = try SubjectGrouping.requestBody(videos: batch, existingSubjects: names)
+                outcome = await IndexGrouper.complete(apiKey: key, body: body)
+            } catch {
+                guard groups[database]?.token == token else { return }
+                groups[database]?.note = error.localizedDescription
+                return
+            }
+            guard groups[database]?.token == token else { return }
+            let matched: [SubjectAssignment]
+            let busy: Bool
+            switch outcome {
+            case .assignments(let text):
+                let ids = Set(batch.map(\.id))
+                matched = SubjectGrouping.assignments(in: text).filter { ids.contains($0.id) }
+                busy = false
+                if !matched.isEmpty {
+                    do {
+                        try await store.saveSubjectAssignments(matched, candidates: batch)
+                    } catch {
+                        groups[database]?.note = error.localizedDescription
+                        return
+                    }
+                }
+            case .busy(let message):
+                matched = []
+                busy = true
+                groups[database]?.detail = message
+            case .unauthorized:
+                groups[database]?.note = "The xAI API key was rejected. Check it on the index server."
+                groups[database]?.detail = nil
+                return
+            case .failed(let message):
+                if message == "Grouping stopped." { return }
+                groups[database]?.note = "Grouping paused. \(message) Subjects already saved stay on the index server."
+                groups[database]?.detail = nil
+                return
+            }
+            let before = run.deferred
+            if run.record(batchIDs: batch.map(\.id), matched: matched.count, busy: busy) == .retry {
+                let parked = run.deferred.subtracting(before)
+                if !parked.isEmpty {
+                    for id in parked {
+                        retries.park(String(id))
+                    }
+                    retries.write(to: retryURL)
+                }
+                if !busy {
+                    groups[database]?.detail = "The xAI API returned no subject list. Trying again."
+                }
+                do {
+                    try await Task.sleep(nanoseconds: UInt64(max(run.waitSeconds, 1)) * 1_000_000_000)
+                } catch {
+                    return
+                }
+            } else {
+                groups[database]?.detail = nil
+            }
+        }
+        guard groups[database]?.token == token else { return }
+        let progress = try? await store.subjectProgress()
+        groups[database]?.assigned = progress?.assigned ?? 0
+        groups[database]?.total = progress?.total ?? 0
+        groups[database]?.detail = nil
+        groups[database]?.note = SubjectGrouping.finishedNote(
+            assigned: progress?.assigned ?? 0,
+            total: progress?.total ?? 0,
+            deferred: run.deferred.count
+        )
+        scheduleGroupingWake(database: database, retries: retries)
+    }
+
+    private func nextBatch(store: LibraryStore, run: GroupingRun, retries: BackgroundRetryList) async throws -> [SubjectCandidate] {
+        var fetchLimit = SubjectGrouping.batchSize
+        while true {
+            let queue = try await store.subjectQueue(limit: fetchLimit)
+            let pending = queue.filter {
+                !run.deferred.contains($0.id) && !retries.isWaiting(String($0.id))
+            }
+            if !pending.isEmpty || queue.count < fetchLimit {
+                return Array(pending.prefix(run.limit))
+            }
+            fetchLimit += SubjectGrouping.batchSize
+            if fetchLimit > 4_096 { return [] }
+        }
+    }
+
+    private func scheduleGroupingWake(database: String, retries: BackgroundRetryList) {
+        wakes[database]?.cancel()
+        guard let wait = retries.waitSeconds(), wait > 0 else { return }
+        let nanoseconds = UInt64(wait * 1_000_000_000)
+        wakes[database] = Task {
+            try? await Task.sleep(nanoseconds: nanoseconds)
+            guard !Task.isCancelled else { return }
+            self.beginGrouping(database)
+        }
+    }
+
+    private func libraryStore(_ database: String, create: Bool = false) throws -> LibraryStore {
+        let name = try validateDatabase(database)
+        if let open = stores[name] { return open }
+        let directory = try AppDataStore.librariesDirectory(root: dataRoot, createRoot: create)
+        let file = directory.appendingPathComponent(name)
+        let folder = LibraryPath.normalize(directory.path)
+        let path = LibraryPath.normalize(file.path)
+        guard path.hasPrefix(folder + "/") else {
+            throw StoreError(message: "That library is not on this server.")
+        }
+        if !create && !FileManager.default.fileExists(atPath: file.path) {
+            throw StoreError(message: "That library is not on this server.")
+        }
+        let store = try LibraryStore(path: file.path)
+        stores[name] = store
+        return store
+    }
+
+    private func catalogEntry(_ database: String) throws -> AppDataCatalog.Entry {
+        let name = try validateDatabase(database)
+        let catalog = try AppDataStore.loadCatalog(root: dataRoot) ?? AppDataCatalog(version: 1, libraries: [])
+        guard let entry = catalog.libraries.first(where: { $0.database == name }) else {
+            throw StoreError(message: "That library is not on this server.")
+        }
+        return entry
+    }
+
+    private func validateDatabase(_ name: String) throws -> String {
+        guard name.hasSuffix(".sqlite"), name.count == 64 + ".sqlite".count else {
+            throw StoreError(message: "That library is not on this server.")
+        }
+        let hex = name.dropLast(".sqlite".count)
+        guard hex.allSatisfy(\.isHexDigit) else {
+            throw StoreError(message: "That library is not on this server.")
+        }
+        return name
+    }
+
+    private func authorized(_ headers: [String: String]) -> Bool {
+        guard let header = headers["authorization"] else { return false }
+        let prefix = "bearer "
+        guard header.lowercased().hasPrefix(prefix) else { return false }
+        let presented = String(header.dropFirst(prefix.count)).trimmingCharacters(in: .whitespacesAndNewlines)
+        return Self.sameToken(presented, token)
+    }
+
+    private func decode<T: Decodable>(_ type: T.Type, from body: Data) throws -> T {
+        do {
+            return try IndexJSON.value(T.self, from: body)
+        } catch {
+            throw StoreError(message: "The request could not be read.")
+        }
+    }
+
+    private static func sameToken(_ left: String, _ right: String) -> Bool {
+        let a = Array(left.utf8)
+        let b = Array(right.utf8)
+        var diff = a.count ^ b.count
+        for index in 0..<max(a.count, b.count) {
+            let lhs: UInt8 = index < a.count ? a[index] : 0
+            let rhs: UInt8 = index < b.count ? b[index] : 0
+            diff |= Int(lhs ^ rhs)
+        }
+        return diff == 0
+    }
+
+    private static func playbackAddress(_ raw: String?) -> String? {
+        guard let raw else { return nil }
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        guard var components = URLComponents(string: trimmed) else { return trimmed }
+        components.user = nil
+        components.password = nil
+        return components.string ?? trimmed
+    }
+}
+
+private struct ScanJob {
+    var session: ScanSession
+    var running: Bool
+    var progress: ScanProgress
+    var summary: ScanSummary?
+    var error: String?
+}
+
+private struct GroupJob {
+    var task: Task<Void, Never>?
+    var token: Int
+    var running: Bool
+    var assigned: Int = 0
+    var total: Int = 0
+    var note: String?
+    var detail: String?
+}
+
+private enum IndexGrouper {
+    enum Outcome: Sendable {
+        case assignments(String)
+        case unauthorized
+        case busy(String)
+        case failed(String)
+    }
+
+    static func complete(apiKey: String, body: Data) async -> Outcome {
+        var request = URLRequest(url: SubjectGrouping.endpoint)
+        request.httpMethod = "POST"
+        request.timeoutInterval = 180
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
+        request.httpBody = body
+        do {
+            let (data, response) = try await URLSession.shared.data(for: request)
+            let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+            if status == 401 || status == 403 { return .unauthorized }
+            if status == 429 || status >= 500 {
+                return .busy("The xAI API is busy (\(status)).")
+            }
+            guard (200...299).contains(status) else {
+                return .failed("The xAI API returned \(status).")
+            }
+            guard let text = SubjectGrouping.outputText(in: data), !text.isEmpty else {
+                return .assignments("")
+            }
+            return .assignments(text)
+        } catch is CancellationError {
+            return .failed("Grouping stopped.")
+        } catch {
+            return .busy("Couldn't reach the xAI API.")
+        }
+    }
+}

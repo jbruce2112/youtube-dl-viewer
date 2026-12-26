@@ -1,6 +1,6 @@
 # YouTube DL Viewer
 
-A macOS app for a folder full of videos saved with youtube-dl or yt-dlp. Listing that folder in Finder is slow, so the app keeps an index on this Mac and opens the saved list on the next launch.
+A macOS app for a folder full of videos saved with youtube-dl or yt-dlp. Listing that folder in Finder is slow, so an index server keeps the catalog and the apps open the last saved list when that server is out of reach.
 
 Play shows the video in this window, using the VLC engine, so you can keep browsing the list. You can still open a file in the VLC app or another player. The app does not read the video payload while indexing, and it does not delete files. It does read the file header: the channel youtube-dl stores there, and the duration stored by the container.
 
@@ -15,13 +15,13 @@ Play shows the video in this window, using the VLC engine, so you can keep brows
 - See the videos you played recently, newest first
 - Watch a video in this window while you keep browsing the list, fill the screen with it, or pop it into a picture-in-picture window
 - Drag the edge under the video to make the picture taller or shorter
-- Keep the index and watch state in a folder you choose, including a shared drive
+- Keep the catalog and watch state on the index server, shared by the Mac, the iPhone, and the Windows app
 - Browse collections of subjects chosen for each video
 - Read the top comments for a video, including after the video file itself is removed
 
-Collections group videos that share a subject. The xAI API reads the title and the YouTube tags and names one to three subjects. YouTube tags are fetched with yt-dlp when a video has none, saved in the app data index, and sent with the title. A video is sent once unless its title or tags change. The API key stays on this Mac and is not part of the shared index. A subject has to match at least three videos, and not most of the library, before it is listed.
+Collections group videos that share a subject. The index server asks the xAI API to read the title and the YouTube tags and name one to three subjects. YouTube tags are fetched with yt-dlp on the Mac when a video has none, then sent to the server. A video is sent once unless its title or tags change. The API key stays on the index server and is not part of the database. A subject has to match at least three videos, and not most of the library, before it is listed.
 
-The index is one SQLite file per archive. By default it lives in `~/Library/Application Support/YouTubeDLViewer/libraries/`. Settings can put that folder somewhere else, including a shared drive, so another device on the network can open the same progress. An index already in the folder you choose is kept. This Mac's index is copied only when that folder does not have one yet. The file name comes from the archive's path. The Mac app uses that path directly. The iPhone and iPad app reads the shared catalog, opens the same index, and plays the video folder from wherever it is on that device. A rescan on the phone stores the catalog's archive path, so the shared rows stay put. Launching the app does not walk the archive. Rescan does. Watch state, favorites, and recently viewed videos are stored in that index and are kept when a file is rescanned. Recent keeps the newest 100 plays. This Mac also fetches up to 30 top-level comments per video with yt-dlp and stores them in that index by YouTube id. A rescan can drop the video row and leave the comments. The phone does not fetch comments.
+The index is one SQLite file per archive, opened only by the index server. The file name comes from the archive's path. Launching an app does not walk the archive. Rescan asks the server to. Watch state, favorites, and recently viewed videos stay in that index and are kept when a file is rescanned. Recent keeps the newest 100 plays. This Mac also fetches up to 30 top-level comments per video with yt-dlp and sends them to the server, stored by YouTube id. A rescan can drop the video row and leave the comments. The phone does not fetch or show comments.
 
 Play records the position from the player in this window. Open in External Player still asks the VLC app for the playhead. The first time, macOS may ask for permission to control VLC. Other players open the file without reporting a position; use Mark as Watched for those. A video counts as watched at 95% or in the last 15 seconds, whichever is later. Quitting in the first few seconds leaves the saved state alone.
 
@@ -55,44 +55,116 @@ The iOS app is in `ios/`. It needs iOS 27. Open `ios/YouTubeDLViewer.xcodeproj`,
 ./scripts/build-ios.sh
 ```
 
-The first screen asks for the video folder, then for the app-data folder. The library opens after both are set. Choose the same app-data folder as the Mac to share watch progress, favorites, and recent videos. Leave the index on the iPhone to keep a separate one. A folder chosen from the Files app is copied onto the iPhone to open, and written back to that folder. Playback uses the same VLC engine, with a full-width player, a mini player, and full screen. The phone plays each video from the server recorded in the shared catalog. Add the share username and password in Settings when that server asks for them. The chosen video folder is used for playback only when the catalog has no server address. YouTube tag downloads and comment downloads stay on the Mac. Subject grouping can run on the phone. The xAI API key stays on that device.
+The first screen asks for the index server address and token. When that server has more than one library, the next screen asks which one to open. A video folder is optional, and only for files that are already on the iPhone. Playback uses the same VLC engine, with a full-width player, a mini player, and full screen. The phone plays each video from the playback address stored with the library. Add the share username and password in Settings when that server asks for them. YouTube tag downloads and comment downloads stay on the Mac. The phone does not fetch or show comments. Subject grouping runs on the index server.
 
-To try the interface before pointing it at a media server:
+To make a small archive to point the server at:
 
 ```bash
 ./scripts/make-sample-archive.sh
-open "dist/YouTube DL Viewer.app" --args --library /tmp/youtube-dl-viewer-sample
 ```
 
-`--library` is for that launch only. The folder you choose in the app is the one remembered next time.
+Start the index server, set its address in the Mac app, and choose `/tmp/youtube-dl-viewer-sample`. The folder you choose is the one remembered next time.
 
 ## Windows
 
-The Windows app is a WinUI 3 window in [windows/](windows/). It uses the same `libraries/*.sqlite` index and `catalog.json` as the Mac and iOS apps. Build it on Windows. The Mac cannot cross-compile it.
+The Windows app is a WinUI 3 window in [windows/](windows/). It talks to the same index server as the Mac and iOS apps. Build it on Windows. The Mac cannot cross-compile it.
 
 ```powershell
 dotnet test windows/YouTubeDLViewer.sln
 dotnet run --project windows/YouTubeDLViewer/YouTubeDLViewer.csproj -p:Platform=x64
 ```
 
-Quit the Mac app before a Windows rescan or subject grouping, including while it is fetching tags or comments, and quit Windows before opening the Mac app on that same index. How to build and run it is in [windows/README.md](windows/README.md).
+How to build and run it is in [windows/README.md](windows/README.md).
 
-## Not in this version
+## Index server
 
-### An index server
+The Mac app, the Windows app, and the iPhone app talk to one server. That process is the only one that opens the database. Videos stay on the share. Playback does not go through the server. Apps play a local path, a UNC path, or the playback address stored with the library. The SMB password stays on the device that plays the video.
 
-The shared index is one SQLite file. Two machines writing it at the same time can corrupt it. Locks on the share are not reliable between devices, and `busy_timeout` only helps when the lock holds. The phone cannot open that file in place, so it copies the database and, on close, replaces the file on the share. That replace drops watch progress another device saved while the copy was open.
+### On this Mac
 
-A server is the fix. The Mac app, the Windows app, and the phone all talk to it, and none of them open or copy the database. A server that only one app uses leaves the others on the file.
+```bash
+swift run YouTubeDLIndexServer
+```
 
-- One server process, on a machine that stays on, is the only process that opens `libraries/<database>.sqlite`.
-- The database lives on a local disk of that machine. WAL is allowed there. It does not stay on the share while any app can still open it.
-- Videos stay on the share. Playback does not go through the server. Apps still play from a local path, a UNC path, or `catalog.json` `playbackURL`. They may still read `catalog.json` for that address.
-- `user_version` stays 6. Watch progress, favorites, and recent views stay in the tables they use now.
-- Apps ask the server for the list and search, a video's detail, watch progress, favorites, recent views, saved comments, a rescan, and grouping. Tag download and comment download stay on the Mac.
-- The phone drops its local mirror and does not publish a full-file replace onto the share.
-- A lock file or a lock service in front of the shared SQLite file is not this. Apps would still depend on share locks, and the phone would still replace the file.
-- Away from the server, an app shows the startup snapshot it already keeps and does not write watch progress for that session.
-- The xAI key and the SMB password stay out of the database.
+The first run writes `~/Library/Application Support/YouTubeDLViewer/index-server.json` with mode 0600 and a random token. It listens on `0.0.0.0:8765`. The database directory in that file is `server-data` next to it, on this Mac's disk. Put the xAI key in `xAIKey` in that file, or set `XAI_API_KEY` for the server process. The key is not printed and is not stored in the database.
 
-Until the three apps switch together, they keep opening the shared file the way they do now, one writer at a time.
+### On Ubuntu
+
+The same program runs in Docker, from an Ubuntu 24.04 image. Install Docker Engine and the Compose plugin, copy this repo onto the Ubuntu machine, and build there so the image matches that machine.
+
+The container keeps its files in the `index-data` volume:
+
+- Config: `/var/lib/youtube-dl-viewer/index-server.json`
+- Databases: `/var/lib/youtube-dl-viewer/data`
+
+Edit `compose.yaml` before the first start.
+
+Mount the video archive read-only. Uncomment the archive volume and set the left side to the folder on the Ubuntu machine:
+
+```yaml
+    volumes:
+      - index-data:/var/lib/youtube-dl-viewer
+      - /mnt/videos/youtube-dl:/videos:ro
+```
+
+Uncomment `INDEX_MOUNTS`. The left side is the archive path stored in the catalog. The right side is that folder inside the container. For a library whose catalog path is `/Volumes/media/videos/youtube-dl`:
+
+```yaml
+      INDEX_MOUNTS: /Volumes/media/videos/youtube-dl=/videos
+```
+
+More than one pair is separated by a newline or `;`. Rescan reads `/videos` and stores the catalog path. Playback stays on the Mac, the iPhone, and the Windows PC.
+
+For subject grouping, put the xAI key in a `.env` file next to `compose.yaml` and leave that file uncommitted:
+
+```
+XAI_API_KEY=your-key
+```
+
+Compose passes it in as `XAI_API_KEY`. A blank value leaves a key already saved in `index-server.json`. The key is not printed and is not stored in the database.
+
+To choose the token yourself, add this under `environment` and set `INDEX_TOKEN` in that same `.env` file before the first start:
+
+```yaml
+      INDEX_TOKEN: ${INDEX_TOKEN:-}
+```
+
+Leave `INDEX_TOKEN` unset and the first start writes a random token into the config file.
+
+`INDEX_DATA_ROOT`, `INDEX_LISTEN_HOST`, and `INDEX_LISTEN_PORT` override the file the same way. The image already sets the data directory, `0.0.0.0`, and port `8765`.
+
+From the repo directory:
+
+```bash
+docker compose up -d --build
+```
+
+The first build downloads the Swift image and compiles the server. Later starts reuse the image. The container listens on port `8765` and comes back when the machine reboots.
+
+Check it from the Ubuntu machine. Health needs no token:
+
+```bash
+curl -fsS http://127.0.0.1:8765/v1/health
+```
+
+Every other route needs the bearer token. If a firewall is on, allow TCP `8765` from the local network.
+
+The first start writes `index-server.json` with mode `0600`. The log says where that file is and does not print the token. Read the `token` field:
+
+```bash
+docker compose exec index cat /var/lib/youtube-dl-viewer/index-server.json
+```
+
+Copy `token` into each app. Leave `xAIKey` in the file when it has a value. `INDEX_TOKEN`, `INDEX_MOUNTS`, and the listen settings are saved into that file on the first start. Later starts keep the file and still apply those values for that start. `XAI_API_KEY` is used for that start and stays out of the file.
+
+`docker compose logs index` shows the listen address and the data directory. `docker compose down` stops the container and leaves the `index-data` volume in place. Removing that volume deletes the config and the databases.
+
+### In the apps
+
+Each app saves the server URL and the token in its own settings. On the Mac that is Settings. On the iPhone it is the first screen. On Windows it is the first window. Leave the token blank when a token is already saved. Use the Ubuntu machine's address on the local network, such as `http://192.168.1.20:8765`. The Mac and iPhone apps allow that local HTTP connection.
+
+Choose the archive folder in the Mac app. That creates the library on the server. Rescan walks the archive from the server. The iPhone and the Windows app open a library that already exists.
+
+The server starts empty. It does not open the index that already lives on the share. Leave that copy where it is until you decide to retire it. An old app that can still open the share file can replace it.
+
+To move a server that is already running on the Mac, copy its `server-data` directory into `/var/lib/youtube-dl-viewer/data` in the volume, point the apps at the new URL, and set `INDEX_MOUNTS` when the archive path on Ubuntu differs from the path stored in the catalog. `user_version` stays 6. Away from the server, an app shows the startup snapshot it already keeps and does not write watch progress for that session.

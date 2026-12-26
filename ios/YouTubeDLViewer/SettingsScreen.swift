@@ -4,7 +4,8 @@ import YouTubeDLViewerCore
 struct SettingsScreen: View {
     @Bindable var model: LibraryModel
     @AppStorage("includeSubfolders") private var includeSubfolders = true
-    @State private var apiKeyDraft = ""
+    @State private var serverURLDraft = ""
+    @State private var serverTokenDraft = ""
     @State private var smbRootDraft = ""
     @State private var smbUserDraft = ""
     @State private var smbPasswordDraft = ""
@@ -29,7 +30,7 @@ struct SettingsScreen: View {
                     Button("Stop Scan") { model.stopScan() }
                 } else {
                     Button("Rescan") { model.rescan() }
-                        .disabled(model.mediaRoot == nil)
+                        .disabled(!model.indexConnected)
                 }
             } header: {
                 Text("Archive")
@@ -125,99 +126,62 @@ struct SettingsScreen: View {
                 Text(playbackFooter)
             }
 
-            if model.sharedArchivePath != nil || !model.catalogMatches.isEmpty {
-                Section {
-                    if let shared = model.sharedArchivePath {
-                        Text("Watch progress is stored in the shared index for \(shared).")
-                            .font(.callout)
-                        Button("Use a Separate Index on This iPhone") {
-                            Task { await model.useIdentity(.local) }
+            Section {
+                TextField("http://server:8765", text: $serverURLDraft)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                    .keyboardType(.URL)
+                SecureField("Access token", text: $serverTokenDraft)
+                    .textContentType(.password)
+                Button("Save Index Server") {
+                    model.saveIndexServer(url: serverURLDraft, token: serverTokenDraft)
+                    serverTokenDraft = ""
+                }
+                .disabled(serverURLDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                if model.catalogMatches.count > 1 {
+                    ForEach(model.catalogMatches, id: \.database) { entry in
+                        Button(entry.archivePath) {
+                            Task { await model.chooseLibrary(entry) }
                         }
                         .disabled(model.isScanning)
-                    } else {
-                        Text("This iPhone keeps its own index for this folder.")
-                            .font(.callout)
-                        ForEach(model.catalogMatches, id: \.archivePath) { entry in
-                            Button("Use the Shared Index") {
-                                Task { await model.useIdentity(.shared(entry.archivePath)) }
-                            }
-                            .disabled(model.isScanning)
-                            Text(entry.archivePath)
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                        }
                     }
-                } header: {
-                    Text("Index")
-                } footer: {
-                    Text("A separate index does not change the shared one. Videos grouped on the Mac stay in the shared index.")
-                }
-            }
-
-            Section {
-                LabeledContent("App Data") {
-                    Text(model.appDataURL.path)
-                        .lineLimit(3)
-                        .truncationMode(.middle)
-                        .multilineTextAlignment(.trailing)
-                }
-                Button("Choose App Data Folder") { model.beginPick(.appData) }
-                    .disabled(model.isScanning)
-                if !model.appDataIsDefault {
-                    Button("Use the Folder on This iPhone") {
-                        Task { await model.useDeviceAppData() }
-                    }
-                    .disabled(model.isScanning)
-                }
-            } header: {
-                Text("Shared Index")
-            } footer: {
-                Text("The video index and watch state are stored here. Choose the same folder the Mac uses. An index already in that folder is kept. This iPhone's index is copied only when that folder does not have one yet.")
-            }
-
-            Section {
-                if model.apiKeyFromEnvironment {
-                    Text("Using the key from the environment.")
+                } else if let shared = model.sharedArchivePath {
+                    Text(shared)
                         .font(.callout)
                         .foregroundStyle(.secondary)
                 }
-                SecureField("xAI API key", text: $apiKeyDraft)
-                    .textContentType(.password)
-                    .textInputAutocapitalization(.never)
-                    .autocorrectionDisabled()
-                Button("Save Key") {
-                    model.saveAPIKey(apiKeyDraft)
-                    apiKeyDraft = ""
-                }
-                .disabled(apiKeyDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                if model.apiKeyIsSet {
-                    Button("Remove Key", role: .destructive) {
-                        model.removeAPIKey()
-                        apiKeyDraft = ""
-                    }
-                }
+            } header: {
+                Text("Index Server")
+            } footer: {
+                Text(model.indexTokenIsSet
+                     ? "A token is already saved. Leave the token blank to keep it. The xAI API key stays on the index server."
+                     : "The token stays on this iPhone. The xAI API key stays on the index server.")
+            }
+
+            Section {
                 if let note = model.groupingNote {
                     Text(note)
                         .font(.callout)
                         .foregroundStyle(.secondary)
                 }
-                if model.apiKeyIsSet {
-                    if model.groupingRunning {
-                        Button("Stop Grouping") { model.stopGroupingSubjects() }
-                    } else {
-                        Button("Group Subjects") { model.groupSubjectsNow() }
-                            .disabled(model.mediaRoot == nil || model.isScanning)
-                    }
+                if model.groupingRunning {
+                    Button("Stop Grouping") { model.stopGroupingSubjects() }
+                } else if model.serverKeyConfigured {
+                    Button("Group Subjects") { model.groupSubjectsNow() }
+                        .disabled(!model.indexConnected || model.isScanning)
                 }
             } header: {
                 Text("Subjects")
             } footer: {
-                Text("The key stays on this iPhone. Requests send the title and YouTube tags. The key is not written into the shared index. YouTube tags are downloaded on the Mac. This iPhone groups videos from the tags already stored in the index.")
+                Text("Grouping runs on the index server. YouTube tags are still downloaded on the Mac.")
             }
         }
         .navigationTitle("Settings")
         .navigationBarTitleDisplayMode(.inline)
         .onAppear {
+            if serverURLDraft.isEmpty {
+                serverURLDraft = model.indexServerURL
+            }
             model.refreshSuggestedPlayback()
             serverBrowser.start()
             guard !loadedSMBDrafts else { return }
