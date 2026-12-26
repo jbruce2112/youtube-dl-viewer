@@ -1,6 +1,10 @@
 import CoreFoundation
-import CryptoKit
 import Foundation
+#if os(Linux)
+import Crypto
+#else
+import CryptoKit
+#endif
 
 public struct SubjectCandidate: Equatable, Sendable {
     public var id: Int64

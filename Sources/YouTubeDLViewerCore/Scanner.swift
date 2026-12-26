@@ -1,5 +1,4 @@
 import Foundation
-import os
 
 public enum ScanError: LocalizedError, Sendable {
     case folderUnavailable(String)
@@ -341,12 +340,10 @@ public enum LibraryScanner {
            let data = try? Data(contentsOf: jsonURL, options: [.mappedIfSafe]) {
             parsed = Metadata.parse(data: data)
             if parsed == nil {
-                Logger(subsystem: "local.youtubedl.viewer", category: "scan")
-                    .error("Couldn't read metadata for \(filename, privacy: .public)")
+                IndexLog.error(category: "scan", "Couldn't read metadata for \(filename)")
             }
         } else if sidecars.jsonSize > 8_000_000 {
-            Logger(subsystem: "local.youtubedl.viewer", category: "scan")
-                .error("Skipping large info json for \(filename, privacy: .public)")
+            IndexLog.error(category: "scan", "Skipping large info json for \(filename)")
         }
 
         let container = ContainerTags.read(url: url)

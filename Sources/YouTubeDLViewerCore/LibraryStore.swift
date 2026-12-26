@@ -1,9 +1,7 @@
 import Foundation
-import os
 
 public actor LibraryStore {
     private let connection: SQLiteConnection
-    private let log = Logger(subsystem: "local.youtubedl.viewer", category: "index")
 
     public init(path: String) throws {
         let connection = try SQLiteConnection(path: path)
@@ -109,7 +107,7 @@ public actor LibraryStore {
                 rows.append(Self.readListRow(statement))
             }
         } catch {
-            log.error("Search failed for \(match ?? "", privacy: .public): \(String(describing: error), privacy: .public)")
+            IndexLog.error(category: "index", "Search failed for \(match ?? ""): \(String(describing: error))")
             throw error
         }
         return rows

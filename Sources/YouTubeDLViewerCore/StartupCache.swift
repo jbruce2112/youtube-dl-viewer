@@ -1,5 +1,9 @@
-import CryptoKit
 import Foundation
+#if os(Linux)
+import Crypto
+#else
+import CryptoKit
+#endif
 
 /// A cheap summary of the shared index. Startup compares it to the open database
 /// and skips reading every video when nothing has changed.
