@@ -370,6 +370,7 @@ private struct StatusAdded: View {
 private struct StatusCleanup: View {
     var model: LibraryModel
     var stats: LibraryStats
+    @Environment(\.openWindow) private var openWindow
 
     var body: some View {
         StatusSection(title: "Cleanup") {
@@ -389,6 +390,11 @@ private struct StatusCleanup: View {
                 .padding(.vertical, 6)
             }
             .disabled(stats.duplicates.isEmpty)
+            Button("Review Duplicates") { openWindow(id: DuplicatesView.windowID) }
+                .buttonStyle(.borderless)
+                .font(.caption)
+                .padding(.leading, 18)
+                .help("Compare copies and list the files to delete")
 
             DisclosureGroup("No longer on YouTube: \(Format.decimal(Int64(stats.gone.count)))") {
                 list(stats.gone)

@@ -118,6 +118,37 @@ public actor RemoteIndex {
         }
     }
 
+    public func duplicates() async throws -> DuplicateReport {
+        do {
+            return try await get(library("duplicates"))
+        } catch let error as StoreError where error.message == "That index request is not available." {
+            throw StoreError(message: "This index server is older than the app. Update it to review duplicates.")
+        }
+    }
+
+    /// Marks copies the user plans to delete, or clears the marks. No file is touched.
+    public func markDuplicates(_ ids: [Int64], marked: Bool) async throws -> DuplicateReport {
+        try await send(
+            "PUT",
+            library("duplicates/marks"),
+            body: try IndexJSON.data(DuplicateMarks(ids: ids, marked: marked))
+        )
+    }
+
+    /// The files of every marked copy.
+    public func duplicateFiles() async throws -> DuplicateFileList {
+        try await get(library("duplicates/files"))
+    }
+
+    /// Tells the server where the archive is on the machine that holds it, for the paths in the list.
+    public func setArchiveFolder(_ folder: String) async throws -> DuplicateFileList {
+        try await send(
+            "PUT",
+            library("duplicates/folder"),
+            body: try IndexJSON.data(DuplicateFolder(folder: folder))
+        )
+    }
+
     /// Videos whose place on YouTube has not been checked lately.
     public func availabilityQueue() async throws -> [TagFetchTarget] {
         try await get(library("availability/queue"))

@@ -19,6 +19,12 @@ struct YouTubeDLViewerApp: App {
         .defaultSize(width: 760, height: 820)
         .defaultLaunchBehavior(.suppressed)
 
+        Window("Duplicates", id: DuplicatesView.windowID) {
+            DuplicatesView(model: LibraryModel.shared)
+        }
+        .defaultSize(width: 1100, height: 760)
+        .defaultLaunchBehavior(.suppressed)
+
         Settings {
             SettingsView(model: LibraryModel.shared)
         }
@@ -41,6 +47,12 @@ struct LibraryCommands: Commands {
                 openWindow(id: LibraryStatusView.windowID)
             }
             .keyboardShortcut("i", modifiers: [.command, .shift])
+            .disabled(model.folderURL == nil)
+
+            Button("Review Duplicates") {
+                openWindow(id: DuplicatesView.windowID)
+            }
+            .keyboardShortcut("d", modifiers: [.command, .shift])
             .disabled(model.folderURL == nil)
 
             Divider()

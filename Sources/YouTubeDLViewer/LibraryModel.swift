@@ -672,6 +672,23 @@ final class LibraryModel {
         try await store?.stats()
     }
 
+    /// Nil when no library is open.
+    func duplicateReport() async throws -> DuplicateReport? {
+        try await store?.duplicates()
+    }
+
+    func markDuplicates(_ ids: [Int64], marked: Bool) async throws -> DuplicateReport? {
+        try await store?.markDuplicates(ids, marked: marked)
+    }
+
+    func duplicateFiles() async throws -> DuplicateFileList? {
+        try await store?.duplicateFiles()
+    }
+
+    func setArchiveFolder(_ folder: String) async throws -> DuplicateFileList? {
+        try await store?.setArchiveFolder(folder)
+    }
+
     /// Selects one video in the main window. Filters are cleared so the list can show it.
     func showVideo(_ id: Int64) {
         searchText = ""
@@ -680,6 +697,7 @@ final class LibraryModel {
         NSApp.windows.first {
             $0.isVisible && $0.canBecomeMain && !($0 is NSPanel)
                 && $0.identifier?.rawValue.contains(LibraryStatusView.windowID) != true
+                && $0.identifier?.rawValue.contains(DuplicatesView.windowID) != true
         }?.makeKeyAndOrderFront(nil)
     }
 

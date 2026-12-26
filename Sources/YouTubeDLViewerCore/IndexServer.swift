@@ -619,6 +619,14 @@ private actor IndexService {
             return await catching { try await self.videoID(database, path: query["path"] ?? "") }
         case ("GET", "stats", []):
             return await catching { try await self.stats(database) }
+        case ("GET", "duplicates", []):
+            return await catching { try await self.duplicates(database) }
+        case ("PUT", "duplicates", ["marks"]):
+            return await catching { try await self.markDuplicates(database, body: body) }
+        case ("GET", "duplicates", ["files"]):
+            return await catching { try await self.duplicateFiles(database) }
+        case ("PUT", "duplicates", ["folder"]):
+            return await catching { try await self.setArchiveFolder(database, body: body) }
         case ("GET", "availability", ["queue"]):
             return await catching { try await self.libraryStore(database).availabilityQueue() }
         case ("PUT", "availability", []):
@@ -1044,6 +1052,34 @@ private actor IndexService {
         let request = try decode(IndexAvailability.self, from: body)
         try await libraryStore(database).saveAvailability(youtubeID: request.youtubeID, gone: request.gone)
         return IndexAck(ok: true)
+    }
+
+    private func duplicates(_ database: String) async throws -> DuplicateReport {
+        DuplicateReport(groups: DuplicateFinder.groups(try await libraryStore(database).duplicateCandidates()))
+    }
+
+    private func markDuplicates(_ database: String, body: Data) async throws -> DuplicateReport {
+        let request = try decode(DuplicateMarks.self, from: body)
+        try await libraryStore(database).setDuplicateMarks(request.ids, marked: request.marked)
+        return try await duplicates(database)
+    }
+
+    private func duplicateFiles(_ database: String) async throws -> DuplicateFileList {
+        let archive = try catalogEntry(database).archivePath
+        var folder = try await libraryStore(database).archiveFolder()
+        // Outside a container the server and the shell see the same paths.
+        if folder == nil, !FileManager.default.fileExists(atPath: "/.dockerenv") { folder = archive }
+        return DuplicateFiles.list(
+            groups: try await duplicates(database).groups,
+            archive: archive,
+            archiveFolder: folder
+        )
+    }
+
+    private func setArchiveFolder(_ database: String, body: Data) async throws -> DuplicateFileList {
+        let request = try decode(DuplicateFolder.self, from: body)
+        try await libraryStore(database).setArchiveFolder(try DuplicateFiles.validatedFolder(request.folder))
+        return try await duplicateFiles(database)
     }
 
     private func thumbnailRoot() -> String {

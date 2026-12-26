@@ -429,6 +429,7 @@ public actor LibraryStore {
             }
         }
         let before = try count()
+        try carryOverFromDeletedCopies(keeping: paths)
         try connection.exec("DELETE FROM videos WHERE path NOT IN (SELECT path FROM temp.seen_paths)")
         try connection.exec("DELETE FROM watch WHERE video_id NOT IN (SELECT id FROM videos)")
         try connection.exec("DELETE FROM favorite WHERE video_id NOT IN (SELECT id FROM videos)")
@@ -438,6 +439,7 @@ public actor LibraryStore {
         try connection.exec("DELETE FROM thumbnail_fetch WHERE video_id NOT IN (SELECT id FROM videos)")
         try connection.exec("DELETE FROM model_assignment WHERE video_id NOT IN (SELECT id FROM videos)")
         try connection.exec("DELETE FROM media_info WHERE video_id NOT IN (SELECT id FROM videos)")
+        try connection.exec("DELETE FROM duplicate_mark WHERE video_id NOT IN (SELECT id FROM videos)")
         let after = try count()
         return before - after
     }
@@ -1313,6 +1315,7 @@ extension SQLiteConnection {
         try exec(Self.thumbnailSchema)
         try exec(Self.mediaSchema)
         try exec(Self.availabilitySchema)
+        try exec(Self.duplicateSchema)
     }
 
     private static let tagSchema = """
@@ -1406,6 +1409,19 @@ extension SQLiteConnection {
         youtube_id TEXT PRIMARY KEY,
         gone INTEGER NOT NULL,
         checked_at REAL NOT NULL
+    );
+    """
+
+    /// Copies the user plans to delete. The size and date keep a mark from passing to a file that replaced the marked one.
+    private static let duplicateSchema = """
+    CREATE TABLE IF NOT EXISTS duplicate_mark (
+        video_id INTEGER PRIMARY KEY,
+        file_size INTEGER NOT NULL,
+        file_mtime REAL NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS library_setting (
+        name TEXT PRIMARY KEY,
+        value TEXT
     );
     """
 
