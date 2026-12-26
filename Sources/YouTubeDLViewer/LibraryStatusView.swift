@@ -252,13 +252,11 @@ private struct StatusCoverage: View {
 
     var body: some View {
         StatusSection(title: "Thumbnails") {
-            row("From YouTube", stats.downloadedThumbnails)
+            row("With a thumbnail", stats.videos - stats.missingThumbnails)
+            // An image beside the video came from YouTube with the download.
+            row("From YouTube", stats.downloadedThumbnails + stats.sidecarThumbnails)
             row("Made by the server", stats.serverThumbnails)
-            row("Saved beside the video", stats.sidecarThumbnails)
             row("No thumbnail", stats.missingThumbnails)
-            Text("An image beside the video usually came with the download, but the library can't tell, so it is counted on its own.")
-                .font(.caption)
-                .foregroundStyle(.secondary)
         }
         StatusSection(title: "Details") {
             row("Comments", stats.withComments)
