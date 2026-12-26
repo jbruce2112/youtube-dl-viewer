@@ -265,7 +265,7 @@ private enum IndexWait {
 
 private enum IndexSocket {
     static func listen(host: String, port: UInt16) throws -> (Int32, UInt16) {
-        let fd = socket(AF_INET, SOCK_STREAM, 0)
+        let fd = socket(AF_INET, streamType, 0)
         guard fd >= 0 else {
             throw StoreError(message: "Couldn't open a socket for the index server.")
         }
@@ -317,8 +317,18 @@ private enum IndexSocket {
         _ = setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size))
         _ = setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size))
         var yes: Int32 = 1
-        _ = setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &yes, socklen_t(MemoryLayout.size(ofValue: yes)))
+        _ = setsockopt(fd, tcpLevel, tcpNoDelay, &yes, socklen_t(MemoryLayout.size(ofValue: yes)))
     }
+
+    #if canImport(Darwin)
+    private static let streamType: Int32 = SOCK_STREAM
+    private static let tcpLevel: Int32 = IPPROTO_TCP
+    private static let tcpNoDelay: Int32 = TCP_NODELAY
+    #else
+    private static let streamType = Int32(SOCK_STREAM.rawValue)
+    private static let tcpLevel = Int32(IPPROTO_TCP)
+    private static let tcpNoDelay = Int32(TCP_NODELAY)
+    #endif
 
     static func readRequest(_ fd: Int32) -> IndexRequestBytes? {
         var buffer = Data()

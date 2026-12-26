@@ -159,8 +159,11 @@ public enum AppDataStore {
         return try JSONDecoder().decode(AppDataCatalog.self, from: data)
     }
 
-    /// A coordinated read. The Files provider can hand back a cached `catalog.json` that is missing `playbackURL`, and Play then copies the video instead of opening the share.
+    /// A coordinated read on Apple. The Files provider can hand back a cached `catalog.json` that is missing `playbackURL`, and Play then copies the video instead of opening the share. The server reads its own file directly.
     private static func contents(of file: URL) throws -> Data {
+        #if os(Linux)
+        return try Data(contentsOf: file)
+        #else
         final class Payload: @unchecked Sendable {
             var data: Data?
             var error: Error?
@@ -178,6 +181,7 @@ public enum AppDataStore {
         if let error = payload.error { throw error }
         if let data = payload.data { return data }
         throw CocoaError(.fileReadUnknown)
+        #endif
     }
 
     /// Catalog entries whose archive folder name matches the folder opened on this device.

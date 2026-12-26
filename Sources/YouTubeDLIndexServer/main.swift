@@ -16,8 +16,13 @@ struct ServerFile: Codable {
 }
 
 func fail(_ message: String) -> Never {
-    fputs(message + "\n", stderr)
+    say(message, to: .standardError)
     exit(1)
+}
+
+func say(_ message: String, to handle: FileHandle = .standardOutput) {
+    let line = message + "\n"
+    try? handle.write(contentsOf: Data(line.utf8))
 }
 
 func trimmedEnvironment(_ name: String) -> String? {
@@ -113,11 +118,15 @@ do {
     fail(error.localizedDescription)
 }
 server.start()
-await server.groupAll()
-if created {
-    print("Wrote \(configURL.path)")
-    print("The token is in that file. It is not stored in the database.")
+// Stay on the main thread. A top-level await resumes on another thread, and
+// dispatchMain() then traps in libdispatch on Linux.
+Task {
+    await server.groupAll()
 }
-print("Index server listening on \(file.listenHost):\(server.port)")
-print("Library data: \(file.dataRoot)")
+if created {
+    say("Wrote \(configURL.path)")
+    say("The token is in that file. It is not stored in the database.")
+}
+say("Index server listening on \(file.listenHost):\(server.port)")
+say("Library data: \(file.dataRoot)")
 dispatchMain()

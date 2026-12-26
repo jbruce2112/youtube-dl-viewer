@@ -11,7 +11,7 @@ COPY Package.swift ./
 COPY Sources ./Sources
 COPY Tests ./Tests
 COPY linux ./linux
-RUN swift build -c release --static-swift-stdlib --product YouTubeDLIndexServer
+RUN swift build -c release --product YouTubeDLIndexServer
 
 FROM swift:6.2-noble-slim
 
