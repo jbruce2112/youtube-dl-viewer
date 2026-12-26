@@ -142,4 +142,107 @@ final class IndexServerTests: XCTestCase {
         let ack = try IndexJSON.value(IndexAck.self, from: health)
         XCTAssertTrue(ack.ok)
     }
+
+    func testThumbnailUploadStaysInTheServerDataFolder() async throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("ytv-thumb-server-\(UUID().uuidString)", isDirectory: true)
+        let archive = root.appendingPathComponent("archive", isDirectory: true)
+        let dataRoot = root.appendingPathComponent("data", isDirectory: true)
+        try FileManager.default.createDirectory(at: archive, withIntermediateDirectories: true)
+        let upload = archive.appendingPathComponent("Upload [aaaaaaaaaaa].mp4")
+        let miss = archive.appendingPathComponent("Miss [bbbbbbbbbbb].mp4")
+        let sidecarVideo = archive.appendingPathComponent("Sidecar [ccccccccccc].mp4")
+        try Data("video".utf8).write(to: upload)
+        try Data("miss".utf8).write(to: miss)
+        try Data("side".utf8).write(to: sidecarVideo)
+        try Data("notes".utf8).write(to: archive.appendingPathComponent("Notes.mp4"))
+        let server = try IndexServer(options: IndexServerOptions(
+            dataRoot: dataRoot,
+            token: "test-token",
+            listenHost: "127.0.0.1",
+            listenPort: 0,
+            archives: [archive.path]
+        ))
+        server.start()
+        defer {
+            server.stop()
+            try? FileManager.default.removeItem(at: root)
+        }
+        let base = try XCTUnwrap(URL(string: "http://127.0.0.1:\(server.port)"))
+        let catalog = try await IndexDirectory.catalog(baseURL: base, token: "test-token")
+        let created = try XCTUnwrap(catalog.libraries.first)
+        let client = RemoteIndex(baseURL: base, token: "test-token", database: created.database)
+        _ = try await client.startRescan(includeSubfolders: true)
+        var summary: ScanSummary?
+        for _ in 0..<50 {
+            let status = try await client.rescanStatus()
+            if !status.running {
+                summary = status.summary
+                XCTAssertNil(status.error)
+                break
+            }
+            try await Task.sleep(nanoseconds: 100_000_000)
+        }
+        XCTAssertEqual(summary?.videosFound, 4)
+
+        let queued = try await client.thumbnailFetchQueue()
+        XCTAssertEqual(Set(queued.pending.map(\.videoID)), ["aaaaaaaaaaa", "bbbbbbbbbbb", "ccccccccccc"])
+        XCTAssertTrue(queued.ready.isEmpty)
+        func id(_ videoID: String) throws -> Int64 {
+            try XCTUnwrap(queued.pending.first { $0.videoID == videoID }?.id)
+        }
+        let uploadID = try id("aaaaaaaaaaa")
+        let missID = try id("bbbbbbbbbbb")
+        let sidecarID = try id("ccccccccccc")
+
+        let sidecarBytes = Data([0xFF, 0xD8, 0xFF, 0x11])
+        try sidecarBytes.write(to: archive.appendingPathComponent("Sidecar [ccccccccccc].jpg"))
+        let adoptedPath = try await client.saveThumbnail(videoID: sidecarID, image: Data([0xFF, 0xD8, 0xFF, 0x22]))
+        XCTAssertNotNil(LibraryPath.relativePath(filePath: adoptedPath, rootPath: archive.path))
+        let adopted = try await client.thumbnailData(videoID: sidecarID)
+        XCTAssertEqual(adopted, sidecarBytes)
+
+        let image = Data([0xFF, 0xD8, 0xFF, 0xD9])
+        let storedPath = try await client.saveThumbnail(videoID: uploadID, image: image)
+        XCTAssertNil(LibraryPath.relativePath(filePath: storedPath, rootPath: archive.path))
+        XCTAssertTrue(storedPath.contains("/thumbnails/"))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: archive.appendingPathComponent("Upload [aaaaaaaaaaa].jpg").path))
+        let downloaded = try await client.thumbnailData(videoID: uploadID)
+        XCTAssertEqual(downloaded, image)
+
+        do {
+            _ = try await client.saveThumbnail(videoID: missID, image: Data("hello".utf8))
+            XCTFail("A text body should be refused.")
+        } catch {
+            XCTAssertTrue(error.localizedDescription.contains("JPEG"))
+        }
+        let stillQueued = try await client.thumbnailFetchQueue()
+        XCTAssertEqual(stillQueued.pending.map(\.videoID), ["bbbbbbbbbbb"])
+        let recorded = try await client.recordThumbnailMiss(videoID: missID)
+        XCTAssertTrue(recorded)
+        let repeated = try await client.recordThumbnailMiss(videoID: missID)
+        XCTAssertFalse(repeated)
+        let done = try await client.thumbnailFetchQueue()
+        XCTAssertTrue(done.pending.isEmpty)
+        let revision = try await client.indexRevision()
+        XCTAssertGreaterThan(revision.newestThumbnailFetch, 0)
+
+        try Data("video-edited".utf8).write(to: upload)
+        _ = try await client.startRescan(includeSubfolders: true)
+        var rescanned = false
+        for _ in 0..<50 {
+            let status = try await client.rescanStatus()
+            if !status.running {
+                XCTAssertNil(status.error)
+                rescanned = true
+                break
+            }
+            try await Task.sleep(nanoseconds: 100_000_000)
+        }
+        XCTAssertTrue(rescanned)
+        let after = try await client.thumbnailData(videoID: uploadID)
+        XCTAssertEqual(after, image)
+        let rows = try await client.list(matching: "Upload", scope: .filename)
+        XCTAssertEqual(rows.first?.thumbnailPath, storedPath)
+    }
 }

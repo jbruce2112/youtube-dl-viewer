@@ -168,4 +168,70 @@ final class TagFetchBox: @unchecked Sendable {
         }
         return .retry
     }
+
+    /// One thumbnail, written into a temp folder. A stop terminates this process the same way as a tag fetch.
+    func runThumbnail(executable: URL, url: String) -> ThumbnailFetchOutcome {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("yt-thumb-\(UUID().uuidString)", isDirectory: true)
+        do {
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        } catch {
+            return .retry
+        }
+        defer { try? FileManager.default.removeItem(at: directory) }
+
+        let process = Process()
+        process.executableURL = executable
+        process.currentDirectoryURL = directory
+        let thumbnail = directory.appendingPathComponent("thumb.%(ext)s").path
+        process.arguments = [
+            "--skip-download",
+            "--write-thumbnail",
+            "--ignore-no-formats-error",
+            "--no-warnings",
+            "--no-playlist",
+            "--ignore-errors",
+            "--no-progress",
+            "--socket-timeout", "20",
+            "--output", "thumbnail:\(thumbnail)",
+            "--output", directory.appendingPathComponent("video.%(ext)s").path,
+            url,
+        ]
+        let errorURL = directory.appendingPathComponent("yt-dlp.err")
+        FileManager.default.createFile(atPath: errorURL.path, contents: nil)
+        guard let errors = try? FileHandle(forWritingTo: errorURL) else { return .retry }
+        process.standardOutput = FileHandle.nullDevice
+        process.standardError = errors
+        lock.lock()
+        self.process = process
+        lock.unlock()
+        defer {
+            lock.lock()
+            self.process = nil
+            lock.unlock()
+            try? errors.close()
+        }
+        do {
+            try process.run()
+        } catch {
+            return .retry
+        }
+        let killer = DispatchWorkItem {
+            if process.isRunning { process.terminate() }
+        }
+        DispatchQueue.global().asyncAfter(deadline: .now() + 60, execute: killer)
+        process.waitUntilExit()
+        killer.cancel()
+        if let data = ThumbnailFile.preferredImageData(in: directory) {
+            return .image(data)
+        }
+        let stderr = (try? String(contentsOf: errorURL, encoding: .utf8)) ?? ""
+        if YouTubeTagLine.isPermanentFailure(stderr) {
+            return .unavailable
+        }
+        if process.terminationStatus == 0 {
+            return .missing
+        }
+        return .retry
+    }
 }

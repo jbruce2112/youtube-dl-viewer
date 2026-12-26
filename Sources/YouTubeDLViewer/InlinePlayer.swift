@@ -7,10 +7,32 @@ import YouTubeDLViewerCore
 @MainActor
 @Observable
 final class InlineViewer {
-    let player = Player()
+    /// libVLC tries an AV1 hardware decoder before the software ones. That probe opens a
+    /// video output and leaves its picture pool empty, and the next decoder crashes.
+    /// dav1d and aom run first, then ffmpeg. Opus is named because this ffmpeg has no
+    /// Opus decoder, and YouTube audio is Opus. Nothing after that is probed.
+    /// Clock synchro is off so a jump in the file's timestamps does not stall the picture.
+    private static let engine: VLCInstance = {
+        let arguments = VLCInstance.defaultArguments + [
+            "--codec=dav1d,aom,ffmpeg,opus,none",
+            "--clock-synchro=0",
+        ]
+        return (try? VLCInstance(
+            arguments: arguments,
+            applicationName: "YouTube DL Viewer",
+            httpUserAgent: "YouTubeDLViewer"
+        )) ?? .shared
+    }()
+
+    let player = Player(instance: InlineViewer.engine)
     private(set) var path: String?
     var onSample: ((String, WatchProgress) async -> Void)?
 
+    private var pendingURL: URL?
+    /// True once the single video view is in a window at a real size. Playback started
+    /// earlier makes libVLC drop the video decoder and keep only audio.
+    private var surfaceReady = false
+    private var playbackGeneration = 0
     private var pendingResume: TimeInterval?
     private var didSeek = false
     private var markedEnded = false
@@ -26,7 +48,9 @@ final class InlineViewer {
         capturePosition()
         loop?.cancel()
         loop = nil
+        playbackGeneration += 1
         path = progressPath ?? url.path
+        pendingURL = url
         let resume = resume.flatMap { $0 >= WatchRules.minimumProgress ? $0 : nil }
         pendingResume = resume
         didSeek = resume == nil
@@ -34,24 +58,60 @@ final class InlineViewer {
         reportedFailure = false
         playbackError = nil
         lastRecord = .distantPast
+        guard surfaceReady else { return }
         do {
-            try player.play(url: url)
+            try commitPendingPlayback()
         } catch {
             path = nil
+            pendingURL = nil
             pendingResume = nil
             player.stop()
             throw error
         }
-        startLoop()
+    }
+
+    /// The window host calls this after the video view is on screen with a real frame.
+    func noteSurfaceReady() {
+        guard path != nil else { return }
+        surfaceReady = true
+        guard pendingURL != nil else { return }
+        let generation = playbackGeneration
+        DispatchQueue.main.async { [weak self] in
+            guard let self, self.playbackGeneration == generation, self.path != nil else { return }
+            do {
+                try self.commitPendingPlayback()
+            } catch {
+                self.playbackError = "This video couldn't be played."
+                self.player.stop()
+            }
+        }
     }
 
     func stop() {
         capturePosition()
         loop?.cancel()
         loop = nil
+        playbackGeneration += 1
         player.stop()
         path = nil
+        pendingURL = nil
         pendingResume = nil
+        surfaceReady = false
+    }
+
+    private func commitPendingPlayback() throws {
+        guard let url = pendingURL else { return }
+        pendingURL = nil
+        let media = try Media(url: url)
+        let scheme = url.scheme?.lowercased()
+        if scheme == "http" || scheme == "https" {
+            media.addOption(NetworkPlayback.networkCachingOption)
+            if let path, let demux = NetworkPlayback.httpDemuxOption(filePath: path) {
+                media.addOption(demux)
+            }
+        }
+        try player.play(media)
+        startLoop()
     }
 
     /// The position that `stop()` would save. Callers that must finish the write before closing the index use this.
@@ -496,6 +556,11 @@ final class PlayerWindowHostView: NSView {
         }
         hosting.isHidden = false
         hosting.frame = frameView.convert(targetInWindow, from: nil)
+        hosting.layoutSubtreeIfNeeded()
+        let viewer = hosting.rootView.viewer
+        MainActor.assumeIsolated {
+            viewer.noteSurfaceReady()
+        }
     }
 
     func removePlayer() {
@@ -526,6 +591,11 @@ final class PlayerWindowHostView: NSView {
         }
         hosting.isHidden = false
         hosting.frame = content.bounds
+        hosting.layoutSubtreeIfNeeded()
+        let viewer = hosting.rootView.viewer
+        MainActor.assumeIsolated {
+            viewer.noteSurfaceReady()
+        }
         if !panel.isVisible {
             panel.orderFrontRegardless()
         }

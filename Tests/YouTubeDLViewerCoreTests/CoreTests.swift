@@ -157,6 +157,14 @@ final class NetworkPlaybackTests: XCTestCase {
         )
         XCTAssertEqual(NetworkPlayback.shareCachingOption, ":network-caching=300")
         XCTAssertEqual(NetworkPlayback.sharePrefetchOption, ":prefetch-buffer-size=32768")
+        XCTAssertEqual(
+            NetworkPlayback.httpDemuxOption(filePath: "/videos/Breaking Bad [seasons 1-5A].mp4"),
+            ":demux=avformat"
+        )
+        XCTAssertEqual(NetworkPlayback.httpDemuxOption(filePath: "/videos/Clip.m4v"), ":demux=avformat")
+        XCTAssertEqual(NetworkPlayback.httpDemuxOption(filePath: "/videos/Clip.MOV"), ":demux=avformat")
+        XCTAssertNil(NetworkPlayback.httpDemuxOption(filePath: "/videos/Show.mkv"))
+        XCTAssertNil(NetworkPlayback.httpDemuxOption(filePath: "/videos/Live.webm"))
     }
 }
 
@@ -1653,6 +1661,121 @@ final class CommentTests: XCTestCase {
 
         let check = try SQLiteConnection(path: path)
         XCTAssertEqual(try check.queryInt64("PRAGMA user_version"), 6)
+        check.close()
+    }
+}
+
+final class ThumbnailFetchTests: XCTestCase {
+    func testImageBytesRejectAnythingThatIsNotAThumbnail() {
+        XCTAssertEqual(ThumbnailFile.imageExtension(for: Data([0xFF, 0xD8, 0xFF, 0xD9])), "jpg")
+        XCTAssertEqual(
+            ThumbnailFile.imageExtension(for: Data([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A])),
+            "png"
+        )
+        var webp = Data("RIFF".utf8)
+        webp.append(contentsOf: [0, 0, 0, 0])
+        webp.append(contentsOf: "WEBP".utf8)
+        XCTAssertEqual(ThumbnailFile.imageExtension(for: webp), "webp")
+        XCTAssertNil(ThumbnailFile.imageExtension(for: Data("GIF89a".utf8)))
+        XCTAssertNil(ThumbnailFile.imageExtension(for: Data()))
+        var huge = Data([0xFF, 0xD8, 0xFF])
+        huge.append(Data(count: ThumbnailFile.maximumBytes))
+        XCTAssertNil(ThumbnailFile.imageExtension(for: huge))
+    }
+
+    func testPreferredImageSkipsAFileWhoseBytesDoNotMatch() throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("ytv-thumbs-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let jpeg = Data([0xFF, 0xD8, 0xFF, 0xD9])
+        try Data("not a webp".utf8).write(to: directory.appendingPathComponent("thumb.webp"))
+        try jpeg.write(to: directory.appendingPathComponent("thumb.jpg"))
+        try Data("notes".utf8).write(to: directory.appendingPathComponent("yt-dlp.err"))
+        XCTAssertEqual(ThumbnailFile.preferredImageData(in: directory), jpeg)
+        XCTAssertFalse(ThumbnailFile.keepsDownloadedPath("/videos/Clip.jpg", videoPath: "/videos/Clip.mp4"))
+        XCTAssertTrue(ThumbnailFile.keepsDownloadedPath("/var/lib/thumbnails/1.jpg", videoPath: "/videos/Clip.mp4"))
+    }
+
+    func testRevisionWithoutAThumbnailFetchStillDecodes() throws {
+        let json = """
+        {"videoCount":2,"favoriteCount":1,"recentCount":0,"newestIndexedAt":3,"newestWatchUpdate":4,"newestFavoriteUpdate":5,"newestRecentView":6,"newestAssignment":7,"newestTagFetch":8,"newestCommentFetch":9,"commentCount":10}
+        """.data(using: .utf8)!
+        let revision = try JSONDecoder().decode(IndexRevision.self, from: json)
+        XCTAssertEqual(revision.videoCount, 2)
+        XCTAssertEqual(revision.commentCount, 10)
+        XCTAssertEqual(revision.newestThumbnailFetch, 0)
+        let again = try JSONDecoder().decode(IndexRevision.self, from: JSONEncoder().encode(revision))
+        XCTAssertEqual(again, revision)
+    }
+
+    func testQueueAdoptsASidecarAndKeepsADownloadedThumbnail() async throws {
+        let harness = try TestHarness()
+        defer { harness.destroy() }
+        try harness.write("Missing [aaaaaaaaaaa].mp4", "one")
+        try harness.write("Adopt [bbbbbbbbbbb].mp4", "two")
+        try harness.write("Sidecar [ccccccccccc].mp4", "three")
+        try harness.write("Sidecar [ccccccccccc].jpg", "picture")
+        try harness.write("Notes.mp4", "local")
+        _ = try await harness.scan()
+
+        let first = try await harness.store.thumbnailFetchQueue()
+        XCTAssertEqual(Set(first.pending.map(\.videoID)), ["aaaaaaaaaaa", "bbbbbbbbbbb"])
+        XCTAssertTrue(first.ready.isEmpty)
+        let withSidecar = try await harness.rows(matching: "Sidecar", scope: .filename)
+        XCTAssertEqual(withSidecar.first?.thumbnailPath?.hasSuffix("Sidecar [ccccccccccc].jpg"), true)
+
+        let adoptURL = harness.archive.appendingPathComponent("Adopt [bbbbbbbbbbb].jpg")
+        try Data([0xFF, 0xD8, 0xFF, 0x10]).write(to: adoptURL)
+        let adopted = try await harness.store.thumbnailFetchQueue()
+        XCTAssertEqual(adopted.pending.map(\.videoID), ["aaaaaaaaaaa"])
+        XCTAssertEqual(adopted.ready.count, 1)
+        let adoptedDetail = try await harness.detail(adopted.ready[0].id)
+        XCTAssertEqual(adoptedDetail.thumbnailPath?.hasSuffix("Adopt [bbbbbbbbbbb].jpg"), true)
+
+        let missing = try XCTUnwrap(adopted.pending.first)
+        let recorded = try await harness.store.recordThumbnailMiss(videoID: missing.id)
+        XCTAssertTrue(recorded)
+        let afterMiss = try await harness.store.indexRevision()
+        XCTAssertGreaterThan(afterMiss.newestThumbnailFetch, 0)
+        let again = try await harness.store.recordThumbnailMiss(videoID: missing.id)
+        XCTAssertFalse(again)
+        let still = try await harness.store.indexRevision()
+        XCTAssertEqual(still.newestThumbnailFetch, afterMiss.newestThumbnailFetch, accuracy: 0.001)
+        let empty = try await harness.store.thumbnailFetchQueue()
+        XCTAssertTrue(empty.pending.isEmpty)
+
+        let storedThumb = harness.root.appendingPathComponent("kept/1.jpg").path
+        try await harness.store.assignFetchedThumbnail(videoID: missing.id, path: storedThumb)
+        let assigned = try await harness.detail(missing.id)
+        XCTAssertEqual(assigned.thumbnailPath, storedThumb)
+        let unchanged = try await harness.scan()
+        XCTAssertEqual(unchanged.updated, 0)
+        let kept = try await harness.detail(missing.id)
+        XCTAssertEqual(kept.thumbnailPath, storedThumb)
+
+        try Data("one-more".utf8).write(to: harness.archive.appendingPathComponent("Missing [aaaaaaaaaaa].mp4"))
+        _ = try await harness.scan()
+        let afterEdit = try await harness.detail(missing.id)
+        XCTAssertEqual(afterEdit.thumbnailPath, storedThumb)
+
+        try harness.remove("Sidecar [ccccccccccc].jpg")
+        try Data("three-more".utf8).write(to: harness.archive.appendingPathComponent("Sidecar [ccccccccccc].mp4"))
+        _ = try await harness.scan()
+        let cleared = try await harness.rows(matching: "Sidecar", scope: .filename)
+        XCTAssertNil(cleared.first?.thumbnailPath)
+
+        let targets = try await harness.store.thumbnailFetchTargets(
+            matchingKeys: ["id:aaaaaaaaaaa", "id:missing-from-library"]
+        )
+        XCTAssertEqual(targets.map(\.videoID), ["aaaaaaaaaaa"])
+
+        let removed = try await harness.store.prune(keeping: [])
+        XCTAssertEqual(removed, 4)
+        await harness.store.close()
+        let check = try SQLiteConnection(path: harness.root.appendingPathComponent("index.sqlite").path)
+        XCTAssertEqual(try check.queryInt64("PRAGMA user_version"), 6)
+        XCTAssertEqual(try check.queryInt64("SELECT COUNT(*) FROM thumbnail_fetch"), 0)
         check.close()
     }
 }

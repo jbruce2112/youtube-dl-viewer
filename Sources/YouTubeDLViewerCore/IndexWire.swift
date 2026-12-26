@@ -101,6 +101,10 @@ struct IndexTagKeys: Codable, Sendable {
     var keys: [String]
 }
 
+struct IndexThumbnailSave: Codable, Sendable {
+    var thumbnailPath: String
+}
+
 struct IndexLibraryCreate: Codable, Sendable {
     var archivePath: String
     var playbackURL: String?
@@ -267,7 +271,8 @@ enum IndexHTTP {
         method: String,
         path: String,
         query: [URLQueryItem] = [],
-        body: Data? = nil
+        body: Data? = nil,
+        contentType: String? = nil
     ) async throws -> Data {
         let root = baseURL.absoluteString.hasSuffix("/")
             ? String(baseURL.absoluteString.dropLast())
@@ -290,7 +295,7 @@ enum IndexHTTP {
         }
         if let body {
             request.httpBody = body
-            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            request.setValue(contentType ?? "application/json", forHTTPHeaderField: "Content-Type")
         }
         let payload: Data
         let response: URLResponse

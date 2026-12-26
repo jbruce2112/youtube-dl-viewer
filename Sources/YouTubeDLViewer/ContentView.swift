@@ -364,90 +364,7 @@ struct ContentView: View {
     }
 }
 
-struct VideoTable: View {
-    @Bindable var model: LibraryModel
-
-    var body: some View {
-        Table(model.rows, selection: $model.selection, sortOrder: $model.sortOrder) {
-            TableColumn("Title", value: \.titleSort) { row in
-                HStack(spacing: 6) {
-                    if row.isFavorite {
-                        Image(systemName: "heart.fill")
-                            .foregroundStyle(.red)
-                            .imageScale(.small)
-                            .accessibilityHidden(true)
-                    }
-                    Text(row.title)
-                        .lineLimit(1)
-                }
-                .help(row.filename)
-            }
-            .width(min: 200, ideal: 360)
-
-            TableColumn("Progress", value: \.progressSort) { row in
-                progressCell(row)
-            }
-            .width(min: 72, ideal: 96, max: 120)
-
-            TableColumn("Channel", value: \.channelSort) { row in
-                Text(row.channel.isEmpty ? "—" : row.channel)
-                    .lineLimit(1)
-                    .foregroundStyle(row.channel.isEmpty ? .tertiary : .primary)
-            }
-            .width(min: 110, ideal: 160, max: 240)
-
-            TableColumn("Date", value: \.dateSort) { row in
-                Text(row.dateLabel)
-                    .monospacedDigit()
-                    .foregroundStyle(row.dateIsUploadDate ? .primary : .secondary)
-                    .help(row.dateIsUploadDate ? "Upload date" : "File modification date")
-            }
-            .width(min: 96, ideal: 112, max: 130)
-
-            TableColumn("Duration", value: \.durationSort) { row in
-                Text(row.durationLabel)
-                    .monospacedDigit()
-                    .foregroundStyle(.secondary)
-                    .frame(maxWidth: .infinity, alignment: .trailing)
-            }
-            .width(min: 72, ideal: 84, max: 110)
-
-            TableColumn("Size", value: \.sizeSort) { row in
-                Text(row.sizeLabel)
-                    .monospacedDigit()
-                    .foregroundStyle(.secondary)
-                    .frame(maxWidth: .infinity, alignment: .trailing)
-            }
-            .width(min: 72, ideal: 88, max: 120)
-        }
-        .contextMenu(forSelectionType: Int64.self) { ids in
-            LibrarySelectionMenu(model: model, ids: ids)
-        } primaryAction: { ids in
-            model.playInline(ids: ids)
-        }
-    }
-
-    @ViewBuilder
-    private func progressCell(_ row: VideoListRow) -> some View {
-        switch row.watchStatus {
-        case .unwatched:
-            Text("—")
-                .foregroundStyle(.tertiary)
-        case .inProgress:
-            Text(row.progressLabel)
-                .monospacedDigit()
-                .foregroundStyle(.secondary)
-                .help("Stopped at \(row.progressLabel)")
-        case .watched:
-            Image(systemName: "checkmark")
-                .foregroundStyle(.secondary)
-                .help("Watched")
-        }
-    }
-
-}
-
-/// The list and the grid share this menu, including a multi-video selection.
+/// The grid uses this menu. The list builds the same actions on its AppKit table.
 private struct LibrarySelectionMenu: View {
     var model: LibraryModel
     var ids: Set<Int64>
@@ -697,7 +614,19 @@ struct CollectionSidebar: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            List(selection: selection) {
+            SidebarCollectionList(model: model)
+            SidebarFetchFooter(model: model)
+        }
+    }
+}
+
+/// Library, saved comments, and collections. Fetch progress lives in the footer
+/// view, so a tag or comment tick does not diff this outline.
+private struct SidebarCollectionList: View {
+    @Bindable var model: LibraryModel
+
+    var body: some View {
+        List(selection: selection) {
                 Section("Library") {
                     Label("All Videos", systemImage: "film")
                         .tag("")
@@ -756,17 +685,6 @@ struct CollectionSidebar: View {
                 }
             }
             .listStyle(.sidebar)
-            if showsFooter {
-                footer
-            }
-        }
-    }
-
-    private var showsFooter: Bool {
-        model.tagFetchRunning || model.tagFetchNote != nil
-            || model.commentFetchRunning || model.commentFetchNote != nil
-            || model.groupingRunning || model.groupingNote != nil
-            || (model.folderURL != nil && !model.serverKeyConfigured)
     }
 
     private static let favoritesTag = "\u{1}favorites"
@@ -803,6 +721,24 @@ struct CollectionSidebar: View {
             }
         )
     }
+}
+
+private struct SidebarFetchFooter: View {
+    @Bindable var model: LibraryModel
+
+    var body: some View {
+        if showsFooter {
+            footer
+        }
+    }
+
+    private var showsFooter: Bool {
+        model.tagFetchRunning || model.tagFetchNote != nil
+            || model.commentFetchRunning || model.commentFetchNote != nil
+            || model.thumbnailFetchRunning || model.thumbnailFetchNote != nil
+            || model.groupingRunning || model.groupingNote != nil
+            || (model.folderURL != nil && !model.serverKeyConfigured)
+    }
 
     @ViewBuilder
     private var footer: some View {
@@ -834,6 +770,21 @@ struct CollectionSidebar: View {
                     .font(.caption)
                     .foregroundStyle(.secondary)
                 Button("Fetch Comments") { model.fetchCommentsNow() }
+                    .buttonStyle(.borderless)
+                    .disabled(model.folderURL == nil || model.isScanning)
+            }
+            if model.thumbnailFetchRunning {
+                ProgressView(value: Double(model.thumbnailFetchCompleted), total: Double(max(model.thumbnailFetchTotal, 1)))
+                Text("Fetching thumbnails · \(model.thumbnailFetchCompleted) of \(model.thumbnailFetchTotal)")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                Button("Stop Fetch") { model.stopFetchingThumbnails() }
+                    .buttonStyle(.borderless)
+            } else if let note = model.thumbnailFetchNote {
+                Text(note)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                Button("Fetch Thumbnails") { model.fetchThumbnailsNow() }
                     .buttonStyle(.borderless)
                     .disabled(model.folderURL == nil || model.isScanning)
             }

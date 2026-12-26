@@ -567,6 +567,10 @@ private actor IndexService {
             return await thumbnail(database, id: rest[0], method: method, headers: headers)
         case ("HEAD", "videos", let rest) where rest.count == 2 && rest[1] == "thumbnail":
             return await thumbnail(database, id: rest[0], method: method, headers: headers)
+        case ("PUT", "videos", let rest) where rest.count == 2 && rest[1] == "thumbnail":
+            return await catching { try await self.saveThumbnail(database, id: rest[0], body: body) }
+        case ("POST", "videos", let rest) where rest.count == 3 && rest[1] == "thumbnail" && rest[2] == "miss":
+            return await catching { try await self.missThumbnail(database, id: rest[0]) }
         case ("PUT", "watch", []):
             return await catching { try await self.setWatchPath(database, body: body) }
         case ("GET", "video-id", []):
@@ -601,6 +605,10 @@ private actor IndexService {
             return await catching { try await self.tagExists(database, videoID: query["videoId"] ?? "") }
         case ("PUT", "tags", []):
             return await catching { try await self.saveTags(database, body: body) }
+        case ("GET", "thumbnails", ["queue"]):
+            return await catching { try await self.thumbnailQueue(database) }
+        case ("POST", "thumbnails", ["targets"]):
+            return await catching { try await self.thumbnailTargets(database, body: body) }
         case ("POST", "group", []):
             return await startGrouping(database)
         case ("POST", "group", ["stop"]):
@@ -791,6 +799,82 @@ private actor IndexService {
         try await libraryStore(database).saveFetchedTags(videoID: request.videoID, tags: request.tags)
         beginGrouping(database)
         return IndexAck(ok: true)
+    }
+
+    private func thumbnailQueue(_ database: String) async throws -> ThumbnailFetchQueue {
+        try await libraryStore(database).thumbnailFetchQueue()
+    }
+
+    private func thumbnailTargets(_ database: String, body: Data) async throws -> [TagFetchTarget] {
+        let request = try decode(IndexTagKeys.self, from: body)
+        return try await libraryStore(database).thumbnailFetchTargets(matchingKeys: Set(request.keys))
+    }
+
+    /// Writes the image under the server data folder. The archive is often read-only, and the client does not choose the path.
+    private func saveThumbnail(_ database: String, id raw: String, body: Data) async throws -> IndexThumbnailSave {
+        guard let id = Int64(raw) else { throw StoreError(message: "That video is not in the index.") }
+        let record = try catalogEntry(database)
+        let store = try libraryStore(database)
+        guard let detail = try await store.detail(id: id) else {
+            throw StoreError(message: "That video is not in the index.")
+        }
+        if let sidecar = ThumbnailFile.sidecar(beside: detail.path),
+           Self.file(sidecar, isInside: record.archivePath) != nil {
+            try await store.assignFetchedThumbnail(videoID: id, path: sidecar)
+            return IndexThumbnailSave(thumbnailPath: sidecar)
+        }
+        guard let ext = ThumbnailFile.imageExtension(for: body) else {
+            throw StoreError(message: "That thumbnail is not a JPEG, PNG, or WebP.")
+        }
+        let directory = try thumbnailDirectory(database)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let destination = directory.appendingPathComponent("\(id).\(ext)")
+        let temporary = directory.appendingPathComponent("\(id).\(ext).part")
+        do {
+            try body.write(to: temporary, options: .atomic)
+            if FileManager.default.fileExists(atPath: destination.path) {
+                _ = try FileManager.default.replaceItemAt(destination, withItemAt: temporary)
+            } else {
+                try FileManager.default.moveItem(at: temporary, to: destination)
+            }
+        } catch {
+            try? FileManager.default.removeItem(at: temporary)
+            throw StoreError(message: "The thumbnail could not be stored.")
+        }
+        for other in ThumbnailFile.extensions where other != ext {
+            let stale = directory.appendingPathComponent("\(id).\(other)")
+            if FileManager.default.fileExists(atPath: stale.path) {
+                try? FileManager.default.removeItem(at: stale)
+            }
+        }
+        let stored = LibraryPath.normalize(destination.path)
+        guard Self.file(stored, isInside: thumbnailRoot()) != nil else {
+            try? FileManager.default.removeItem(at: destination)
+            throw StoreError(message: "The thumbnail could not be stored.")
+        }
+        try await store.assignFetchedThumbnail(videoID: id, path: stored)
+        return IndexThumbnailSave(thumbnailPath: stored)
+    }
+
+    private func missThumbnail(_ database: String, id raw: String) async throws -> IndexUpdated {
+        guard let id = Int64(raw) else { throw StoreError(message: "That video is not in the index.") }
+        let updated = try await libraryStore(database).recordThumbnailMiss(videoID: id)
+        return IndexUpdated(updated: updated)
+    }
+
+    private func thumbnailRoot() -> String {
+        LibraryPath.normalize(dataRoot.appendingPathComponent("thumbnails", isDirectory: true).path)
+    }
+
+    private func thumbnailDirectory(_ database: String) throws -> URL {
+        let name = try validateDatabase(database)
+        let root = dataRoot.appendingPathComponent("thumbnails", isDirectory: true)
+        let directory = root.appendingPathComponent(name, isDirectory: true)
+        let normalized = LibraryPath.normalize(directory.path)
+        guard normalized.hasPrefix(thumbnailRoot() + "/") else {
+            throw StoreError(message: "That library is not on this server.")
+        }
+        return URL(fileURLWithPath: normalized, isDirectory: true)
     }
 
     private func createLibrary(_: Data) async -> IndexHTTPResult {
@@ -1217,7 +1301,8 @@ private actor IndexService {
                 throw StoreError(message: "That video is not in the index.")
             }
             guard let thumbnail = detail.thumbnailPath,
-                  let path = Self.file(thumbnail, isInside: record.archivePath) else {
+                  let path = Self.file(thumbnail, isInside: record.archivePath)
+                    ?? Self.file(thumbnail, isInside: thumbnailRoot()) else {
                 throw StoreError(message: "That video has no thumbnail.")
             }
             return Self.serveFile(path: path, method: method, headers: headers, missing: "That video has no thumbnail.")

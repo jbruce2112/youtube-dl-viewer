@@ -19,6 +19,7 @@ public struct IndexRevision: Codable, Equatable, Sendable {
     public var newestTagFetch: Double
     public var newestCommentFetch: Double
     public var commentCount: Int
+    public var newestThumbnailFetch: Double
 
     public init(
         videoCount: Int,
@@ -31,7 +32,8 @@ public struct IndexRevision: Codable, Equatable, Sendable {
         newestAssignment: Double,
         newestTagFetch: Double,
         newestCommentFetch: Double = 0,
-        commentCount: Int = 0
+        commentCount: Int = 0,
+        newestThumbnailFetch: Double = 0
     ) {
         self.videoCount = videoCount
         self.favoriteCount = favoriteCount
@@ -44,6 +46,7 @@ public struct IndexRevision: Codable, Equatable, Sendable {
         self.newestTagFetch = newestTagFetch
         self.newestCommentFetch = newestCommentFetch
         self.commentCount = commentCount
+        self.newestThumbnailFetch = newestThumbnailFetch
     }
 
     /// Stable across launches. Clients store it where they used to store the database file size.
@@ -64,7 +67,57 @@ public struct IndexRevision: Codable, Equatable, Sendable {
         mix(newestTagFetch.bitPattern)
         mix(newestCommentFetch.bitPattern)
         mix(UInt64(bitPattern: Int64(commentCount)))
+        mix(newestThumbnailFetch.bitPattern)
         return Int64(bitPattern: hash)
+    }
+}
+
+extension IndexRevision {
+    private enum CodingKeys: String, CodingKey {
+        case videoCount
+        case favoriteCount
+        case recentCount
+        case newestIndexedAt
+        case newestWatchUpdate
+        case newestFavoriteUpdate
+        case newestRecentView
+        case newestAssignment
+        case newestTagFetch
+        case newestCommentFetch
+        case commentCount
+        case newestThumbnailFetch
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        videoCount = try container.decode(Int.self, forKey: .videoCount)
+        favoriteCount = try container.decode(Int.self, forKey: .favoriteCount)
+        recentCount = try container.decode(Int.self, forKey: .recentCount)
+        newestIndexedAt = try container.decode(Double.self, forKey: .newestIndexedAt)
+        newestWatchUpdate = try container.decode(Double.self, forKey: .newestWatchUpdate)
+        newestFavoriteUpdate = try container.decode(Double.self, forKey: .newestFavoriteUpdate)
+        newestRecentView = try container.decode(Double.self, forKey: .newestRecentView)
+        newestAssignment = try container.decode(Double.self, forKey: .newestAssignment)
+        newestTagFetch = try container.decode(Double.self, forKey: .newestTagFetch)
+        newestCommentFetch = try container.decodeIfPresent(Double.self, forKey: .newestCommentFetch) ?? 0
+        commentCount = try container.decodeIfPresent(Int.self, forKey: .commentCount) ?? 0
+        newestThumbnailFetch = try container.decodeIfPresent(Double.self, forKey: .newestThumbnailFetch) ?? 0
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(videoCount, forKey: .videoCount)
+        try container.encode(favoriteCount, forKey: .favoriteCount)
+        try container.encode(recentCount, forKey: .recentCount)
+        try container.encode(newestIndexedAt, forKey: .newestIndexedAt)
+        try container.encode(newestWatchUpdate, forKey: .newestWatchUpdate)
+        try container.encode(newestFavoriteUpdate, forKey: .newestFavoriteUpdate)
+        try container.encode(newestRecentView, forKey: .newestRecentView)
+        try container.encode(newestAssignment, forKey: .newestAssignment)
+        try container.encode(newestTagFetch, forKey: .newestTagFetch)
+        try container.encode(newestCommentFetch, forKey: .newestCommentFetch)
+        try container.encode(commentCount, forKey: .commentCount)
+        try container.encode(newestThumbnailFetch, forKey: .newestThumbnailFetch)
     }
 }
 

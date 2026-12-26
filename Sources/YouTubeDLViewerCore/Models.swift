@@ -124,6 +124,32 @@ public struct VideoListRow: Identifiable, Equatable, Sendable {
             channelSort: FinderString(displayChannel)
         )
     }
+
+    public func replacingThumbnailPath(_ thumbnailPath: String?) -> VideoListRow {
+        VideoListRow(
+            id: id,
+            path: path,
+            filename: filename,
+            title: title,
+            channel: channel,
+            dateLabel: dateLabel,
+            dateIsUploadDate: dateIsUploadDate,
+            dateSort: dateSort,
+            durationLabel: durationLabel,
+            durationSort: durationSort,
+            sizeLabel: sizeLabel,
+            sizeSort: sizeSort,
+            videoID: videoID,
+            webpageURL: webpageURL,
+            watchStatus: watchStatus,
+            watchPosition: watchPosition,
+            isFavorite: isFavorite,
+            thumbnailPath: thumbnailPath,
+            viewedSort: viewedSort,
+            titleSort: titleSort,
+            channelSort: channelSort
+        )
+    }
 }
 
 /// A subject stored for one video. `tag` is the collection key.

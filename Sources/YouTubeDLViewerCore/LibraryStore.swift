@@ -272,7 +272,8 @@ public actor LibraryStore {
                 (SELECT COALESCE(MAX(assigned_at), 0) FROM model_assignment),
                 (SELECT COALESCE(MAX(fetched_at), 0) FROM tag_fetch),
                 (SELECT COALESCE(MAX(fetched_at), 0) FROM comment_fetch),
-                (SELECT COUNT(*) FROM video_comment)
+                (SELECT COUNT(*) FROM video_comment),
+                (SELECT COALESCE(MAX(fetched_at), 0) FROM thumbnail_fetch)
             """
         )
         guard try statement.step() else {
@@ -299,7 +300,8 @@ public actor LibraryStore {
             newestAssignment: statement.columnDouble(7) ?? 0,
             newestTagFetch: statement.columnDouble(8) ?? 0,
             newestCommentFetch: statement.columnDouble(9) ?? 0,
-            commentCount: Int(statement.columnInt(10) ?? 0)
+            commentCount: Int(statement.columnInt(10) ?? 0),
+            newestThumbnailFetch: statement.columnDouble(11) ?? 0
         )
     }
 
@@ -380,7 +382,9 @@ public actor LibraryStore {
         let now = Date().timeIntervalSince1970
         try connection.transaction {
             let statement = try connection.prepare(sql)
+            let existingThumb = try connection.prepare("SELECT thumbnail_path FROM videos WHERE path = ?")
             for file in files {
+                let thumbnailPath = try Self.keptThumbnailPath(file, existing: existingThumb)
                 statement.reset()
                 var index: Int32 = 1
                 statement.bind(index, file.path); index += 1
@@ -403,7 +407,7 @@ public actor LibraryStore {
                 statement.bind(index, file.tags.joined(separator: "\n")); index += 1
                 statement.bind(index, file.playlist); index += 1
                 statement.bind(index, file.viewCount); index += 1
-                statement.bind(index, file.thumbnailPath); index += 1
+                statement.bind(index, thumbnailPath); index += 1
                 statement.bind(index, file.hasInfoJSON ? Int64(1) : Int64(0)); index += 1
                 statement.bind(index, Int64(file.metadataVersion)); index += 1
                 statement.bind(index, now)
@@ -431,6 +435,7 @@ public actor LibraryStore {
         try connection.exec("DELETE FROM recent_view WHERE video_id NOT IN (SELECT id FROM videos)")
         try connection.exec("DELETE FROM video_tag WHERE video_id NOT IN (SELECT id FROM videos)")
         try connection.exec("DELETE FROM tag_fetch WHERE video_id NOT IN (SELECT id FROM videos)")
+        try connection.exec("DELETE FROM thumbnail_fetch WHERE video_id NOT IN (SELECT id FROM videos)")
         try connection.exec("DELETE FROM model_assignment WHERE video_id NOT IN (SELECT id FROM videos)")
         let after = try count()
         return before - after
@@ -781,6 +786,169 @@ public actor LibraryStore {
         }
     }
 
+    /// Videos with no thumbnail and no completed fetch. A sidecar already on disk is recorded here and left out of `pending`.
+    public func thumbnailFetchQueue() throws -> ThumbnailFetchQueue {
+        let ready = try adoptSidecarsAlreadyOnDisk()
+        return ThumbnailFetchQueue(pending: try pendingThumbnailTargets(), ready: ready)
+    }
+
+    /// Rows whose YouTube id or page URL matches a key from `YouTubeTagLine.retryKey`.
+    public func thumbnailFetchTargets(matchingKeys keys: Set<String>) throws -> [TagFetchTarget] {
+        guard !keys.isEmpty else { return [] }
+        let statement = try connection.prepare(
+            """
+            SELECT v.id, COALESCE(v.video_id, ''), COALESCE(v.webpage_url, '')
+            FROM videos v
+            """
+        )
+        var targets: [TagFetchTarget] = []
+        while try statement.step() {
+            let videoID = statement.columnString(1) ?? ""
+            let page = statement.columnString(2) ?? ""
+            guard keys.contains(YouTubeTagLine.retryKey(videoID: videoID, webpageURL: page)) else { continue }
+            targets.append(
+                TagFetchTarget(
+                    id: statement.columnInt(0) ?? 0,
+                    videoID: videoID,
+                    webpageURL: page
+                )
+            )
+        }
+        return targets
+    }
+
+    /// Points the video at a thumbnail file and records the fetch. The path is chosen by the server.
+    public func assignFetchedThumbnail(videoID: Int64, path: String) throws {
+        let exists = try connection.prepare("SELECT 1 FROM videos WHERE id = ? LIMIT 1")
+        exists.bind(1, videoID)
+        guard try exists.step() else {
+            throw StoreError(message: "That video is not in the index.")
+        }
+        let update = try connection.prepare("UPDATE videos SET thumbnail_path = ? WHERE id = ?")
+        let record = try connection.prepare(
+            """
+            INSERT INTO thumbnail_fetch (video_id, fetched_at, found) VALUES (?, ?, 1)
+            ON CONFLICT(video_id) DO UPDATE SET
+                fetched_at = excluded.fetched_at,
+                found = excluded.found
+            """
+        )
+        let now = Date().timeIntervalSince1970
+        try connection.transaction {
+            update.bind(1, path)
+            update.bind(2, videoID)
+            try update.stepDone()
+            record.bind(1, videoID)
+            record.bind(2, now)
+            try record.stepDone()
+        }
+    }
+
+    /// Records a download that found nothing. A later miss does not rewrite `fetched_at`. Returns true when this is the first record.
+    public func recordThumbnailMiss(videoID: Int64) throws -> Bool {
+        let video = try connection.prepare("SELECT 1 FROM videos WHERE id = ? LIMIT 1")
+        video.bind(1, videoID)
+        guard try video.step() else {
+            throw StoreError(message: "That video is not in the index.")
+        }
+        let fetched = try connection.prepare("SELECT 1 FROM thumbnail_fetch WHERE video_id = ? LIMIT 1")
+        fetched.bind(1, videoID)
+        if try fetched.step() { return false }
+        let record = try connection.prepare(
+            "INSERT INTO thumbnail_fetch (video_id, fetched_at, found) VALUES (?, ?, 0)"
+        )
+        record.bind(1, videoID)
+        record.bind(2, Date().timeIntervalSince1970)
+        try record.stepDone()
+        return true
+    }
+
+    /// A scan with no sidecar clears a file that used to sit beside the video. A download stored elsewhere stays.
+    private static func keptThumbnailPath(_ file: IndexedFile, existing: Statement) throws -> String? {
+        if let path = file.thumbnailPath?.trimmingCharacters(in: .whitespacesAndNewlines), !path.isEmpty {
+            return path
+        }
+        existing.reset()
+        existing.bind(1, file.path)
+        guard try existing.step(),
+              let current = existing.columnString(0)?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !current.isEmpty,
+              ThumbnailFile.keepsDownloadedPath(current, videoPath: file.path) else {
+            return nil
+        }
+        return current
+    }
+
+    private func pendingThumbnailTargets() throws -> [TagFetchTarget] {
+        let statement = try connection.prepare(
+            """
+            SELECT v.id, COALESCE(v.video_id, ''), COALESCE(v.webpage_url, '')
+            FROM videos v
+            WHERE trim(COALESCE(v.thumbnail_path, '')) = ''
+              AND NOT EXISTS (SELECT 1 FROM thumbnail_fetch f WHERE f.video_id = v.id)
+              AND (
+                trim(COALESCE(v.webpage_url, '')) != ''
+                OR trim(COALESCE(v.video_id, '')) != ''
+              )
+            ORDER BY v.id
+            """
+        )
+        var targets: [TagFetchTarget] = []
+        while try statement.step() {
+            targets.append(
+                TagFetchTarget(
+                    id: statement.columnInt(0) ?? 0,
+                    videoID: statement.columnString(1) ?? "",
+                    webpageURL: statement.columnString(2) ?? ""
+                )
+            )
+        }
+        return targets
+    }
+
+    private func adoptSidecarsAlreadyOnDisk() throws -> [ThumbnailReady] {
+        let statement = try connection.prepare(
+            """
+            SELECT v.id, v.path
+            FROM videos v
+            WHERE trim(COALESCE(v.thumbnail_path, '')) = ''
+              AND NOT EXISTS (SELECT 1 FROM thumbnail_fetch f WHERE f.video_id = v.id)
+            """
+        )
+        var found: [(Int64, String)] = []
+        while try statement.step() {
+            let id = statement.columnInt(0) ?? 0
+            let path = statement.columnString(1) ?? ""
+            if let sidecar = ThumbnailFile.sidecar(beside: path) {
+                found.append((id, sidecar))
+            }
+        }
+        guard !found.isEmpty else { return [] }
+        let update = try connection.prepare("UPDATE videos SET thumbnail_path = ? WHERE id = ?")
+        let record = try connection.prepare(
+            """
+            INSERT INTO thumbnail_fetch (video_id, fetched_at, found) VALUES (?, ?, 1)
+            ON CONFLICT(video_id) DO UPDATE SET
+                fetched_at = excluded.fetched_at,
+                found = excluded.found
+            """
+        )
+        let now = Date().timeIntervalSince1970
+        try connection.transaction {
+            for (id, path) in found {
+                update.reset()
+                update.bind(1, path)
+                update.bind(2, id)
+                try update.stepDone()
+                record.reset()
+                record.bind(1, id)
+                record.bind(2, now)
+                try record.stepDone()
+            }
+        }
+        return found.map { ThumbnailReady(id: $0.0, thumbnailPath: $0.1) }
+    }
+
     /// Videos whose YouTube tags are already known, and whose title or tags have not been grouped yet.
     /// A video still waiting on yt-dlp stays out, so it is sent once with its tags rather than twice.
     public func subjectQueue(limit: Int) throws -> [SubjectCandidate] {
@@ -1058,6 +1226,7 @@ extension SQLiteConnection {
         // can still open a library this Mac has already played from.
         try exec(Self.recentSchema)
         try exec(Self.commentSchema)
+        try exec(Self.thumbnailSchema)
     }
 
     private static let tagSchema = """
@@ -1120,6 +1289,15 @@ extension SQLiteConnection {
         PRIMARY KEY (youtube_id, comment_id)
     );
     CREATE INDEX IF NOT EXISTS idx_video_comment_order ON video_comment(youtube_id, position);
+    """
+
+    /// One row after a thumbnail download was tried. A miss stays here so YouTube is not asked on every launch.
+    private static let thumbnailSchema = """
+    CREATE TABLE IF NOT EXISTS thumbnail_fetch (
+        video_id INTEGER PRIMARY KEY,
+        fetched_at REAL NOT NULL,
+        found INTEGER NOT NULL
+    );
     """
 
     /// Last time a video was played. Kept off `videos` so playback does not rewrite the search index.

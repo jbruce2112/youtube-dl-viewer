@@ -50,6 +50,11 @@ final class LibraryModel {
     var commentFetchRunning = false
     var commentFetchNote: String?
     var commentFetchCurrentID: String?
+    var thumbnailFetchCompleted = 0
+    var thumbnailFetchTotal = 0
+    var thumbnailFetchRetries = 0
+    var thumbnailFetchRunning = false
+    var thumbnailFetchNote: String?
     var detailComments: [SavedComment] = []
     var detailCommentsFetched = false
     var archivedComments: [CommentArchiveEntry] = []
@@ -89,6 +94,12 @@ final class LibraryModel {
     private var commentRetryWake: Task<Void, Never>?
     private var commentRetries = BackgroundRetryList.load(from: LocalRetries.comments)
     private var commentPriorityID: String?
+    private var thumbnailFetchTask: Task<Void, Never>?
+    private var thumbnailFetchToken = 0
+    private var thumbnailFetchSuppressed = false
+    private let thumbnailFetchBox = TagFetchBox()
+    private var thumbnailRetryWake: Task<Void, Never>?
+    private var thumbnailRetries = BackgroundRetryList.load(from: LocalRetries.thumbnails)
 
     private init() {
         UserDefaults.standard.register(defaults: ["includeSubfolders": true])
@@ -304,6 +315,7 @@ final class LibraryModel {
         guard store != nil, !isScanning else { return }
         stopTagFetch(suppress: tagFetchSuppressed)
         stopCommentFetch(suppress: commentFetchSuppressed)
+        stopThumbnailFetch(suppress: thumbnailFetchSuppressed)
         stopSubjectGrouping(suppress: groupingSuppressed)
         scanGeneration += 1
         let generation = scanGeneration
@@ -595,6 +607,10 @@ final class LibraryModel {
         startCommentFetch()
     }
 
+    func fetchThumbnailsNow() {
+        startThumbnailFetch()
+    }
+
     func stopFetchingComments() {
         stopCommentFetch(suppress: true)
         commentFetchNote = "Comment fetch stopped. Saved comments stay on the index server."
@@ -626,6 +642,11 @@ final class LibraryModel {
     func stopFetchingTags() {
         stopTagFetch(suppress: true)
         tagFetchNote = "Tag fetch stopped. Fetched tags stay on the index server."
+    }
+
+    func stopFetchingThumbnails() {
+        stopThumbnailFetch(suppress: true)
+        thumbnailFetchNote = "Thumbnail fetch stopped. Saved thumbnails stay on the index server."
     }
 
     func groupSubjectsNow() {
@@ -1053,6 +1074,213 @@ final class LibraryModel {
         scheduleTagRetryWake()
     }
 
+    private func startThumbnailFetch() {
+        thumbnailFetchSuppressed = false
+        guard thumbnailFetchTask == nil, !isScanning, folderURL != nil else { return }
+        let token = thumbnailFetchToken
+        thumbnailFetchTask = Task { await self.runThumbnailFetch(token: token) }
+    }
+
+    private func stopThumbnailFetch(suppress: Bool) {
+        if suppress { thumbnailFetchSuppressed = true }
+        thumbnailFetchToken += 1
+        thumbnailFetchBox.cancel()
+        thumbnailFetchTask?.cancel()
+        thumbnailFetchTask = nil
+        thumbnailRetryWake?.cancel()
+        thumbnailRetryWake = nil
+        thumbnailFetchRunning = false
+    }
+
+    private func runThumbnailFetch(token: Int) async {
+        defer {
+            if token == thumbnailFetchToken {
+                thumbnailFetchRunning = false
+                thumbnailFetchTask = nil
+                scheduleThumbnailRetryWake()
+            }
+        }
+        guard TagFetcher.executable() != nil else {
+            thumbnailFetchNote = "yt-dlp is not available, so thumbnails were not fetched."
+            return
+        }
+        await performThumbnailPass(token: token, announce: true)
+    }
+
+    /// `announce` is the launch pass, which updates the sidebar. A later pass retries parked videos quietly.
+    private func performThumbnailPass(token: Int, announce: Bool) async {
+        guard let store else { return }
+        guard let executable = TagFetcher.executable() else { return }
+        let queue: [TagFetchTarget]
+        let adopted: [ThumbnailReady]
+        do {
+            let work = try await thumbnailWorklist(store: store, includeFresh: announce)
+            queue = work.targets
+            adopted = work.adopted
+        } catch {
+            if announce { thumbnailFetchNote = error.localizedDescription }
+            return
+        }
+        for item in adopted {
+            showFetchedThumbnail(videoID: item.id, path: item.thumbnailPath)
+        }
+        var savedChange = !adopted.isEmpty
+        guard !queue.isEmpty else {
+            if announce { thumbnailFetchNote = nil }
+            if savedChange { await captureStartupSnapshot() }
+            return
+        }
+        if announce {
+            thumbnailFetchCompleted = 0
+            thumbnailFetchRetries = 0
+            thumbnailFetchTotal = queue.count
+            thumbnailFetchRunning = true
+            thumbnailFetchNote = nil
+        }
+        for target in queue {
+            if Task.isCancelled || token != thumbnailFetchToken { break }
+            guard let url = TagFetcher.watchURL(videoID: target.videoID, webpageURL: target.webpageURL) else {
+                if announce { thumbnailFetchCompleted += 1 }
+                continue
+            }
+            let outcome = await ThumbnailFetcher.fetch(executable: executable, url: url, processBox: thumbnailFetchBox)
+            if Task.isCancelled || token != thumbnailFetchToken { break }
+            let key = YouTubeTagLine.retryKey(videoID: target.videoID, webpageURL: target.webpageURL)
+            switch outcome {
+            case .image(let data):
+                do {
+                    let path = try await store.saveThumbnail(videoID: target.id, image: data)
+                    thumbnailRetries.clear(key)
+                    savedChange = true
+                    showFetchedThumbnail(videoID: target.id, path: path)
+                } catch {
+                    if announce {
+                        thumbnailFetchRetries += 1
+                    } else {
+                        thumbnailRetries.park(key, interval: BackgroundRetryList.day)
+                    }
+                }
+            case .missing:
+                do {
+                    if try await store.recordThumbnailMiss(videoID: target.id) {
+                        savedChange = true
+                    }
+                    thumbnailRetries.clear(key)
+                } catch {
+                    if announce { thumbnailFetchRetries += 1 }
+                }
+            case .unavailable:
+                do {
+                    if try await store.recordThumbnailMiss(videoID: target.id) {
+                        savedChange = true
+                    }
+                } catch {
+                    if announce { thumbnailFetchRetries += 1 }
+                }
+                thumbnailRetries.park(key)
+            case .retry:
+                if announce {
+                    thumbnailFetchRetries += 1
+                } else {
+                    thumbnailRetries.park(key, interval: BackgroundRetryList.day)
+                }
+            }
+            if announce {
+                thumbnailFetchCompleted += 1
+                if savedChange, thumbnailFetchCompleted % 20 == 0 {
+                    await captureStartupSnapshot()
+                }
+            }
+        }
+        thumbnailRetries.write(to: LocalRetries.thumbnails)
+        guard token == thumbnailFetchToken else { return }
+        if savedChange {
+            await captureStartupSnapshot()
+        }
+        if announce {
+            if thumbnailFetchRetries > 0 {
+                let noun = thumbnailFetchRetries == 1 ? "video" : "videos"
+                thumbnailFetchNote = "Thumbnails saved. \(thumbnailFetchRetries) \(noun) will be tried again next time."
+            } else if savedChange {
+                thumbnailFetchNote = "Thumbnails saved."
+            } else {
+                thumbnailFetchNote = nil
+            }
+        }
+    }
+
+    private func thumbnailWorklist(
+        store: RemoteIndex,
+        includeFresh: Bool
+    ) async throws -> (targets: [TagFetchTarget], adopted: [ThumbnailReady]) {
+        let now = Date()
+        var seen: Set<Int64> = []
+        var targets: [TagFetchTarget] = []
+        var adopted: [ThumbnailReady] = []
+        func append(_ target: TagFetchTarget) {
+            let key = YouTubeTagLine.retryKey(videoID: target.videoID, webpageURL: target.webpageURL)
+            if thumbnailRetries.isWaiting(key, now: now) { return }
+            guard seen.insert(target.id).inserted else { return }
+            targets.append(target)
+        }
+        if includeFresh {
+            let work = try await store.thumbnailFetchQueue()
+            adopted = work.ready
+            for target in work.pending { append(target) }
+        }
+        let due = thumbnailRetries.dueKeys(now: now)
+        if !due.isEmpty {
+            let matches = try await store.thumbnailFetchTargets(matchingKeys: due)
+            let found = Set(matches.map {
+                YouTubeTagLine.retryKey(videoID: $0.videoID, webpageURL: $0.webpageURL)
+            })
+            for key in due where !found.contains(key) {
+                thumbnailRetries.clear(key)
+            }
+            for target in matches { append(target) }
+        }
+        return (targets, adopted)
+    }
+
+    private func showFetchedThumbnail(videoID: Int64, path: String) {
+        if let index = rows.firstIndex(where: { $0.id == videoID }) {
+            rows[index] = rows[index].replacingThumbnailPath(path)
+        }
+        guard detail?.id == videoID, thumbnail == nil else { return }
+        let generation = detailGeneration
+        Task {
+            guard let data = await self.thumbnailData(videoID: videoID),
+                  generation == self.detailGeneration else { return }
+            self.thumbnail = NSImage(data: data)
+        }
+    }
+
+    private func scheduleThumbnailRetryWake() {
+        thumbnailRetryWake?.cancel()
+        thumbnailRetryWake = nil
+        guard !thumbnailFetchSuppressed, let wait = thumbnailRetries.waitSeconds(), wait > 0 else { return }
+        let nanoseconds = UInt64(wait * 1_000_000_000)
+        thumbnailRetryWake = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: nanoseconds)
+            guard !Task.isCancelled else { return }
+            await self?.runQuietThumbnailRetry()
+        }
+    }
+
+    private func runQuietThumbnailRetry() async {
+        guard !thumbnailFetchSuppressed, thumbnailFetchTask == nil, !isScanning else {
+            scheduleThumbnailRetryWake()
+            return
+        }
+        let token = thumbnailFetchToken
+        let task = Task { await self.performThumbnailPass(token: token, announce: false) }
+        thumbnailFetchTask = task
+        await task.value
+        guard token == thumbnailFetchToken else { return }
+        if thumbnailFetchTask == task { thumbnailFetchTask = nil }
+        scheduleThumbnailRetryWake()
+    }
+
     private func startSubjectGrouping(announce: Bool = true) {
         guard !groupingSuppressed, groupingTask == nil, !isScanning, store != nil else { return }
         let token = groupingToken
@@ -1110,15 +1338,18 @@ final class LibraryModel {
     private func connect(preferredArchive: URL?, database: String? = nil) async {
         tagFetchSuppressed = false
         commentFetchSuppressed = false
+        thumbnailFetchSuppressed = false
         groupingSuppressed = false
         stopTagFetch(suppress: false)
         stopCommentFetch(suppress: false)
+        stopThumbnailFetch(suppress: false)
         stopSubjectGrouping(suppress: false)
         libraryToken += 1
         collectionTag = nil
         collections = []
         tagFetchNote = nil
         commentFetchNote = nil
+        thumbnailFetchNote = nil
         commentFetchCurrentID = nil
         commentPriorityID = nil
         detailComments = []
@@ -1229,6 +1460,7 @@ final class LibraryModel {
         if await startupSnapshotIsCurrent() {
             startTagFetch()
             startCommentFetch()
+            startThumbnailFetch()
             startSubjectGrouping()
             refreshAvailabilityInBackground()
             return
@@ -1238,6 +1470,7 @@ final class LibraryModel {
         await captureStartupSnapshot()
         startTagFetch()
         startCommentFetch()
+        startThumbnailFetch()
         startSubjectGrouping()
         refreshAvailabilityInBackground()
     }
@@ -1249,6 +1482,7 @@ final class LibraryModel {
                 self.scanProgress = nil
                 self.startTagFetch()
                 self.startCommentFetch()
+                self.startThumbnailFetch()
                 self.startSubjectGrouping()
                 Task { await self.reloadArchivedComments() }
             }
@@ -1519,7 +1753,11 @@ final class LibraryModel {
            let index = rows.firstIndex(where: { LibraryPath.normalize($0.path) == normalized }) {
             rows[index].watchStatus = progress.status
             rows[index].watchPosition = progress.position
-            applySort()
+            // Date, title, and size stay put. Sorting here rewrites every row
+            // while a video is playing, and the list then rebuilds on resize.
+            if sortOrder.contains(where: { $0.keyPath == \VideoListRow.progressSort }) {
+                applySort()
+            }
         } else if let index = rows.firstIndex(where: { LibraryPath.normalize($0.path) == normalized }) {
             rows.remove(at: index)
         } else if matchesFilter(progress.status) {
@@ -1708,6 +1946,7 @@ final class LibraryModel {
 private enum LocalRetries {
     static var tags: URL { AppDataStore.defaultRoot().appendingPathComponent("tag-retry.json") }
     static var comments: URL { AppDataStore.defaultRoot().appendingPathComponent("comment-retry.json") }
+    static var thumbnails: URL { AppDataStore.defaultRoot().appendingPathComponent("thumbnail-retry.json") }
     /// Written after the empty fetches from the old comment limit are cleared once.
     static var commentRefetch: URL { AppDataStore.defaultRoot().appendingPathComponent("comment-refetch-empty") }
 }

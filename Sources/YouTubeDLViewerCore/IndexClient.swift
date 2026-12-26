@@ -201,6 +201,41 @@ public actor RemoteIndex {
         )
     }
 
+    public func thumbnailFetchQueue() async throws -> ThumbnailFetchQueue {
+        try await get(library("thumbnails/queue"))
+    }
+
+    public func thumbnailFetchTargets(matchingKeys keys: Set<String>) async throws -> [TagFetchTarget] {
+        try await send(
+            "POST",
+            library("thumbnails/targets"),
+            body: try IndexJSON.data(IndexTagKeys(keys: Array(keys)))
+        )
+    }
+
+    /// Stores image bytes for this video. The server picks the file path. Returns that path.
+    public func saveThumbnail(videoID: Int64, image: Data) async throws -> String {
+        let payload = try await IndexHTTP.send(
+            baseURL: baseURL,
+            token: token,
+            method: "PUT",
+            path: library("videos/\(videoID)/thumbnail"),
+            body: image,
+            contentType: "application/octet-stream"
+        )
+        let saved = try decode(IndexThumbnailSave.self, from: payload)
+        guard !saved.thumbnailPath.isEmpty else {
+            throw StoreError(message: "The index server did not store that thumbnail.")
+        }
+        return saved.thumbnailPath
+    }
+
+    /// True the first time this video is recorded as having no thumbnail.
+    public func recordThumbnailMiss(videoID: Int64) async throws -> Bool {
+        let body: IndexUpdated = try await send("POST", library("videos/\(videoID)/thumbnail/miss"))
+        return body.updated
+    }
+
     public func startGrouping() async throws -> IndexGroupStatus {
         try await send("POST", library("group"))
     }
