@@ -57,13 +57,13 @@ The iOS app is in `ios/`. It needs iOS 27. Open `ios/YouTubeDLViewer.xcodeproj`,
 
 The first screen asks for the index server address and token. When that server has more than one library, the next screen asks which one to open. A video folder is optional, and only for files that are already on the iPhone. Playback uses the same VLC engine, with a full-width player, a mini player, and full screen. The phone plays each video from the playback address stored with the library. Add the share username and password in Settings when that server asks for them. YouTube tag downloads and comment downloads stay on the Mac. The phone does not fetch or show comments. Subject grouping runs on the index server.
 
-To make a small archive to point the server at:
+To make a small archive for the server:
 
 ```bash
 ./scripts/make-sample-archive.sh
 ```
 
-Start the index server, set its address in the Mac app, and choose `/tmp/youtube-dl-viewer-sample`. The folder you choose is the one remembered next time.
+Put `/tmp/youtube-dl-viewer-sample` in the server's `archives`, start the server, and set its address in the Mac app.
 
 ## Windows
 
@@ -78,7 +78,9 @@ How to build and run it is in [windows/README.md](windows/README.md).
 
 ## Index server
 
-The Mac app, the Windows app, and the iPhone app talk to one server. That process is the only one that opens the database. Videos stay on the share. Playback does not go through the server. Apps play a local path, a UNC path, or the playback address stored with the library. The SMB password stays on the device that plays the video.
+The Mac app, the Windows app, and the iPhone app talk to one server. That process is the only one that opens the database. The archive folder is set on the server, and the catalog stores that path. The Mac asks for each video by id and the server sends the bytes. The iPhone and Windows apps still open a file path; those will play from the server in a later change.
+
+The server has no library until `archives` names a folder. It does not open the index that already lives on the share. Leave that copy where it is until you decide to retire it. An old app that can still open the share file can replace it.
 
 ### On this Mac
 
@@ -86,20 +88,23 @@ The Mac app, the Windows app, and the iPhone app talk to one server. That proces
 swift run YouTubeDLIndexServer
 ```
 
-The first run writes `~/Library/Application Support/YouTubeDLViewer/index-server.json` with mode 0600 and a random token. It listens on `0.0.0.0:8765`. The database directory in that file is `server-data` next to it, on this Mac's disk. Put the xAI key in `xAIKey` in that file, or set `XAI_API_KEY` for the server process. The key is not printed and is not stored in the database.
+The first run writes `~/Library/Application Support/YouTubeDLViewer/index-server.json` with mode 0600 and a random token. It listens on `0.0.0.0:8765`. The databases are in `server-data` next to that file, on this Mac's disk. Quit the server, set `archives` to the folder this Mac can read, and start it again:
+
+```json
+"archives": ["/path/to/youtube-dl"]
+```
+
+Another folder is another string in that array. To set the list on the first run instead, export `INDEX_ARCHIVES` before starting. Separate folders with a newline or `;`. Once the file exists, that variable applies for the current start and leaves the file as it is.
+
+Put the xAI key in `xAIKey`, or set `XAI_API_KEY` for the server process. The key is not printed and is not stored in the database. The token is the `token` field in the same file. It is not printed.
+
+In the Mac app's Settings, set the server to `http://127.0.0.1:8765` and paste the token. Rescan walks `archives`. Play streams the video from the server. From another device on the network, use this Mac's address, such as `http://192.168.1.20:8765`.
 
 ### On Ubuntu
 
 The same program runs in Docker, from an Ubuntu 24.04 image. Install Docker Engine and the Compose plugin, copy this repo onto the Ubuntu machine, and build there so the image matches that machine.
 
-The container keeps its files in the `index-data` volume:
-
-- Config: `/var/lib/youtube-dl-viewer/index-server.json`
-- Databases: `/var/lib/youtube-dl-viewer/data`
-
-Edit `compose.yaml` before the first start.
-
-Mount the video archive read-only. Uncomment the archive volume and set the left side to the folder on the Ubuntu machine:
+`compose.yaml` already sets `INDEX_ARCHIVES` to `/videos`. Before the first start, uncomment the archive volume and set the left side to the folder on the Ubuntu machine:
 
 ```yaml
     volumes:
@@ -107,13 +112,12 @@ Mount the video archive read-only. Uncomment the archive volume and set the left
       - /mnt/videos/youtube-dl:/videos:ro
 ```
 
-Uncomment `INDEX_MOUNTS`. The left side is the archive path stored in the catalog. The right side is that folder inside the container. For a library whose catalog path is `/Volumes/media/videos/youtube-dl`:
+That mount is read-only. `/videos` is the path the server scans and stores. More than one folder in `INDEX_ARCHIVES` is separated by a newline or `;`.
 
-```yaml
-      INDEX_MOUNTS: /Volumes/media/videos/youtube-dl=/videos
-```
+The container keeps its files in the `index-data` volume:
 
-More than one pair is separated by a newline or `;`. Rescan reads `/videos` and stores the catalog path. Playback stays on the Mac, the iPhone, and the Windows PC.
+- Config: `/var/lib/youtube-dl-viewer/index-server.json`
+- Databases: `/var/lib/youtube-dl-viewer/data`
 
 For subject grouping, put the xAI key in a `.env` file next to `compose.yaml` and leave that file uncommitted:
 
@@ -123,15 +127,13 @@ XAI_API_KEY=your-key
 
 Compose passes it in as `XAI_API_KEY`. A blank value leaves a key already saved in `index-server.json`. The key is not printed and is not stored in the database.
 
-To choose the token yourself, add this under `environment` and set `INDEX_TOKEN` in that same `.env` file before the first start:
+To choose the token yourself, add this under `environment` in `compose.yaml` and set `INDEX_TOKEN` in that same `.env` file before the first start:
 
 ```yaml
       INDEX_TOKEN: ${INDEX_TOKEN:-}
 ```
 
-Leave `INDEX_TOKEN` unset and the first start writes a random token into the config file.
-
-`INDEX_DATA_ROOT`, `INDEX_LISTEN_HOST`, and `INDEX_LISTEN_PORT` override the file the same way. The image already sets the data directory, `0.0.0.0`, and port `8765`.
+Leave `INDEX_TOKEN` unset and the first start writes a random token into the config file. `INDEX_DATA_ROOT`, `INDEX_LISTEN_HOST`, and `INDEX_LISTEN_PORT` override the file the same way. The image already sets the data directory, `0.0.0.0`, and port `8765`. `INDEX_ARCHIVES` and `INDEX_TOKEN` are saved into the file on the first start. Later starts keep the file and still apply those values for that start. `XAI_API_KEY` is used for that start and stays out of the file.
 
 From the repo directory:
 
@@ -147,7 +149,7 @@ Check it from the Ubuntu machine. Health needs no token:
 curl -fsS http://127.0.0.1:8765/v1/health
 ```
 
-Every other route needs the bearer token. If a firewall is on, allow TCP `8765` from the local network.
+Every other route needs the bearer token, except a playback address the server has already handed out. If a firewall is on, allow TCP `8765` from the local network.
 
 The first start writes `index-server.json` with mode `0600`. The log says where that file is and does not print the token. Read the `token` field:
 
@@ -155,7 +157,7 @@ The first start writes `index-server.json` with mode `0600`. The log says where 
 docker compose exec index cat /var/lib/youtube-dl-viewer/index-server.json
 ```
 
-Copy `token` into each app. Leave `xAIKey` in the file when it has a value. `INDEX_TOKEN`, `INDEX_MOUNTS`, and the listen settings are saved into that file on the first start. Later starts keep the file and still apply those values for that start. `XAI_API_KEY` is used for that start and stays out of the file.
+Copy `token` into each app. Leave `xAIKey` in the file when it has a value.
 
 `docker compose logs index` shows the listen address and the data directory. `docker compose down` stops the container and leaves the `index-data` volume in place. Removing that volume deletes the config and the databases.
 
@@ -163,8 +165,6 @@ Copy `token` into each app. Leave `xAIKey` in the file when it has a value. `IND
 
 Each app saves the server URL and the token in its own settings. On the Mac that is Settings. On the iPhone it is the first screen. On Windows it is the first window. Leave the token blank when a token is already saved. Use the Ubuntu machine's address on the local network, such as `http://192.168.1.20:8765`. The Mac and iPhone apps allow that local HTTP connection.
 
-Choose the archive folder in the Mac app. That creates the library on the server. Rescan walks the archive from the server. The iPhone and the Windows app open a library that already exists.
+The Mac opens the library the server already has. When that library is empty, the Mac asks the server to rescan. Rescan walks the archive on the server. Play streams the video. The iPhone and the Windows app open a library that already exists.
 
-The server starts empty. It does not open the index that already lives on the share. Leave that copy where it is until you decide to retire it. An old app that can still open the share file can replace it.
-
-To move a server that is already running on the Mac, copy its `server-data` directory into `/var/lib/youtube-dl-viewer/data` in the volume, point the apps at the new URL, and set `INDEX_MOUNTS` when the archive path on Ubuntu differs from the path stored in the catalog. `user_version` stays 6. Away from the server, an app shows the startup snapshot it already keeps and does not write watch progress for that session.
+To move a server that is already running on the Mac, copy its `server-data` directory into `/var/lib/youtube-dl-viewer/data` in the volume, point the apps at the new URL, and set `INDEX_ARCHIVES` to the folder inside the container. `user_version` stays 6. Away from the server, an app shows the startup snapshot it already keeps and does not write watch progress for that session.

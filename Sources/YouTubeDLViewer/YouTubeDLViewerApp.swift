@@ -24,11 +24,6 @@ struct LibraryCommands: Commands {
 
     var body: some Commands {
         CommandGroup(replacing: .newItem) {
-            Button("Choose Archive Folder…") {
-                model.chooseFolder()
-            }
-            .keyboardShortcut("o", modifiers: [.command, .shift])
-
             Button(model.isScanning ? "Scanning…" : "Rescan Archive") {
                 model.rescan()
             }
@@ -68,7 +63,7 @@ struct SettingsView: View {
             Button("Choose Another App…") {
                 model.chooseDefaultApp()
             }
-            Text("Play shows the video in this window. Open in External Player uses the app chosen here.")
+            Text("Play streams the video from the index server. Open in External Player uses the app chosen here when the file is on this Mac.")
                 .font(.callout)
                 .foregroundStyle(.secondary)
 
@@ -78,14 +73,14 @@ struct SettingsView: View {
                 .foregroundStyle(.secondary)
 
             LabeledContent("Archive") {
-                Text(model.folderURL?.path ?? "Not chosen")
+                Text(model.folderURL?.lastPathComponent ?? "Not chosen")
                     .lineLimit(3)
                     .truncationMode(.middle)
                     .textSelection(.enabled)
             }
-            Button("Choose Archive Folder…") {
-                model.chooseFolder()
-            }
+            Text("The archive folder is set on the index server. Play asks that server for the video.")
+                .font(.callout)
+                .foregroundStyle(.secondary)
 
             TextField("Index server", text: $serverURLDraft)
                 .textFieldStyle(.roundedBorder)
@@ -111,7 +106,7 @@ struct SettingsView: View {
     }
 
     private var serverHelp: String {
-        var text = "This Mac asks the index server for the catalog, watch progress, and subjects. Tags and comments are still downloaded here and sent to the server. The token stays in this app's settings."
+        var text = "This Mac asks the index server for the catalog, the video, watch progress, and subjects. Tags and comments are still downloaded here and sent to the server. The token stays in this app's settings."
         if model.indexTokenIsSet {
             text += " A token is already saved. Leave the token field blank to keep it."
         }

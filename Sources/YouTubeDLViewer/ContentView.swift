@@ -138,9 +138,6 @@ struct ContentView: View {
 
     private var listColumn: some View {
         VStack(spacing: 0) {
-            if model.folderMissing {
-                unavailableBanner
-            }
             Group {
                 switch model.listPresentation {
                 case .videos:
@@ -166,28 +163,26 @@ struct ContentView: View {
         }
     }
 
-    private var unavailableBanner: some View {
-        HStack(spacing: 8) {
-            Image(systemName: "externaldrive.badge.exclamationmark")
-            Text("The archive folder isn't available. This list is the saved index.")
-                .lineLimit(2)
-            Spacer()
-            Button("Choose Folder…") { model.chooseFolder() }
-        }
-        .font(.callout)
-        .padding(.horizontal, 12)
-        .padding(.vertical, 8)
-        .background(.quaternary)
-    }
-
+    @ViewBuilder
     private var welcome: some View {
-        ContentUnavailableView {
-            Label("Choose Your Archive", systemImage: "folder")
-        } description: {
-            Text("Pick the folder where youtube-dl or yt-dlp saved your videos. The catalog lives on the index server. Set that server in Settings, then choose the folder.")
-        } actions: {
-            Button("Choose Archive Folder…") { model.chooseFolder() }
-                .buttonStyle(.borderedProminent)
+        if model.serverLibraries.count > 1 {
+            ContentUnavailableView {
+                Label("Choose a Library", systemImage: "folder")
+            } description: {
+                Text("This server has more than one archive.")
+            } actions: {
+                VStack {
+                    ForEach(model.serverLibraries) { library in
+                        Button(library.title) { model.openLibrary(library.database) }
+                    }
+                }
+            }
+        } else {
+            ContentUnavailableView {
+                Label("Index Server", systemImage: "externaldrive")
+            } description: {
+                Text("Set the index server in Settings. The archive folder is configured on that server.")
+            }
         }
     }
 
@@ -310,12 +305,15 @@ struct ContentView: View {
     @ToolbarContentBuilder
     private var toolbar: some ToolbarContent {
         ToolbarItemGroup(placement: .navigation) {
-            Button {
-                model.chooseFolder()
+            Menu {
+                ForEach(model.serverLibraries) { library in
+                    Button(library.title) { model.openLibrary(library.database) }
+                }
             } label: {
-                Label("Folder", systemImage: "folder")
+                Label("Library", systemImage: "folder")
             }
-            .help("Choose archive folder")
+            .disabled(model.serverLibraries.count < 2)
+            .help("Choose a library")
 
             if model.isScanning {
                 Button {
@@ -456,7 +454,13 @@ private struct LibrarySelectionMenu: View {
 
     var body: some View {
         if ids.isEmpty {
-            Button("Choose Archive Folder…") { model.chooseFolder() }
+            if model.serverLibraries.count > 1 {
+                Menu("Library") {
+                    ForEach(model.serverLibraries) { library in
+                        Button(library.title) { model.openLibrary(library.database) }
+                    }
+                }
+            }
             Button("Rescan Archive") { model.rescan() }
                 .disabled(model.folderURL == nil || model.isScanning)
         } else {
@@ -522,7 +526,7 @@ struct VideoGrid: View {
         ScrollView {
             LazyVGrid(columns: columns, spacing: 16) {
                 ForEach(model.rows) { row in
-                    VideoGridCard(row: row, selected: model.selection.contains(row.id))
+                    VideoGridCard(model: model, row: row, selected: model.selection.contains(row.id))
                         .onTapGesture(count: 2) {
                             model.selection = [row.id]
                             selectionAnchor = row.id
@@ -576,6 +580,7 @@ struct VideoGrid: View {
 }
 
 private struct VideoGridCard: View {
+    var model: LibraryModel
     var row: VideoListRow
     var selected: Bool
     @State private var image: NSImage?
@@ -627,7 +632,15 @@ private struct VideoGridCard: View {
         }
         .contentShape(RoundedRectangle(cornerRadius: 12))
         .task(id: row.thumbnailPath) {
-            image = await ThumbnailCache.shared.image(at: row.thumbnailPath)
+            guard let path = row.thumbnailPath, !path.isEmpty else {
+                image = nil
+                return
+            }
+            guard let data = await model.thumbnailData(videoID: row.id) else {
+                image = nil
+                return
+            }
+            image = ThumbnailCache.shared.image(key: path, data: data)
         }
     }
 
@@ -865,15 +878,11 @@ private final class ThumbnailCache {
         cache.countLimit = 300
     }
 
-    func image(at path: String?) async -> NSImage? {
-        guard let path, !path.isEmpty else { return nil }
-        let key = path as NSString
-        if let hit = cache.object(forKey: key) { return hit }
-        let data = await Task.detached(priority: .utility) {
-            try? Data(contentsOf: URL(fileURLWithPath: path))
-        }.value
-        guard let data, let image = NSImage(data: data) else { return nil }
-        cache.setObject(image, forKey: key)
+    func image(key: String, data: Data) -> NSImage? {
+        let cached = key as NSString
+        if let hit = cache.object(forKey: cached) { return hit }
+        guard let image = NSImage(data: data) else { return nil }
+        cache.setObject(image, forKey: cached)
         return image
     }
 }

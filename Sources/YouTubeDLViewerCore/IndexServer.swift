@@ -53,16 +53,15 @@ private enum POSIX {
 }
 #endif
 
-/// Settings for the process that owns the library databases.
-/// The database stays on this machine's disk. `mounts` maps a catalog archive path
-/// to the folder this machine reads when that path is mounted somewhere else.
+/// Settings for the process that owns the library databases and the video files.
+/// `archives` are folders on this machine. The catalog stores those paths.
 public struct IndexServerOptions: Sendable {
     public var dataRoot: URL
     public var token: String
     public var listenHost: String
     public var listenPort: UInt16
     public var xaiKey: String?
-    public var mounts: [String: String]
+    public var archives: [String]
 
     public init(
         dataRoot: URL,
@@ -70,7 +69,7 @@ public struct IndexServerOptions: Sendable {
         listenHost: String = "127.0.0.1",
         listenPort: UInt16 = 0,
         xaiKey: String? = nil,
-        mounts: [String: String] = [:]
+        archives: [String] = []
     ) {
         self.dataRoot = dataRoot
         self.token = token
@@ -78,11 +77,13 @@ public struct IndexServerOptions: Sendable {
         self.listenPort = listenPort
         let trimmed = xaiKey?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         self.xaiKey = trimmed.isEmpty ? nil : trimmed
-        var mapped: [String: String] = [:]
-        for (archive, local) in mounts {
-            mapped[LibraryPath.normalize(archive)] = LibraryPath.normalize(local)
+        var seen: [String] = []
+        for archive in archives {
+            let path = LibraryPath.normalize(archive)
+            guard path != "/", !path.isEmpty, !seen.contains(path) else { continue }
+            seen.append(path)
         }
-        self.mounts = mapped
+        self.archives = seen
     }
 }
 
@@ -103,10 +104,18 @@ public final class IndexServer: @unchecked Sendable {
         var options = options
         options.token = trimmed
         try FileManager.default.createDirectory(at: options.dataRoot, withIntermediateDirectories: true)
+        try Self.registerArchives(options.archives, dataRoot: options.dataRoot)
         let (fd, port) = try IndexSocket.listen(host: options.listenHost, port: options.listenPort)
         self.listenFD = fd
         self.port = port
         self.service = IndexService(options: options)
+    }
+
+    /// Each configured folder becomes a library. The stored path is the folder on this machine.
+    private static func registerArchives(_ archives: [String], dataRoot: URL) throws {
+        for archive in archives {
+            try AppDataStore.record(archivePath: archive, root: dataRoot, createRoot: true)
+        }
     }
 
     public func start() {
@@ -163,7 +172,17 @@ public final class IndexServer: @unchecked Sendable {
                         body: request.body
                     )
                 }
-                IndexSocket.write(client, status: result.status, body: result.body)
+                if let file = result.file {
+                    IndexSocket.writeFile(client, status: result.status, file: file, headOnly: result.headOnly)
+                } else {
+                    IndexSocket.write(
+                        client,
+                        status: result.status,
+                        body: result.body,
+                        contentType: result.contentType,
+                        extra: result.extraHeaders
+                    )
+                }
                 POSIX.close(client)
             }
         }
@@ -184,9 +203,21 @@ private struct IndexRequestBytes: Sendable {
     var body: Data
 }
 
+private struct ServedFile: Sendable {
+    var path: String
+    var contentType: String
+    var offset: UInt64
+    var count: UInt64
+    var total: UInt64
+}
+
 private struct IndexHTTPResult: Sendable {
     var status: Int
     var body: Data
+    var contentType: String = "application/json; charset=utf-8"
+    var extraHeaders: [(String, String)] = []
+    var file: ServedFile?
+    var headOnly: Bool = false
 
     static func json<T: Encodable>(_ value: T, status: Int = 200) -> IndexHTTPResult {
         guard let body = try? IndexJSON.data(value) else {
@@ -331,30 +362,80 @@ private enum IndexSocket {
         )
     }
 
-    static func write(_ fd: Int32, status: Int, body: Data) {
-        let reason: String
-        switch status {
-        case 200: reason = "OK"
-        case 400: reason = "Bad Request"
-        case 401: reason = "Unauthorized"
-        case 404: reason = "Not Found"
-        default: reason = "Error"
+    static func write(
+        _ fd: Int32,
+        status: Int,
+        body: Data,
+        contentType: String = "application/json; charset=utf-8",
+        extra: [(String, String)] = []
+    ) {
+        var header = "HTTP/1.1 \(status) \(reason(status))\r\n"
+        header += "Content-Type: \(contentType)\r\n"
+        for (name, value) in extra {
+            header += "\(name): \(value)\r\n"
         }
-        var header = "HTTP/1.1 \(status) \(reason)\r\n"
-        header += "Content-Type: application/json; charset=utf-8\r\n"
         header += "Content-Length: \(body.count)\r\n"
         header += "Connection: close\r\n\r\n"
         var bytes = Data(header.utf8)
         bytes.append(body)
+        _ = sendAll(fd, bytes)
+    }
+
+    /// Streams a slice of a file. A paused player can sit on the socket, so the send timeout is long.
+    static func writeFile(_ fd: Int32, status: Int, file: ServedFile, headOnly: Bool) {
+        var timeout = timeval()
+        timeout.tv_sec = 600
+        timeout.tv_usec = 0
+        _ = setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size))
+        var header = "HTTP/1.1 \(status) \(reason(status))\r\n"
+        header += "Content-Type: \(file.contentType)\r\n"
+        header += "Accept-Ranges: bytes\r\n"
+        header += "Content-Length: \(file.count)\r\n"
+        if status == 206, file.count > 0 {
+            let end = file.offset + file.count - 1
+            header += "Content-Range: bytes \(file.offset)-\(end)/\(file.total)\r\n"
+        }
+        header += "Connection: close\r\n\r\n"
+        guard sendAll(fd, Data(header.utf8)), !headOnly, file.count > 0 else { return }
+        guard let handle = FileHandle(forReadingAtPath: file.path) else { return }
+        defer { try? handle.close() }
+        do {
+            try handle.seek(toOffset: file.offset)
+            var remaining = file.count
+            while remaining > 0 {
+                let length = Int(min(remaining, 256 * 1024))
+                guard let chunk = try handle.read(upToCount: length), !chunk.isEmpty else { return }
+                guard sendAll(fd, chunk) else { return }
+                remaining -= UInt64(chunk.count)
+            }
+        } catch {
+            return
+        }
+    }
+
+    private static func reason(_ status: Int) -> String {
+        switch status {
+        case 200: "OK"
+        case 206: "Partial Content"
+        case 400: "Bad Request"
+        case 401: "Unauthorized"
+        case 404: "Not Found"
+        case 416: "Range Not Satisfiable"
+        default: "Error"
+        }
+    }
+
+    private static func sendAll(_ fd: Int32, _ data: Data) -> Bool {
         var offset = 0
-        let total = bytes.count
-        bytes.withUnsafeBytes { raw in
-            guard let base = raw.baseAddress else { return }
+        let total = data.count
+        return data.withUnsafeBytes { raw in
+            guard let base = raw.baseAddress else { return total == 0 }
             while offset < total {
                 let sent = POSIX.send(fd, base.advanced(by: offset), total - offset, 0)
-                if sent <= 0 { return }
+                if sent <= 0 { return false }
                 offset += sent
             }
+            return true
         }
     }
 
@@ -377,17 +458,16 @@ private actor IndexService {
     private let dataRoot: URL
     private let token: String
     private let xaiKey: String?
-    private let mounts: [String: String]
     private var stores: [String: LibraryStore] = [:]
     private var scans: [String: ScanJob] = [:]
     private var groups: [String: GroupJob] = [:]
     private var wakes: [String: Task<Void, Never>] = [:]
+    private var tickets: [String: MediaTicket] = [:]
 
     init(options: IndexServerOptions) {
         dataRoot = options.dataRoot
         token = options.token
         xaiKey = options.xaiKey
-        mounts = options.mounts
     }
 
     func shutdown() async {
@@ -417,10 +497,13 @@ private actor IndexService {
         if method == "GET", path == "/v1/health" {
             return .json(IndexAck(ok: true))
         }
+        let parts = path.split(separator: "/").map(String.init)
+        if (method == "GET" || method == "HEAD"), parts.count == 3, parts[0] == "v1", parts[1] == "media" {
+            return await serveTicket(parts[2], method: method, headers: headers)
+        }
         guard authorized(headers) else {
             return .failure("The index server refused the token.", status: 401)
         }
-        let parts = path.split(separator: "/").map(String.init)
         guard parts.first == "v1" else {
             return .failure("That index request is not available.", status: 404)
         }
@@ -435,7 +518,15 @@ private actor IndexService {
             return .failure("That index request is not available.", status: 404)
         }
         let database = parts[2]
-        return await route(method: method, database: database, head: parts[3], rest: Array(parts.dropFirst(4)), query: query, body: body)
+        return await route(
+            method: method,
+            database: database,
+            head: parts[3],
+            rest: Array(parts.dropFirst(4)),
+            query: query,
+            headers: headers,
+            body: body
+        )
     }
 
     private func route(
@@ -444,6 +535,7 @@ private actor IndexService {
         head: String,
         rest: [String],
         query: [String: String],
+        headers: [String: String],
         body: Data
     ) async -> IndexHTTPResult {
         switch (method, head, rest) {
@@ -459,6 +551,12 @@ private actor IndexService {
             return await catching { try await self.setFavorite(database, id: rest[0], body: body) }
         case ("POST", "videos", let rest) where rest.count == 2 && rest[1] == "view":
             return await catching { try await self.recordView(database, id: rest[0], body: body) }
+        case ("POST", "videos", let rest) where rest.count == 2 && rest[1] == "ticket":
+            return await issueTicket(database, id: rest[0])
+        case ("GET", "videos", let rest) where rest.count == 2 && rest[1] == "thumbnail":
+            return await thumbnail(database, id: rest[0], method: method, headers: headers)
+        case ("HEAD", "videos", let rest) where rest.count == 2 && rest[1] == "thumbnail":
+            return await thumbnail(database, id: rest[0], method: method, headers: headers)
         case ("PUT", "watch", []):
             return await catching { try await self.setWatchPath(database, body: body) }
         case ("GET", "video-id", []):
@@ -685,29 +783,8 @@ private actor IndexService {
         return IndexAck(ok: true)
     }
 
-    private func createLibrary(_ body: Data) async -> IndexHTTPResult {
-        do {
-            let request = try decode(IndexLibraryCreate.self, from: body)
-            let archive = LibraryPath.normalize(request.archivePath)
-            guard archive != "/", !archive.isEmpty else {
-                throw StoreError(message: "Choose an archive folder.")
-            }
-            let playback = Self.playbackAddress(request.playbackURL)
-            try AppDataStore.record(
-                archivePath: archive,
-                root: dataRoot,
-                createRoot: true,
-                playbackURL: playback,
-                updatePlaybackURL: playback != nil
-            )
-            let database = LibraryPath.databaseFileName(for: archive)
-            _ = try libraryStore(database, create: true)
-            return .json(try await libraryInfo(database))
-        } catch let error as StoreError {
-            return .failure(error.message, status: 400)
-        } catch {
-            return .failure(error.localizedDescription, status: 400)
-        }
+    private func createLibrary(_: Data) async -> IndexHTTPResult {
+        .failure("Add the archive folder on the index server.", status: 400)
     }
 
     private func startRescan(_ database: String, body: Data) async -> IndexHTTPResult {
@@ -720,8 +797,7 @@ private actor IndexService {
             }
             let session = ScanSession()
             scans[database] = ScanJob(session: session, running: true, progress: .empty, summary: nil, error: nil)
-            let readPath = mounts[record.archivePath] ?? record.archivePath
-            let root = URL(fileURLWithPath: readPath, isDirectory: true)
+            let root = URL(fileURLWithPath: record.archivePath, isDirectory: true)
             Task {
                 do {
                     let summary = try await LibraryScanner.scan(
@@ -729,7 +805,7 @@ private actor IndexService {
                         includeSubfolders: request.includeSubfolders,
                         store: store,
                         session: session,
-                        storedRoot: record.archivePath,
+                        storedRoot: nil,
                         progress: { progress in
                             Task { await self.noteScan(database, session: session, progress: progress) }
                         }
@@ -1008,14 +1084,15 @@ private actor IndexService {
     private func libraryStore(_ database: String, create: Bool = false) throws -> LibraryStore {
         let name = try validateDatabase(database)
         if let open = stores[name] { return open }
-        let directory = try AppDataStore.librariesDirectory(root: dataRoot, createRoot: create)
+        let known = (try? AppDataStore.loadCatalog(root: dataRoot))?.libraries.contains { $0.database == name } ?? false
+        let directory = try AppDataStore.librariesDirectory(root: dataRoot, createRoot: create || known)
         let file = directory.appendingPathComponent(name)
         let folder = LibraryPath.normalize(directory.path)
         let path = LibraryPath.normalize(file.path)
         guard path.hasPrefix(folder + "/") else {
             throw StoreError(message: "That library is not on this server.")
         }
-        if !create && !FileManager.default.fileExists(atPath: file.path) {
+        if !create, !known, !FileManager.default.fileExists(atPath: file.path) {
             throw StoreError(message: "That library is not on this server.")
         }
         let store = try LibraryStore(path: file.path)
@@ -1071,15 +1148,180 @@ private actor IndexService {
         return diff == 0
     }
 
-    private static func playbackAddress(_ raw: String?) -> String? {
-        guard let raw else { return nil }
-        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return nil }
-        guard var components = URLComponents(string: trimmed) else { return trimmed }
-        components.user = nil
-        components.password = nil
-        return components.string ?? trimmed
+    private func issueTicket(_ database: String, id raw: String) async -> IndexHTTPResult {
+        do {
+            guard let id = Int64(raw) else { throw StoreError(message: "That video is not in the index.") }
+            let record = try catalogEntry(database)
+            let store = try libraryStore(database)
+            guard let detail = try await store.detail(id: id) else {
+                throw StoreError(message: "That video is not in the index.")
+            }
+            guard Self.file(detail.path, isInside: record.archivePath) != nil else {
+                throw StoreError(message: "That video is not in the index.")
+            }
+            pruneTickets()
+            let ticket = (UUID().uuidString + UUID().uuidString).replacingOccurrences(of: "-", with: "")
+            tickets[ticket] = MediaTicket(
+                database: database,
+                videoID: id,
+                expires: Date().addingTimeInterval(Self.ticketLifetime)
+            )
+            return .json(IndexMediaTicket(ticket: ticket))
+        } catch let error as StoreError {
+            let status = error.message == "That video is not in the index." || error.message == "That library is not on this server." ? 404 : 400
+            return .failure(error.message, status: status)
+        } catch {
+            return .failure(error.localizedDescription, status: 400)
+        }
     }
+
+    private func serveTicket(_ ticket: String, method: String, headers: [String: String]) async -> IndexHTTPResult {
+        pruneTickets()
+        guard var grant = tickets[ticket], grant.expires > Date() else {
+            tickets[ticket] = nil
+            return .failure("That playback address is no longer valid.", status: 404)
+        }
+        grant.expires = Date().addingTimeInterval(Self.ticketLifetime)
+        tickets[ticket] = grant
+        do {
+            let record = try catalogEntry(grant.database)
+            let store = try libraryStore(grant.database)
+            guard let detail = try await store.detail(id: grant.videoID),
+                  let path = Self.file(detail.path, isInside: record.archivePath) else {
+                throw StoreError(message: "That video is not in the index.")
+            }
+            return Self.serveFile(path: path, method: method, headers: headers, missing: "That video is not in the index.")
+        } catch let error as StoreError {
+            return .failure(error.message, status: 404)
+        } catch {
+            return .failure(error.localizedDescription, status: 400)
+        }
+    }
+
+    private func thumbnail(_ database: String, id raw: String, method: String, headers: [String: String]) async -> IndexHTTPResult {
+        do {
+            guard let id = Int64(raw) else { throw StoreError(message: "That video is not in the index.") }
+            let record = try catalogEntry(database)
+            let store = try libraryStore(database)
+            guard let detail = try await store.detail(id: id) else {
+                throw StoreError(message: "That video is not in the index.")
+            }
+            guard let thumbnail = detail.thumbnailPath,
+                  let path = Self.file(thumbnail, isInside: record.archivePath) else {
+                throw StoreError(message: "That video has no thumbnail.")
+            }
+            return Self.serveFile(path: path, method: method, headers: headers, missing: "That video has no thumbnail.")
+        } catch let error as StoreError {
+            return .failure(error.message, status: 404)
+        } catch {
+            return .failure(error.localizedDescription, status: 400)
+        }
+    }
+
+    /// A regular file whose path stays inside the archive. Nil when it does not.
+    private static func file(_ path: String, isInside archive: String) -> String? {
+        let normalized = LibraryPath.normalize(path)
+        guard let relative = LibraryPath.relativePath(filePath: normalized, rootPath: archive), !relative.isEmpty else {
+            return nil
+        }
+        return normalized
+    }
+
+    private static func serveFile(path: String, method: String, headers: [String: String], missing: String) -> IndexHTTPResult {
+        guard let attributes = try? FileManager.default.attributesOfItem(atPath: path),
+              let kind = attributes[.type] as? FileAttributeType, kind == .typeRegular,
+              let size = attributes[.size] as? NSNumber else {
+            return .failure(missing, status: 404)
+        }
+        let total = size.uint64Value
+        let contentType = mediaType(for: path)
+        switch byteRange(headers["range"], total: total) {
+        case .unsatisfiable:
+            return IndexHTTPResult(
+                status: 416,
+                body: Data(),
+                extraHeaders: [("Content-Range", "bytes */\(total)")]
+            )
+        case .full:
+            return IndexHTTPResult(
+                status: 200,
+                body: Data(),
+                file: ServedFile(path: path, contentType: contentType, offset: 0, count: total, total: total),
+                headOnly: method == "HEAD"
+            )
+        case .partial(let offset, let count):
+            return IndexHTTPResult(
+                status: 206,
+                body: Data(),
+                file: ServedFile(path: path, contentType: contentType, offset: offset, count: count, total: total),
+                headOnly: method == "HEAD"
+            )
+        }
+    }
+
+    private enum ByteSpan {
+        case full
+        case partial(offset: UInt64, count: UInt64)
+        case unsatisfiable
+    }
+
+    /// `bytes=start-end`, `bytes=start-`, or `bytes=-suffix`. A missing header is the whole file.
+    private static func byteRange(_ header: String?, total: UInt64) -> ByteSpan {
+        guard let header else { return .full }
+        let trimmed = header.trimmingCharacters(in: .whitespaces)
+        guard trimmed.lowercased().hasPrefix("bytes=") else { return .unsatisfiable }
+        let spec = trimmed.dropFirst("bytes=".count)
+        guard !spec.contains(","), !spec.isEmpty else { return .unsatisfiable }
+        let pieces = spec.split(separator: "-", maxSplits: 1, omittingEmptySubsequences: false).map(String.init)
+        guard pieces.count == 2 else { return .unsatisfiable }
+        if total == 0 { return .unsatisfiable }
+        if pieces[0].isEmpty {
+            guard let suffix = UInt64(pieces[1]), suffix > 0 else { return .unsatisfiable }
+            let count = min(suffix, total)
+            return .partial(offset: total - count, count: count)
+        }
+        guard let start = UInt64(pieces[0]), start < total else { return .unsatisfiable }
+        let end: UInt64
+        if pieces[1].isEmpty {
+            end = total - 1
+        } else {
+            guard let parsed = UInt64(pieces[1]) else { return .unsatisfiable }
+            end = min(parsed, total - 1)
+        }
+        guard end >= start else { return .unsatisfiable }
+        return .partial(offset: start, count: end - start + 1)
+    }
+
+    private static func mediaType(for path: String) -> String {
+        switch (path as NSString).pathExtension.lowercased() {
+        case "mp4", "m4v": "video/mp4"
+        case "mkv": "video/x-matroska"
+        case "webm": "video/webm"
+        case "mov": "video/quicktime"
+        case "avi": "video/x-msvideo"
+        case "mpg", "mpeg": "video/mpeg"
+        case "ts", "m2ts", "mts": "video/mp2t"
+        case "ogv": "video/ogg"
+        case "jpg", "jpeg": "image/jpeg"
+        case "png": "image/png"
+        case "webp": "image/webp"
+        case "gif": "image/gif"
+        default: "application/octet-stream"
+        }
+    }
+
+    private func pruneTickets() {
+        let now = Date()
+        tickets = tickets.filter { $0.value.expires > now }
+    }
+
+    private static let ticketLifetime: TimeInterval = 6 * 60 * 60
+}
+
+private struct MediaTicket {
+    var database: String
+    var videoID: Int64
+    var expires: Date
 }
 
 private struct ScanJob {

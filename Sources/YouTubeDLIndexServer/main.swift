@@ -12,7 +12,7 @@ struct ServerFile: Codable {
     var listenPort: Int
     var token: String
     var xAIKey: String?
-    var mounts: [String: String]?
+    var archives: [String]?
 }
 
 func fail(_ message: String) -> Never {
@@ -27,18 +27,11 @@ func trimmedEnvironment(_ name: String) -> String? {
     return value
 }
 
-/// `archive=/container/path` pairs, one per line or separated by `;`.
-func mountMap(_ raw: String) -> [String: String] {
-    var mounts: [String: String] = [:]
-    for piece in raw.split(whereSeparator: { $0 == "\n" || $0 == ";" }) {
-        let text = piece.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard let split = text.firstIndex(of: "=") else { continue }
-        let archive = text[..<split].trimmingCharacters(in: .whitespacesAndNewlines)
-        let local = text[text.index(after: split)...].trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !archive.isEmpty, !local.isEmpty else { continue }
-        mounts[String(archive)] = String(local)
-    }
-    return mounts
+/// Archive folders on this machine, one per line or separated by `;`.
+func archiveList(_ raw: String) -> [String] {
+    raw.split(whereSeparator: { $0 == "\n" || $0 == ";" }).map {
+        $0.trimmingCharacters(in: .whitespacesAndNewlines)
+    }.filter { !$0.isEmpty }
 }
 
 func applyEnvironment(_ file: inout ServerFile) {
@@ -48,13 +41,8 @@ func applyEnvironment(_ file: inout ServerFile) {
         file.listenPort = port
     }
     if let token = trimmedEnvironment("INDEX_TOKEN") { file.token = token }
-    if let rawMounts = ProcessInfo.processInfo.environment["INDEX_MOUNTS"],
-       !rawMounts.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-        var mounts = file.mounts ?? [:]
-        for (archive, local) in mountMap(rawMounts) {
-            mounts[archive] = local
-        }
-        file.mounts = mounts
+    if let rawArchives = trimmedEnvironment("INDEX_ARCHIVES") {
+        file.archives = archiveList(rawArchives)
     }
 }
 
@@ -85,7 +73,7 @@ if FileManager.default.fileExists(atPath: configURL.path) {
         listenPort: 8765,
         token: token,
         xAIKey: "",
-        mounts: [:]
+        archives: []
     )
     created = true
 }
@@ -119,7 +107,7 @@ do {
         listenHost: file.listenHost,
         listenPort: port,
         xaiKey: key,
-        mounts: file.mounts ?? [:]
+        archives: file.archives ?? []
     ))
 } catch {
     fail(error.localizedDescription)

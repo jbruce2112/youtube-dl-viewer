@@ -21,11 +21,12 @@ final class InlineViewer {
 
     var isActive: Bool { path != nil }
 
-    func play(url: URL, resume: TimeInterval?) throws {
+    /// `progressPath` is the path stored for this video. The media URL can be the server stream.
+    func play(url: URL, resume: TimeInterval?, progressPath: String? = nil) throws {
         capturePosition()
         loop?.cancel()
         loop = nil
-        path = url.path
+        path = progressPath ?? url.path
         let resume = resume.flatMap { $0 >= WatchRules.minimumProgress ? $0 : nil }
         pendingResume = resume
         didSeek = resume == nil

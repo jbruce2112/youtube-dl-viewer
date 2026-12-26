@@ -213,6 +213,21 @@ public actor RemoteIndex {
         try await get(library("group"))
     }
 
+    /// A playback address for this video. The media URL is `/v1/media/` plus the ticket.
+    public func playbackTicket(videoID: Int64) async throws -> String {
+        let ticket: IndexMediaTicket = try await send("POST", library("videos/\(videoID)/ticket"))
+        return ticket.ticket
+    }
+
+    public func thumbnailData(videoID: Int64) async throws -> Data {
+        try await IndexHTTP.send(
+            baseURL: baseURL,
+            token: token,
+            method: "GET",
+            path: library("videos/\(videoID)/thumbnail")
+        )
+    }
+
     public func startRescan(includeSubfolders: Bool) async throws -> IndexScanStatus {
         try await send(
             "POST",

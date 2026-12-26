@@ -106,6 +106,10 @@ struct IndexLibraryCreate: Codable, Sendable {
     var playbackURL: String?
 }
 
+struct IndexMediaTicket: Codable, Sendable {
+    var ticket: String
+}
+
 struct IndexRescanBody: Codable, Sendable {
     var includeSubfolders: Bool
 }

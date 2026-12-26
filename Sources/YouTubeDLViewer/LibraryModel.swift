@@ -21,7 +21,7 @@ final class LibraryModel {
         KeyPathComparator(\.dateSort, order: .reverse)
     ]
     var folderURL: URL?
-    var folderMissing = false
+    var serverLibraries: [ServerLibrary] = []
     var isScanning = false
     var scanProgress: ScanProgress?
     var libraryCount = 0
@@ -65,7 +65,6 @@ final class LibraryModel {
     private var detailGeneration = 0
     private var reloadWanted = false
     private var reloadTask: Task<Void, Never>?
-    private var accessedURL: URL?
     let viewer = InlineViewer()
     private var playback: PlaybackMonitor?
     private var lastNoted: [String: WatchProgress] = [:]
@@ -116,7 +115,7 @@ final class LibraryModel {
 
     var subtitle: String {
         if isScanning { return "Scanning…" }
-        if folderURL == nil { return "No archive chosen" }
+        if folderURL == nil { return "No library" }
         if libraryCount == 0 { return "Empty index" }
         if let collectionName {
             return "\(Format.decimal(Int64(rows.count))) in \(collectionName)"
@@ -185,7 +184,7 @@ final class LibraryModel {
             return "Indexed \(lastScan.formatted(.relative(presentation: .named)))"
         }
         if folderURL != nil { return "Not scanned yet" }
-        return "Choose a folder to begin"
+        return "Set the index server in Settings"
     }
 
     var listPresentation: ListPresentation {
@@ -278,28 +277,17 @@ final class LibraryModel {
             }
         }
         if let override = Self.libraryOverride() {
-            await connect(preferredArchive: override, persistArchive: false)
+            await connect(preferredArchive: override)
         } else {
-            await connect(preferredArchive: Self.savedLibraryURL(), persistArchive: false)
+            await connect(preferredArchive: Self.savedLibraryURL())
         }
         if CommandLine.arguments.contains("--rescan"), folderURL != nil {
             rescan()
         }
     }
 
-    func chooseFolder() {
-        let panel = NSOpenPanel()
-        panel.canChooseFiles = false
-        panel.canChooseDirectories = true
-        panel.allowsMultipleSelection = false
-        panel.canCreateDirectories = false
-        panel.prompt = "Choose"
-        panel.message = "Choose the folder that contains your downloaded videos."
-        if let folderURL {
-            panel.directoryURL = folderURL
-        }
-        guard panel.runModal() == .OK, let url = panel.url else { return }
-        Task { await connect(preferredArchive: url, persistArchive: true) }
+    func openLibrary(_ database: String) {
+        Task { await connect(preferredArchive: nil, database: database) }
     }
 
     func saveIndexServer(url: String, token: String) {
@@ -309,7 +297,7 @@ final class LibraryModel {
         IndexSettings.save(url: trimmedURL, token: kept)
         indexServerURL = trimmedURL
         indexTokenIsSet = !kept.isEmpty
-        Task { await connect(preferredArchive: folderURL ?? Self.savedLibraryURL(), persistArchive: false) }
+        Task { await connect(preferredArchive: nil) }
     }
 
     func rescan() {
@@ -416,19 +404,42 @@ final class LibraryModel {
         playInline(ids: selection, fromStart: fromStart)
     }
 
-    /// Plays one video in this window. A multi-selection starts with the first file.
+    /// Plays one video in this window by asking the server for the bytes. A multi-selection starts with the first video.
     func playInline(ids: Set<Int64>, fromStart: Bool = false) {
-        let row = rows.first { ids.contains($0.id) }
-        guard let row else { return }
-        let url = URL(fileURLWithPath: row.path)
-        guard !available([url]).isEmpty else { return }
+        guard let row = rows.first(where: { ids.contains($0.id) }) else { return }
         let resume = resumeSeconds(for: [row.id], fromStart: fromStart)
-        do {
-            try viewer.play(url: url, resume: resume)
-            noteViewed([row.id])
-        } catch {
-            errorMessage = "Couldn't play that video."
+        let videoID = row.id
+        let progressPath = row.path
+        Task {
+            do {
+                guard let store else {
+                    errorMessage = "Add the index server in Settings."
+                    return
+                }
+                let ticket = try await store.playbackTicket(videoID: videoID)
+                guard let url = Self.mediaURL(ticket: ticket) else {
+                    errorMessage = "Couldn't play that video."
+                    return
+                }
+                try viewer.play(url: url, resume: resume, progressPath: progressPath)
+                noteViewed([videoID])
+            } catch {
+                errorMessage = error.localizedDescription
+            }
         }
+    }
+
+    func thumbnailData(videoID: Int64) async -> Data? {
+        guard let store else { return nil }
+        return try? await store.thumbnailData(videoID: videoID)
+    }
+
+    private static func mediaURL(ticket: String) -> URL? {
+        guard let base = IndexSettings.url() else { return nil }
+        let root = base.absoluteString.hasSuffix("/")
+            ? String(base.absoluteString.dropLast())
+            : base.absoluteString
+        return URL(string: root + "/v1/media/" + ticket)
     }
 
     /// The first id is the most recently viewed.
@@ -454,25 +465,35 @@ final class LibraryModel {
     }
 
     func open(ids: Set<Int64>, playerID: String, fromStart: Bool = false) {
-        noteViewed(rows.filter { ids.contains($0.id) }.map(\.id))
         let urls = fileURLs(for: ids)
+        let present = urls.filter { FileManager.default.fileExists(atPath: $0.path) }
+        guard !present.isEmpty else {
+            playInline(ids: ids, fromStart: fromStart)
+            return
+        }
+        noteViewed(rows.filter { ids.contains($0.id) }.map(\.id))
         let resume = resumeSeconds(for: ids, fromStart: fromStart)
         if playerID == "system" {
-            openWithDefaultApp(urls, resumeSeconds: resume)
+            openWithDefaultApp(present, resumeSeconds: resume)
             return
         }
         guard let appURL = Players.applicationURL(for: playerID) else {
             errorMessage = "That player isn't available. Opening with the default app."
-            openWithDefaultApp(urls, resumeSeconds: resume)
+            openWithDefaultApp(present, resumeSeconds: resume)
             return
         }
-        open(urls: urls, appURL: appURL, resumeSeconds: resume)
+        open(urls: present, appURL: appURL, resumeSeconds: resume)
     }
 
     func chooseAppAndOpen(ids: Set<Int64>) {
         guard let appURL = pickApplication() else { return }
+        let present = fileURLs(for: ids).filter { FileManager.default.fileExists(atPath: $0.path) }
+        guard !present.isEmpty else {
+            playInline(ids: ids)
+            return
+        }
         noteViewed(rows.filter { ids.contains($0.id) }.map(\.id))
-        open(urls: fileURLs(for: ids), appURL: appURL, resumeSeconds: resumeSeconds(for: ids, fromStart: false))
+        open(urls: present, appURL: appURL, resumeSeconds: resumeSeconds(for: ids, fromStart: false))
     }
 
     func mark(_ ids: Set<Int64>, watched: Bool) {
@@ -522,9 +543,12 @@ final class LibraryModel {
     }
 
     func reveal(ids: Set<Int64>) {
-        let urls = fileURLs(for: ids)
-        guard !urls.isEmpty else { return }
-        NSWorkspace.shared.activateFileViewerSelecting(urls)
+        let present = fileURLs(for: ids).filter { FileManager.default.fileExists(atPath: $0.path) }
+        guard !present.isEmpty else {
+            errorMessage = "That file is on the index server."
+            return
+        }
+        NSWorkspace.shared.activateFileViewerSelecting(present)
     }
 
     func revealSelected() {
@@ -1083,7 +1107,7 @@ final class LibraryModel {
         }
     }
 
-    private func connect(preferredArchive: URL?, persistArchive: Bool) async {
+    private func connect(preferredArchive: URL?, database: String? = nil) async {
         tagFetchSuppressed = false
         commentFetchSuppressed = false
         groupingSuppressed = false
@@ -1125,17 +1149,10 @@ final class LibraryModel {
         recentCount = 0
         lastScan = nil
         folderURL = nil
-        folderMissing = false
         store = nil
         startupSnapshot = nil
         startupDatabasePath = nil
-
-        if let preferredArchive {
-            startAccess(preferredArchive)
-            if persistArchive {
-                saveBookmark(preferredArchive)
-            }
-        }
+        serverLibraries = []
 
         guard let base = IndexSettings.url(), let token = IndexSettings.token() else {
             statusBanner = "Add the index server in Settings."
@@ -1147,20 +1164,13 @@ final class LibraryModel {
         let savedDatabase = UserDefaults.standard.string(forKey: IndexSettings.databaseKey)
         do {
             let catalog = try await IndexDirectory.catalog(baseURL: base, token: token)
+            serverLibraries = catalog.libraries.map {
+                ServerLibrary(database: $0.database, title: Self.libraryTitle($0.archivePath))
+            }
             let entry: AppDataCatalog.Entry
-            if persistArchive, let preferredPath {
-                let playback = SMBMount.playbackUpdate(for: preferredPath)
-                let created = try await IndexDirectory.createLibrary(
-                    baseURL: base,
-                    token: token,
-                    archivePath: preferredPath,
-                    playbackURL: playback.url
-                )
-                entry = AppDataCatalog.Entry(
-                    archivePath: created.archivePath,
-                    database: created.database,
-                    playbackURL: created.playbackURL
-                )
+            if let database,
+               let match = catalog.libraries.first(where: { $0.database == database }) {
+                entry = match
             } else if let preferredPath,
                       let match = catalog.libraries.first(where: { LibraryPath.normalize($0.archivePath) == preferredPath }) {
                 entry = match
@@ -1170,10 +1180,10 @@ final class LibraryModel {
             } else if catalog.libraries.count == 1, let only = catalog.libraries.first {
                 entry = only
             } else if catalog.libraries.isEmpty {
-                statusBanner = "Choose an archive folder. The index server keeps the catalog."
+                statusBanner = "The index server has no library yet. Add the archive folder on the server."
                 return
             } else {
-                statusBanner = "This server has more than one library. Choose the archive folder."
+                statusBanner = "This server has more than one library."
                 return
             }
 
@@ -1277,21 +1287,14 @@ final class LibraryModel {
     }
 
     private func refreshAvailabilityInBackground() {
-        guard let path = folderURL?.path else {
-            folderMissing = false
-            return
+        if store != nil, libraryCount == 0, !isScanning {
+            rescan()
         }
-        Task {
-            let readable = await Task.detached {
-                FileManager.default.fileExists(atPath: path)
-                    && FileManager.default.isReadableFile(atPath: path)
-            }.value
-            guard self.folderURL?.path == path else { return }
-            self.folderMissing = !readable
-            if self.store != nil, self.libraryCount == 0, !self.isScanning {
-                self.rescan()
-            }
-        }
+    }
+
+    private static func libraryTitle(_ path: String) -> String {
+        let name = (path as NSString).lastPathComponent
+        return name.isEmpty ? path : name
     }
 
     private func scheduleReload() {
@@ -1381,10 +1384,8 @@ final class LibraryModel {
                 await loadSavedComments(youtubeID: youtubeID, generation: generation, prioritize: true)
             }
             guard generation == detailGeneration else { return }
-            guard let path = loaded?.thumbnailPath else { return }
-            let data = await Task.detached(priority: .userInitiated) {
-                try? Data(contentsOf: URL(fileURLWithPath: path))
-            }.value
+            guard loaded?.thumbnailPath != nil else { return }
+            let data = await thumbnailData(videoID: id)
             guard generation == detailGeneration, let data else { return }
             thumbnail = NSImage(data: data)
         } catch {
@@ -1554,21 +1555,6 @@ final class LibraryModel {
         return panel.url
     }
 
-    private func startAccess(_ url: URL) {
-        if let accessedURL, accessedURL != url {
-            accessedURL.stopAccessingSecurityScopedResource()
-        }
-        _ = url.startAccessingSecurityScopedResource()
-        accessedURL = url
-    }
-
-    private func saveBookmark(_ url: URL) {
-        UserDefaults.standard.set(LibraryPath.normalize(url.path), forKey: "libraryPath")
-        if let data = try? url.bookmarkData(options: .withSecurityScope, includingResourceValuesForKeys: nil, relativeTo: nil) {
-            UserDefaults.standard.set(data, forKey: "libraryBookmark")
-        }
-    }
-
     private func applyStartupSnapshot(_ snapshot: StartupSnapshot) {
         startupSnapshot = snapshot
         libraryCount = snapshot.revision.videoCount
@@ -1724,6 +1710,12 @@ private enum LocalRetries {
     static var comments: URL { AppDataStore.defaultRoot().appendingPathComponent("comment-retry.json") }
     /// Written after the empty fetches from the old comment limit are cleared once.
     static var commentRefetch: URL { AppDataStore.defaultRoot().appendingPathComponent("comment-refetch-empty") }
+}
+
+struct ServerLibrary: Identifiable, Equatable, Sendable {
+    var database: String
+    var title: String
+    var id: String { database }
 }
 
 enum ListPresentation {
