@@ -13,6 +13,12 @@ struct YouTubeDLViewerApp: App {
             LibraryCommands(model: LibraryModel.shared)
         }
 
+        Window("Library Status", id: LibraryStatusView.windowID) {
+            LibraryStatusView(model: LibraryModel.shared)
+        }
+        .defaultSize(width: 760, height: 820)
+        .defaultLaunchBehavior(.suppressed)
+
         Settings {
             SettingsView(model: LibraryModel.shared)
         }
@@ -21,6 +27,7 @@ struct YouTubeDLViewerApp: App {
 
 struct LibraryCommands: Commands {
     var model: LibraryModel
+    @Environment(\.openWindow) private var openWindow
 
     var body: some Commands {
         CommandGroup(replacing: .newItem) {
@@ -29,6 +36,12 @@ struct LibraryCommands: Commands {
             }
             .keyboardShortcut("r")
             .disabled(model.folderURL == nil || model.isScanning)
+
+            Button("Library Status") {
+                openWindow(id: LibraryStatusView.windowID)
+            }
+            .keyboardShortcut("i", modifiers: [.command, .shift])
+            .disabled(model.folderURL == nil)
 
             Divider()
 

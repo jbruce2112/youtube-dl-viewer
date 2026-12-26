@@ -122,6 +122,7 @@ server.start()
 // dispatchMain() then traps in libdispatch on Linux.
 Task {
     await server.snapshotAll()
+    await server.readMediaAll()
     await server.groupAll()
 }
 if created {

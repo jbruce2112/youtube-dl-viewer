@@ -105,6 +105,11 @@ struct IndexThumbnailSave: Codable, Sendable {
     var thumbnailPath: String
 }
 
+struct IndexAvailability: Codable, Sendable {
+    var youtubeID: String
+    var gone: Bool
+}
+
 struct IndexLibraryCreate: Codable, Sendable {
     var archivePath: String
     var playbackURL: String?

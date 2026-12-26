@@ -59,6 +59,10 @@ final class LibraryModel {
     var frameTotal = 0
     var frameRunning = false
     var frameNote: String?
+    var availabilityCheckCompleted = 0
+    var availabilityCheckTotal = 0
+    var availabilityCheckRunning = false
+    var availabilityCheckNote: String?
     var detailComments: [SavedComment] = []
     var detailCommentsFetched = false
     var archivedComments: [CommentArchiveEntry] = []
@@ -111,6 +115,9 @@ final class LibraryModel {
     /// When the newest server frame already in the list was saved. Zero asks for all of them.
     private var frameNewest = 0.0
     private var frameUnsaved = 0
+    private var availabilityCheckTask: Task<Void, Never>?
+    private var availabilityCheckToken = 0
+    private let availabilityCheckBox = TagFetchBox()
 
     private init() {
         UserDefaults.standard.register(defaults: ["includeSubfolders": true])
@@ -660,6 +667,96 @@ final class LibraryModel {
         thumbnailFetchNote = "Thumbnail fetch stopped. Saved thumbnails stay on the index server."
     }
 
+    /// Nil when no library is open.
+    func libraryStats() async throws -> LibraryStats? {
+        try await store?.stats()
+    }
+
+    /// Selects one video in the main window. Filters are cleared so the list can show it.
+    func showVideo(_ id: Int64) {
+        searchText = ""
+        showEntireLibrary()
+        selection = [id]
+        NSApp.windows.first {
+            $0.isVisible && $0.canBecomeMain && !($0 is NSPanel)
+                && $0.identifier?.rawValue.contains(LibraryStatusView.windowID) != true
+        }?.makeKeyAndOrderFront(nil)
+    }
+
+    /// Asks YouTube about each video that has not been checked lately. This only runs when it is asked for.
+    func checkAvailabilityNow() {
+        guard !availabilityCheckRunning, let store else { return }
+        guard let executable = TagFetcher.executable() else {
+            availabilityCheckNote = "yt-dlp is not available, so YouTube was not checked."
+            return
+        }
+        availabilityCheckToken += 1
+        let token = availabilityCheckToken
+        availabilityCheckCompleted = 0
+        availabilityCheckTotal = 0
+        availabilityCheckRunning = true
+        availabilityCheckNote = nil
+        availabilityCheckTask = Task {
+            let note = await self.performAvailabilityCheck(token: token, store: store, executable: executable)
+            guard token == self.availabilityCheckToken else { return }
+            self.availabilityCheckRunning = false
+            self.availabilityCheckTask = nil
+            self.availabilityCheckNote = note
+        }
+    }
+
+    func stopAvailabilityCheck() {
+        guard availabilityCheckRunning else { return }
+        availabilityCheckToken += 1
+        availabilityCheckTask?.cancel()
+        availabilityCheckTask = nil
+        availabilityCheckBox.cancel()
+        availabilityCheckRunning = false
+        availabilityCheckNote = "Check stopped. The next one carries on from here."
+    }
+
+    private func performAvailabilityCheck(token: Int, store: RemoteIndex, executable: URL) async -> String? {
+        let queue: [TagFetchTarget]
+        do {
+            queue = try await store.availabilityQueue()
+        } catch {
+            return error.localizedDescription
+        }
+        guard token == availabilityCheckToken else { return nil }
+        guard !queue.isEmpty else { return "Every video was checked in the last 30 days." }
+        availabilityCheckTotal = queue.count
+        var silent = 0
+        for target in queue {
+            guard let url = TagFetcher.watchURL(videoID: target.videoID, webpageURL: target.webpageURL) else { continue }
+            let outcome = await TagFetcher.fetch(executable: executable, url: url, processBox: availabilityCheckBox)
+            guard !Task.isCancelled, token == availabilityCheckToken else { return nil }
+            let gone: Bool? = switch outcome {
+            case .tags(_, let gone): gone
+            case .unavailable(let gone): gone
+            case .retry: nil
+            }
+            if let gone {
+                silent = 0
+                do {
+                    try await store.saveAvailability(youtubeID: target.videoID, gone: gone)
+                } catch {
+                    return error.localizedDescription
+                }
+            } else {
+                silent += 1
+                // YouTube is refusing this Mac, or the network is down. Asking faster would make it worse.
+                if silent == 5 { return "YouTube stopped answering. Try again later. The next check carries on from here." }
+            }
+            availabilityCheckCompleted += 1
+        }
+        return nil
+    }
+
+    private func noteAvailability(store: RemoteIndex, youtubeID: String, gone: Bool?) async {
+        guard let gone, !youtubeID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+        try? await store.saveAvailability(youtubeID: youtubeID, gone: gone)
+    }
+
     func groupSubjectsNow() {
         groupingSuppressed = false
         startSubjectGrouping()
@@ -782,7 +879,8 @@ final class LibraryModel {
             if Task.isCancelled || token != commentFetchToken { break }
             let key = YouTubeTagLine.retryKey(videoID: target.youtubeID, webpageURL: "")
             switch outcome {
-            case .comments(let comments):
+            case .comments(let comments, let gone):
+                await noteAvailability(store: store, youtubeID: target.youtubeID, gone: gone)
                 do {
                     try await store.saveComments(
                         youtubeID: target.youtubeID,
@@ -797,7 +895,8 @@ final class LibraryModel {
                 } catch {
                     commentFetchRetries += 1
                 }
-            case .unavailable:
+            case .unavailable(let gone):
+                await noteAvailability(store: store, youtubeID: target.youtubeID, gone: gone)
                 do {
                     if try await store.comments(for: target.youtubeID) == nil {
                         try await store.saveComments(
@@ -973,7 +1072,8 @@ final class LibraryModel {
             if Task.isCancelled || token != tagFetchToken { break }
             let key = YouTubeTagLine.retryKey(videoID: target.videoID, webpageURL: target.webpageURL)
             switch outcome {
-            case .tags(let tags):
+            case .tags(let tags, let gone):
+                await noteAvailability(store: store, youtubeID: target.videoID, gone: gone)
                 do {
                     try await store.saveFetchedTags(videoID: target.id, tags: tags)
                     tagRetries.clear(key)
@@ -986,7 +1086,8 @@ final class LibraryModel {
                         tagRetries.park(key, interval: BackgroundRetryList.day)
                     }
                 }
-            case .unavailable:
+            case .unavailable(let gone):
+                await noteAvailability(store: store, youtubeID: target.videoID, gone: gone)
                 // An empty row lets grouping use the title. Rewriting it on a later refusal
                 // would change tag_fetch.fetched_at and force a full startup read.
                 do {
@@ -1439,6 +1540,8 @@ final class LibraryModel {
         stopThumbnailFetch(suppress: false)
         stopSubjectGrouping(suppress: false)
         stopFrameWatch()
+        stopAvailabilityCheck()
+        availabilityCheckNote = nil
         libraryToken += 1
         collectionTag = nil
         collections = []

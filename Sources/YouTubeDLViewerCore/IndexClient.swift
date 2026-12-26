@@ -110,6 +110,28 @@ public actor RemoteIndex {
         return body.count
     }
 
+    public func stats() async throws -> LibraryStats {
+        do {
+            return try await get(library("stats"))
+        } catch let error as StoreError where error.message == "That index request is not available." {
+            throw StoreError(message: "This index server is older than the app. Update it to see the library status.")
+        }
+    }
+
+    /// Videos whose place on YouTube has not been checked lately.
+    public func availabilityQueue() async throws -> [TagFetchTarget] {
+        try await get(library("availability/queue"))
+    }
+
+    /// Records whether YouTube still has this video.
+    public func saveAvailability(youtubeID: String, gone: Bool) async throws {
+        let _: IndexAck = try await send(
+            "PUT",
+            library("availability"),
+            body: try IndexJSON.data(IndexAvailability(youtubeID: youtubeID, gone: gone))
+        )
+    }
+
     public func indexRevision() async throws -> IndexRevision {
         let info: IndexLibraryInfo = try await info()
         return info.revision

@@ -41,6 +41,41 @@ public enum YouTubeTagLine {
         return markers.contains { text.contains($0) }
     }
 
+    /// Whether YouTube still has the video, from everything yt-dlp wrote to standard error. Nil when it did not say.
+    /// An age check, a region block, or a members-only video is still there. A removed or private one is gone.
+    /// `--ignore-no-formats-error` turns "Video unavailable" into a warning, so a run that worked can still say gone.
+    public static func isGone(stderr: String, finished: Bool) -> Bool? {
+        let text = stderr.lowercased().replacingOccurrences(of: "\u{2019}", with: "'")
+        let blocked = ["not a bot", "try again later", "http error 429", "rate-limited"]
+        if blocked.contains(where: { text.contains($0) }) { return nil }
+        let restricted = [
+            "confirm your age",
+            "members-only",
+            "join this channel",
+            "in your country",
+            "in your location",
+        ]
+        if restricted.contains(where: { text.contains($0) }) { return false }
+        let removed = [
+            "video unavailable",
+            "this video is unavailable",
+            "private video",
+            "video is private",
+            "has been removed",
+            "removed by the uploader",
+            "has been terminated",
+        ]
+        if removed.contains(where: { text.contains($0) }) { return true }
+        return finished ? false : nil
+    }
+
+    /// Standard error without the warnings, which can mention a 404 for something other than the video.
+    public static func errors(in stderr: String) -> String {
+        stderr.split(whereSeparator: \.isNewline)
+            .filter { !$0.hasPrefix("WARNING:") }
+            .joined(separator: "\n")
+    }
+
     /// Stable key for the local retry list. The same YouTube id shares one entry across duplicate rows.
     public static func retryKey(videoID: String, webpageURL: String) -> String {
         let id = videoID.trimmingCharacters(in: .whitespacesAndNewlines)

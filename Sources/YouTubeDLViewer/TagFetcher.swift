@@ -2,8 +2,9 @@ import Foundation
 import YouTubeDLViewerCore
 
 enum TagFetchOutcome: Sendable {
-    case tags([String])
-    case unavailable
+    /// `gone` is nil when yt-dlp did not say whether YouTube still has the video.
+    case tags([String], gone: Bool?)
+    case unavailable(gone: Bool?)
     case retry
 }
 
@@ -60,7 +61,6 @@ final class TagFetchBox: @unchecked Sendable {
         process.arguments = [
             "--skip-download",
             "--ignore-no-formats-error",
-            "--no-warnings",
             "--no-playlist",
             "--ignore-errors",
             "--socket-timeout", "20",
@@ -92,14 +92,16 @@ final class TagFetchBox: @unchecked Sendable {
         killer.cancel()
         let stdout = String(data: output.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
         let stderr = String(data: errors.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
+        // Warnings stay on because that is where yt-dlp says a video was removed.
+        let gone = YouTubeTagLine.isGone(stderr: stderr, finished: process.terminationStatus == 0)
         if let parsed = stdout.split(whereSeparator: \.isNewline).compactMap({ YouTubeTagLine.parse(String($0)) }).first {
-            return .tags(parsed.tags)
+            return .tags(parsed.tags, gone: gone)
         }
-        if YouTubeTagLine.isPermanentFailure(stderr) {
-            return .unavailable
+        if YouTubeTagLine.isPermanentFailure(YouTubeTagLine.errors(in: stderr)) {
+            return .unavailable(gone: gone)
         }
         if process.terminationStatus == 0 {
-            return .tags([])
+            return .tags([], gone: gone)
         }
         return .retry
     }
@@ -113,7 +115,6 @@ final class TagFetchBox: @unchecked Sendable {
         process.arguments = [
             "--skip-download",
             "--ignore-no-formats-error",
-            "--no-warnings",
             "--no-playlist",
             "--write-comments",
             // 30 comments, 30 parent threads, 0 replies. A parent limit of 0 saves an empty list.
@@ -160,11 +161,12 @@ final class TagFetchBox: @unchecked Sendable {
         killer.cancel()
         let stdout = (try? Data(contentsOf: outputURL)) ?? Data()
         let stderr = (try? String(contentsOf: errorURL, encoding: .utf8)) ?? ""
+        let gone = YouTubeTagLine.isGone(stderr: stderr, finished: process.terminationStatus == 0)
         if let comments = YouTubeComments.parse(data: stdout) {
-            return .comments(comments)
+            return .comments(comments, gone: gone)
         }
-        if YouTubeTagLine.isPermanentFailure(stderr) {
-            return .unavailable
+        if YouTubeTagLine.isPermanentFailure(YouTubeTagLine.errors(in: stderr)) {
+            return .unavailable(gone: gone)
         }
         return .retry
     }

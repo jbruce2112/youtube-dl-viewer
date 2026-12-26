@@ -13,6 +13,14 @@ public enum Format {
         return String(format: "%d:%02d", minutes, secs)
     }
 
+    /// Whole hours for a long total, minutes for a short one.
+    public static func hours(_ seconds: Double) -> String {
+        let minutes = Int64((max(seconds, 0) / 60).rounded())
+        if minutes < 60 { return minutes == 1 ? "1 minute" : "\(minutes) minutes" }
+        let hours = Int64((Double(minutes) / 60).rounded())
+        return hours == 1 ? "1 hour" : "\(decimal(hours)) hours"
+    }
+
     public static func bytes(_ count: Int64) -> String {
         let formatter = ByteCountFormatter()
         formatter.countStyle = .file

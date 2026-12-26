@@ -1,7 +1,7 @@
 import Foundation
 
 public actor LibraryStore {
-    private let connection: SQLiteConnection
+    let connection: SQLiteConnection
 
     public init(path: String) throws {
         let connection = try SQLiteConnection(path: path)
@@ -437,6 +437,7 @@ public actor LibraryStore {
         try connection.exec("DELETE FROM tag_fetch WHERE video_id NOT IN (SELECT id FROM videos)")
         try connection.exec("DELETE FROM thumbnail_fetch WHERE video_id NOT IN (SELECT id FROM videos)")
         try connection.exec("DELETE FROM model_assignment WHERE video_id NOT IN (SELECT id FROM videos)")
+        try connection.exec("DELETE FROM media_info WHERE video_id NOT IN (SELECT id FROM videos)")
         let after = try count()
         return before - after
     }
@@ -1310,6 +1311,8 @@ extension SQLiteConnection {
         try exec(Self.recentSchema)
         try exec(Self.commentSchema)
         try exec(Self.thumbnailSchema)
+        try exec(Self.mediaSchema)
+        try exec(Self.availabilitySchema)
     }
 
     private static let tagSchema = """
@@ -1380,6 +1383,29 @@ extension SQLiteConnection {
         video_id INTEGER PRIMARY KEY,
         fetched_at REAL NOT NULL,
         found INTEGER NOT NULL
+    );
+    """
+
+    /// Streams ffprobe found in each file. The size and date say which version of the file was read.
+    private static let mediaSchema = """
+    CREATE TABLE IF NOT EXISTS media_info (
+        video_id INTEGER PRIMARY KEY,
+        file_size INTEGER NOT NULL,
+        file_mtime REAL NOT NULL,
+        readable INTEGER NOT NULL,
+        video_codec TEXT,
+        audio_codec TEXT,
+        width INTEGER,
+        height INTEGER
+    );
+    """
+
+    /// What YouTube last said about a video. Keyed by YouTube id, so copies share one answer.
+    private static let availabilitySchema = """
+    CREATE TABLE IF NOT EXISTS youtube_availability (
+        youtube_id TEXT PRIMARY KEY,
+        gone INTEGER NOT NULL,
+        checked_at REAL NOT NULL
     );
     """
 

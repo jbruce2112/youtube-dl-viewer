@@ -4,6 +4,7 @@ import YouTubeDLViewerCore
 
 struct ContentView: View {
     @Bindable var model: LibraryModel
+    @Environment(\.openWindow) private var openWindow
     @State private var columnVisibility = NavigationSplitViewVisibility.automatic
     @State private var columnsBeforeFullScreen: NavigationSplitViewVisibility?
     @State private var playerWindowFrame = CGRect.zero
@@ -331,6 +332,14 @@ struct ContentView: View {
                 .help("Rescan the archive folder")
                 .disabled(model.folderURL == nil)
             }
+
+            Button {
+                openWindow(id: LibraryStatusView.windowID)
+            } label: {
+                Label("Library Status", systemImage: "chart.bar")
+            }
+            .help("Size, formats, and what the library is missing")
+            .disabled(model.folderURL == nil)
         }
         ToolbarItemGroup(placement: .automatic) {
             Button {

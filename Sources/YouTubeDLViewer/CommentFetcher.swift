@@ -2,8 +2,9 @@ import Foundation
 import YouTubeDLViewerCore
 
 enum CommentFetchOutcome: Sendable {
-    case comments([SavedComment])
-    case unavailable
+    /// `gone` is nil when yt-dlp did not say whether YouTube still has the video.
+    case comments([SavedComment], gone: Bool?)
+    case unavailable(gone: Bool?)
     case retry
 }
 

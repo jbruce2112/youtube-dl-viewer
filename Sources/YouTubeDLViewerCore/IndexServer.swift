@@ -141,6 +141,12 @@ public final class IndexServer: @unchecked Sendable {
         await service.snapshotAll()
     }
 
+    /// Reads the codecs of every file that has not been read yet, and tries the unreadable ones once more.
+    /// Returns once the work has started.
+    public func readMediaAll() async {
+        await service.readMediaAll()
+    }
+
     public func stop() {
         lock.lock()
         let already = stopped
@@ -485,6 +491,8 @@ private actor IndexService {
     /// Videos handled in the current run.
     private var frameCompleted: [String: Int] = [:]
     private var frameNotes: [String: String] = [:]
+    private var mediaTasks: [String: Task<Void, Never>] = [:]
+    private var mediaRequests: Set<String> = []
 
     init(options: IndexServerOptions) {
         dataRoot = options.dataRoot
@@ -505,6 +513,9 @@ private actor IndexService {
         for task in frameTasks.values {
             task.cancel()
         }
+        for task in mediaTasks.values {
+            task.cancel()
+        }
         for store in stores.values {
             await store.close()
         }
@@ -522,6 +533,15 @@ private actor IndexService {
         guard let catalog = try? AppDataStore.loadCatalog(root: dataRoot) else { return }
         for entry in catalog.libraries {
             beginFrames(entry.database)
+        }
+    }
+
+    func readMediaAll() async {
+        guard MediaProbe.executable() != nil,
+              let catalog = try? AppDataStore.loadCatalog(root: dataRoot) else { return }
+        for entry in catalog.libraries {
+            try? await libraryStore(entry.database).forgetUnreadableMedia()
+            beginMedia(entry.database)
         }
     }
 
@@ -597,6 +617,12 @@ private actor IndexService {
             return await catching { try await self.setWatchPath(database, body: body) }
         case ("GET", "video-id", []):
             return await catching { try await self.videoID(database, path: query["path"] ?? "") }
+        case ("GET", "stats", []):
+            return await catching { try await self.stats(database) }
+        case ("GET", "availability", ["queue"]):
+            return await catching { try await self.libraryStore(database).availabilityQueue() }
+        case ("PUT", "availability", []):
+            return await catching { try await self.saveAvailability(database, body: body) }
         case ("GET", "count", []):
             return await catching { try await self.count(database) }
         case ("GET", "favorite-count", []):
@@ -968,6 +994,58 @@ private actor IndexService {
         }
     }
 
+    private func beginMedia(_ database: String) {
+        mediaRequests.insert(database)
+        guard mediaTasks[database] == nil, let executable = MediaProbe.executable() else { return }
+        mediaTasks[database] = Task { await self.runMedia(database, executable: executable) }
+    }
+
+    /// One file at a time. A request that arrives while this runs is picked up by the next pass.
+    private func runMedia(_ database: String, executable: URL) async {
+        defer { mediaTasks[database] = nil }
+        while !Task.isCancelled, mediaRequests.remove(database) != nil {
+            guard let store = try? libraryStore(database),
+                  let queue = try? await store.mediaProbeQueue() else { return }
+            for target in queue {
+                if Task.isCancelled { return }
+                let outcome = await MediaProbe.read(executable: executable, path: target.path)
+                if Task.isCancelled { return }
+                do {
+                    switch outcome {
+                    case .info(let info):
+                        try await store.saveMediaInfo(info, for: target)
+                    case .unreadable:
+                        try await store.saveMediaInfo(nil, for: target)
+                        IndexLog.error(category: "media", "Video \(target.id) could not be read.")
+                    case .retry:
+                        continue
+                    }
+                } catch {
+                    IndexLog.error(category: "media", "Codecs were not saved. \(error.localizedDescription)")
+                    return
+                }
+            }
+        }
+    }
+
+    private func stats(_ database: String) async throws -> LibraryStats {
+        let record = try catalogEntry(database)
+        var stats = try await libraryStore(database).stats()
+        stats.mediaReading = mediaTasks[database] != nil
+        stats.mediaReaderInstalled = MediaProbe.executable() != nil
+        if let volume = try? FileManager.default.attributesOfFileSystem(forPath: record.archivePath) {
+            stats.freeBytes = (volume[.systemFreeSize] as? NSNumber)?.int64Value
+            stats.volumeBytes = (volume[.systemSize] as? NSNumber)?.int64Value
+        }
+        return stats
+    }
+
+    private func saveAvailability(_ database: String, body: Data) async throws -> IndexAck {
+        let request = try decode(IndexAvailability.self, from: body)
+        try await libraryStore(database).saveAvailability(youtubeID: request.youtubeID, gone: request.gone)
+        return IndexAck(ok: true)
+    }
+
     private func thumbnailRoot() -> String {
         LibraryPath.normalize(dataRoot.appendingPathComponent("thumbnails", isDirectory: true).path)
     }
@@ -1054,6 +1132,7 @@ private actor IndexService {
         scans[database]?.error = error
         if summary != nil {
             beginFrames(database)
+            beginMedia(database)
             beginGrouping(database)
         }
     }
