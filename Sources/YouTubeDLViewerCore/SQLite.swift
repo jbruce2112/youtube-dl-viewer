@@ -122,7 +122,7 @@ final class SQLiteConnection: @unchecked Sendable {
 
     private static func replaceFile(at destination: URL, with source: URL) throws {
         do {
-            _ = try FileManager.default.replaceItemAt(destination, withItemAt: source)
+            try FileReplacement.replace(destination, with: source)
         } catch {
             let backup = destination.appendingPathExtension("replacing")
             if FileManager.default.fileExists(atPath: backup.path) {

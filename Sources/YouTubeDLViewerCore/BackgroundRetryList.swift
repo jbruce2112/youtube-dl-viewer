@@ -30,7 +30,7 @@ public struct BackgroundRetryList: Codable, Equatable, Sendable {
         do {
             try data.write(to: temporary, options: .atomic)
             if FileManager.default.fileExists(atPath: url.path) {
-                _ = try FileManager.default.replaceItemAt(url, withItemAt: temporary)
+                try FileReplacement.replace(url, with: temporary)
             } else {
                 try FileManager.default.moveItem(at: temporary, to: url)
             }

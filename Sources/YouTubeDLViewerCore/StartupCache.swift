@@ -209,7 +209,7 @@ public enum StartupCache {
         let temporary = directory.appendingPathComponent("snapshot.json.tmp")
         try data.write(to: temporary, options: .atomic)
         if FileManager.default.fileExists(atPath: file.path) {
-            _ = try FileManager.default.replaceItemAt(file, withItemAt: temporary)
+            try FileReplacement.replace(file, with: temporary)
         } else {
             try FileManager.default.moveItem(at: temporary, to: file)
         }

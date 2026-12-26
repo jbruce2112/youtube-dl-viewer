@@ -143,7 +143,7 @@ public enum AppDataStore {
         let temporary = directory.appendingPathComponent("catalog.json.tmp")
         try data.write(to: temporary)
         if FileManager.default.fileExists(atPath: file.path) {
-            _ = try FileManager.default.replaceItemAt(file, withItemAt: temporary)
+            try FileReplacement.replace(file, with: temporary)
         } else {
             try FileManager.default.moveItem(at: temporary, to: file)
         }

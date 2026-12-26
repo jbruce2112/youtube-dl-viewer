@@ -1819,4 +1819,28 @@ final class ThumbnailFetchTests: XCTestCase {
             XCTAssertTrue((15...75).contains(time))
         }
     }
+
+    func testReplacingAFileKeepsTheNewBytes() throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("ytv-replace-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let file = directory.appendingPathComponent("list.json")
+        let temporary = directory.appendingPathComponent("list.json.tmp")
+        try Data("old".utf8).write(to: file)
+        try Data("new".utf8).write(to: temporary)
+        try FileReplacement.replace(file, with: temporary)
+        XCTAssertEqual(try Data(contentsOf: file), Data("new".utf8))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: temporary.path))
+
+        let retryURL = directory.appendingPathComponent("retry.json")
+        var retries = BackgroundRetryList.load(from: retryURL)
+        retries.park("1")
+        retries.write(to: retryURL)
+        retries.park("2")
+        retries.write(to: retryURL)
+        let loaded = BackgroundRetryList.load(from: retryURL)
+        XCTAssertTrue(loaded.isWaiting("1", now: Date()))
+        XCTAssertTrue(loaded.isWaiting("2", now: Date()))
+    }
 }

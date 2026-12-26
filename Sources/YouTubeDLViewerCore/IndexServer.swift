@@ -852,7 +852,7 @@ private actor IndexService {
         do {
             try body.write(to: temporary, options: .atomic)
             if FileManager.default.fileExists(atPath: destination.path) {
-                _ = try FileManager.default.replaceItemAt(destination, withItemAt: temporary)
+                try FileReplacement.replace(destination, with: temporary)
             } else {
                 try FileManager.default.moveItem(at: temporary, to: destination)
             }
