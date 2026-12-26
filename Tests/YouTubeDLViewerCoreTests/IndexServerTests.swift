@@ -294,7 +294,14 @@ final class IndexServerTests: XCTestCase {
         }
         let queue = try await client.thumbnailFetchQueue()
         let id = try XCTUnwrap(queue.pending.first { $0.videoID == "aaaaaaaaaaa" }?.id)
+        let idle = try await client.frameSnapshotStatus(after: 0)
+        XCTAssertFalse(idle.running)
+        XCTAssertNil(idle.idleCaption)
         _ = try await client.recordThumbnailMiss(videoID: id)
+        let working = try await client.frameSnapshotStatus(after: 0)
+        XCTAssertTrue(working.running)
+        XCTAssertEqual(working.completed, 0)
+        XCTAssertEqual(working.total, 1)
         let missed = try await client.indexRevision()
 
         var path: String?
@@ -312,11 +319,64 @@ final class IndexServerTests: XCTestCase {
         let waiting = try await client.list(matching: "Waiting", scope: .filename)
         XCTAssertNil(waiting.first?.thumbnailPath, "A download that has not been tried yet comes first.")
 
+        let made = try await client.frameSnapshotStatus(after: 0)
+        XCTAssertFalse(made.running)
+        XCTAssertEqual(made.completed, 1)
+        XCTAssertEqual(made.total, 1)
+        XCTAssertEqual(made.ready, [ThumbnailReady(id: id, thumbnailPath: try XCTUnwrap(path))])
+        XCTAssertEqual(made.idleCaption, "The server made 1 thumbnail from video files.")
+        let nothingNew = try await client.frameSnapshotStatus(after: made.newest)
+        XCTAssertEqual(nothingNew.ready, [])
+        XCTAssertEqual(nothingNew.made, 1)
+        XCTAssertEqual(nothingNew.newest, made.newest)
+
         let real = Data([0xFF, 0xD8, 0xFF, 0xD9])
         let realPath = try await client.saveThumbnail(videoID: id, image: real)
         XCTAssertNotEqual(realPath, path)
         let replaced = try await client.thumbnailData(videoID: id)
         XCTAssertEqual(replaced, real)
         XCTAssertFalse(FileManager.default.fileExists(atPath: try XCTUnwrap(path)))
+        let downloaded = try await client.frameSnapshotStatus(after: 0)
+        XCTAssertEqual(downloaded.made, 0)
+        XCTAssertEqual(downloaded.ready, [])
+    }
+
+    func testAFileWithNoPictureIsCountedAsUnreadable() async throws {
+        guard FrameSnapshot.executable() != nil else {
+            throw XCTSkip("ffmpeg is not installed.")
+        }
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("ytv-frame-broken-\(UUID().uuidString)", isDirectory: true)
+        let archive = root.appendingPathComponent("archive", isDirectory: true)
+        try FileManager.default.createDirectory(at: archive, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        try Data("not a video".utf8).write(to: archive.appendingPathComponent("Broken [ccccccccccc].mp4"))
+        let server = try IndexServer(options: IndexServerOptions(
+            dataRoot: root.appendingPathComponent("data", isDirectory: true),
+            token: "test-token",
+            archives: [archive.path]
+        ))
+        server.start()
+        defer { server.stop() }
+        let base = try XCTUnwrap(URL(string: "http://127.0.0.1:\(server.port)"))
+        let catalog = try await IndexDirectory.catalog(baseURL: base, token: "test-token")
+        let database = try XCTUnwrap(catalog.libraries.first?.database)
+        let client = RemoteIndex(baseURL: base, token: "test-token", database: database)
+        _ = try await client.startRescan(includeSubfolders: true)
+        for _ in 0..<50 {
+            if try await !client.rescanStatus().running { break }
+            try await Task.sleep(nanoseconds: 100_000_000)
+        }
+        let queue = try await client.thumbnailFetchQueue()
+        _ = try await client.recordThumbnailMiss(videoID: try XCTUnwrap(queue.pending.first?.id))
+        var status = try await client.frameSnapshotStatus(after: 0)
+        for _ in 0..<200 where status.running {
+            try await Task.sleep(nanoseconds: 100_000_000)
+            status = try await client.frameSnapshotStatus(after: 0)
+        }
+        XCTAssertFalse(status.running)
+        XCTAssertEqual(status.failed, 1)
+        XCTAssertEqual(status.completed, status.total)
+        XCTAssertEqual(status.idleCaption, "1 video could not be read.")
     }
 }

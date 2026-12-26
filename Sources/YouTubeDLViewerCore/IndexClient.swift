@@ -236,6 +236,11 @@ public actor RemoteIndex {
         return body.updated
     }
 
+    /// Progress of the frames the server takes itself, and the ones saved after `after`.
+    public func frameSnapshotStatus(after: Double) async throws -> FrameSnapshotStatus {
+        try await get(library("thumbnails/frames"), query: [URLQueryItem(name: "after", value: String(after))])
+    }
+
     public func startGrouping() async throws -> IndexGroupStatus {
         try await send("POST", library("group"))
     }

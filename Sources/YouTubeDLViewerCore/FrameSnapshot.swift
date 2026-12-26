@@ -13,11 +13,66 @@ public struct FrameSnapshotTarget: Equatable, Sendable {
     }
 }
 
+/// What the server has done about videos with no thumbnail to download.
+public struct FrameSnapshotStatus: Codable, Equatable, Sendable {
+    public var running: Bool
+    /// Videos handled in this run, including files that could not be read.
+    public var completed: Int
+    public var total: Int
+    /// Videos in the library whose thumbnail is a frame the server took.
+    public var made: Int
+    /// Files ffmpeg could not read since the server started.
+    public var failed: Int
+    public var note: String?
+    /// Frames saved after the moment the client asked about, oldest first.
+    public var ready: [ThumbnailReady]
+    /// When the newest frame was saved. The client sends it back to ask only for later frames.
+    public var newest: Double
+
+    public init(
+        running: Bool,
+        completed: Int,
+        total: Int,
+        made: Int,
+        failed: Int,
+        note: String?,
+        ready: [ThumbnailReady],
+        newest: Double
+    ) {
+        self.running = running
+        self.completed = completed
+        self.total = total
+        self.made = made
+        self.failed = failed
+        self.note = note
+        self.ready = ready
+        self.newest = newest
+    }
+
+    /// One line for the sidebar once the server is idle, or nil when it has made nothing and nothing went wrong.
+    public var idleCaption: String? {
+        if let note { return note }
+        var parts: [String] = []
+        if made > 0 {
+            parts.append("The server made \(made) \(made == 1 ? "thumbnail" : "thumbnails") from video files.")
+        }
+        if failed > 0 {
+            parts.append("\(failed) \(failed == 1 ? "video" : "videos") could not be read.")
+        }
+        return parts.isEmpty ? nil : parts.joined(separator: " ")
+    }
+}
+
 /// Picks one frame of a video for its thumbnail. ffmpeg runs beside the archive, so nothing is copied to a client.
 enum FrameSnapshot {
     /// Size of the small gray copy that each frame is judged by.
     static let sampleWidth = 64
     static let sampleHeight = 36
+
+    /// A separate name, so a snapshot never overwrites a thumbnail that is being saved.
+    static func fileName(videoID: Int64) -> String {
+        "\(videoID)-frame.jpg"
+    }
 
     /// Points spread through the middle of the video. The opening is often black or a title card,
     /// and the end is often an end screen or gives the video away.

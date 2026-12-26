@@ -919,6 +919,33 @@ public actor LibraryStore {
         return true
     }
 
+    /// Frames in use as thumbnails that were saved after `after`, oldest first, with the time of the newest one.
+    public func frameSnapshots(after: Double) throws -> (made: Int, ready: [ThumbnailReady], newest: Double) {
+        // The name matches `FrameSnapshot.fileName`.
+        let statement = try connection.prepare(
+            """
+            SELECT v.id, v.thumbnail_path, f.fetched_at
+            FROM videos v
+            JOIN thumbnail_fetch f ON f.video_id = v.id
+            WHERE f.found = 0 AND v.thumbnail_path LIKE '%/' || v.id || '-frame.jpg'
+            ORDER BY f.fetched_at
+            """
+        )
+        var made = 0
+        var ready: [ThumbnailReady] = []
+        var newest = after
+        while try statement.step() {
+            made += 1
+            let saved = statement.columnDouble(2) ?? 0
+            guard saved > after else { continue }
+            newest = max(newest, saved)
+            ready.append(
+                ThumbnailReady(id: statement.columnInt(0) ?? 0, thumbnailPath: statement.columnString(1) ?? "")
+            )
+        }
+        return (made, ready, newest)
+    }
+
     /// A scan with no sidecar clears a file that used to sit beside the video. A download stored elsewhere stays.
     private static func keptThumbnailPath(_ file: IndexedFile, existing: Statement) throws -> String? {
         if let path = file.thumbnailPath?.trimmingCharacters(in: .whitespacesAndNewlines), !path.isEmpty {

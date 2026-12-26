@@ -736,6 +736,7 @@ private struct SidebarFetchFooter: View {
         model.tagFetchRunning || model.tagFetchNote != nil
             || model.commentFetchRunning || model.commentFetchNote != nil
             || model.thumbnailFetchRunning || model.thumbnailFetchNote != nil
+            || model.frameRunning || model.frameNote != nil
             || model.groupingRunning || model.groupingNote != nil
             || (model.folderURL != nil && !model.serverKeyConfigured)
     }
@@ -787,6 +788,16 @@ private struct SidebarFetchFooter: View {
                 Button("Fetch Thumbnails") { model.fetchThumbnailsNow() }
                     .buttonStyle(.borderless)
                     .disabled(model.folderURL == nil || model.isScanning)
+            }
+            if model.frameRunning {
+                ProgressView(value: Double(model.frameCompleted), total: Double(max(model.frameTotal, 1)))
+                Text("Server making thumbnails · \(model.frameCompleted) of \(model.frameTotal)")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            } else if let note = model.frameNote {
+                Text(note)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
             }
             if model.groupingRunning {
                 ProgressView(value: Double(model.groupingCompleted), total: Double(max(model.groupingTotal, 1)))

@@ -482,6 +482,9 @@ private actor IndexService {
     private var frameRequests: Set<String> = []
     /// Files ffmpeg could not read. They are tried again when the server restarts.
     private var frameFailures: [String: Set<Int64>] = [:]
+    /// Videos handled in the current run.
+    private var frameCompleted: [String: Int] = [:]
+    private var frameNotes: [String: String] = [:]
 
     init(options: IndexServerOptions) {
         dataRoot = options.dataRoot
@@ -626,6 +629,8 @@ private actor IndexService {
             return await catching { try await self.saveTags(database, body: body) }
         case ("GET", "thumbnails", ["queue"]):
             return await catching { try await self.thumbnailQueue(database) }
+        case ("GET", "thumbnails", ["frames"]):
+            return await catching { try await self.frameStatus(database, after: query["after"].flatMap(Double.init) ?? 0) }
         case ("POST", "thumbnails", ["targets"]):
             return await catching { try await self.thumbnailTargets(database, body: body) }
         case ("POST", "group", []):
@@ -872,7 +877,7 @@ private actor IndexService {
             throw StoreError(message: "The thumbnail could not be stored.")
         }
         try await store.assignFetchedThumbnail(videoID: id, path: stored)
-        try? FileManager.default.removeItem(at: directory.appendingPathComponent(Self.frameName(id)))
+        try? FileManager.default.removeItem(at: directory.appendingPathComponent(FrameSnapshot.fileName(videoID: id)))
         return IndexThumbnailSave(thumbnailPath: stored)
     }
 
@@ -883,15 +888,38 @@ private actor IndexService {
         return IndexUpdated(updated: updated)
     }
 
-    /// A separate name, so a snapshot never overwrites a thumbnail that is being saved.
-    private static func frameName(_ id: Int64) -> String {
-        "\(id)-frame.jpg"
-    }
-
     private func beginFrames(_ database: String) {
         frameRequests.insert(database)
         guard frameTasks[database] == nil, let executable = FrameSnapshot.executable() else { return }
+        frameCompleted[database] = 0
+        frameNotes[database] = nil
         frameTasks[database] = Task { await self.runFrames(database, executable: executable) }
+    }
+
+    /// The total is what is done plus what is left, so a video whose download just failed joins the run in progress.
+    private func frameStatus(_ database: String, after: Double) async throws -> FrameSnapshotStatus {
+        let store = try libraryStore(database)
+        // The queue is read first. A frame saved between the two reads is then in `ready` instead of missing from both.
+        let queue = try await store.frameSnapshotQueue()
+        let frames = try await store.frameSnapshots(after: after)
+        let failures = frameFailures[database] ?? []
+        let failed = queue.count { failures.contains($0.id) }
+        let pending = queue.count - failed
+        let completed = frameCompleted[database] ?? 0
+        var note = frameNotes[database]
+        if pending > 0, FrameSnapshot.executable() == nil {
+            note = "Install ffmpeg on the index server to make thumbnails from video files."
+        }
+        return FrameSnapshotStatus(
+            running: frameTasks[database] != nil && pending > 0,
+            completed: completed,
+            total: completed + pending,
+            made: frames.made,
+            failed: failed,
+            note: note,
+            ready: frames.ready,
+            newest: frames.newest
+        )
     }
 
     /// One video at a time. A request that arrives while this runs is picked up by the next pass.
@@ -910,13 +938,16 @@ private actor IndexService {
                 if Task.isCancelled { return }
                 guard let image else {
                     frameFailures[database, default: []].insert(target.id)
+                    frameCompleted[database, default: 0] += 1
                     IndexLog.error(category: "thumbnails", "No frame could be read from video \(target.id).")
                     continue
                 }
                 do {
                     try await saveFrame(image, database: database, store: store, videoID: target.id)
+                    frameCompleted[database, default: 0] += 1
                 } catch {
                     IndexLog.error(category: "thumbnails", "A frame was not saved. \(error.localizedDescription)")
+                    frameNotes[database] = "The server could not save a thumbnail. \(error.localizedDescription)"
                     return
                 }
             }
@@ -926,7 +957,7 @@ private actor IndexService {
     private func saveFrame(_ image: Data, database: String, store: LibraryStore, videoID: Int64) async throws {
         let directory = try thumbnailDirectory(database)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        let destination = directory.appendingPathComponent(Self.frameName(videoID))
+        let destination = directory.appendingPathComponent(FrameSnapshot.fileName(videoID: videoID))
         try image.write(to: destination, options: .atomic)
         let assigned = try await store.assignFrameSnapshot(
             videoID: videoID,

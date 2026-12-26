@@ -55,6 +55,10 @@ final class LibraryModel {
     var thumbnailFetchRetries = 0
     var thumbnailFetchRunning = false
     var thumbnailFetchNote: String?
+    var frameCompleted = 0
+    var frameTotal = 0
+    var frameRunning = false
+    var frameNote: String?
     var detailComments: [SavedComment] = []
     var detailCommentsFetched = false
     var archivedComments: [CommentArchiveEntry] = []
@@ -100,6 +104,13 @@ final class LibraryModel {
     private let thumbnailFetchBox = TagFetchBox()
     private var thumbnailRetryWake: Task<Void, Never>?
     private var thumbnailRetries = BackgroundRetryList.load(from: LocalRetries.thumbnails)
+
+    private var frameTask: Task<Void, Never>?
+    private var frameToken = 0
+    private var frameWatchWanted = false
+    /// When the newest server frame already in the list was saved. Zero asks for all of them.
+    private var frameNewest = 0.0
+    private var frameUnsaved = 0
 
     private init() {
         UserDefaults.standard.register(defaults: ["includeSubfolders": true])
@@ -1165,6 +1176,7 @@ final class LibraryModel {
                     if try await store.recordThumbnailMiss(videoID: target.id) {
                         savedChange = true
                     }
+                    watchFrames()
                     thumbnailRetries.clear(key)
                 } catch {
                     if announce { thumbnailFetchRetries += 1 }
@@ -1174,6 +1186,7 @@ final class LibraryModel {
                     if try await store.recordThumbnailMiss(videoID: target.id) {
                         savedChange = true
                     }
+                    watchFrames()
                 } catch {
                     if announce { thumbnailFetchRetries += 1 }
                 }
@@ -1253,6 +1266,87 @@ final class LibraryModel {
                   generation == self.detailGeneration else { return }
             self.thumbnail = NSImage(data: data)
         }
+    }
+
+    /// Follows the thumbnails the server makes from video files. The server decides when to start, so this only watches.
+    /// Call it after anything that can give the server more to do. It ends when the server is idle.
+    private func watchFrames() {
+        frameWatchWanted = true
+        guard frameTask == nil, store != nil else { return }
+        let token = frameToken
+        frameTask = Task { await self.runFrameWatch(token: token) }
+    }
+
+    private func stopFrameWatch() {
+        frameToken += 1
+        frameTask?.cancel()
+        frameTask = nil
+        frameWatchWanted = false
+        frameRunning = false
+        frameNote = nil
+        frameNewest = 0
+        frameUnsaved = 0
+    }
+
+    private func runFrameWatch(token: Int) async {
+        defer {
+            if token == frameToken {
+                frameRunning = false
+                frameTask = nil
+            }
+        }
+        guard let store else { return }
+        var failures = 0
+        while token == frameToken, frameWatchWanted || frameRunning {
+            frameWatchWanted = false
+            do {
+                let status = try await store.frameSnapshotStatus(after: frameNewest)
+                guard token == frameToken else { return }
+                failures = 0
+                frameNewest = status.newest
+                frameCompleted = status.completed
+                frameTotal = status.total
+                frameRunning = status.running
+                frameNote = status.idleCaption
+                frameUnsaved += showServerFrames(status.ready)
+                // The download pass saves its own list, so a short run between two misses does not.
+                if frameUnsaved >= 20 || (frameUnsaved > 0 && !status.running && !thumbnailFetchRunning) {
+                    frameUnsaved = 0
+                    await captureStartupSnapshot()
+                }
+            } catch {
+                // An older server has no such route. A few tries cover a dropped request, then the row goes away.
+                guard token == frameToken else { return }
+                failures += 1
+                guard failures < 5 else {
+                    frameNote = nil
+                    return
+                }
+                frameWatchWanted = true
+            }
+            guard token == frameToken else { return }
+            if frameRunning || failures > 0 {
+                try? await Task.sleep(nanoseconds: 2_000_000_000)
+            }
+        }
+    }
+
+    /// Puts new frames in the list with one change to `rows`. Returns how many rows changed.
+    private func showServerFrames(_ ready: [ThumbnailReady]) -> Int {
+        guard !ready.isEmpty else { return 0 }
+        let paths = Dictionary(ready.map { ($0.id, $0.thumbnailPath) }, uniquingKeysWith: { $1 })
+        var updated = rows
+        var changed = 0
+        for index in updated.indices {
+            guard let path = paths[updated[index].id], updated[index].thumbnailPath != path else { continue }
+            updated[index] = updated[index].replacingThumbnailPath(path)
+            changed += 1
+        }
+        if changed > 0 { rows = updated }
+        if let id = detail?.id, let path = paths[id] {
+            showFetchedThumbnail(videoID: id, path: path)
+        }
+        return changed
     }
 
     private func scheduleThumbnailRetryWake() {
@@ -1344,6 +1438,7 @@ final class LibraryModel {
         stopCommentFetch(suppress: false)
         stopThumbnailFetch(suppress: false)
         stopSubjectGrouping(suppress: false)
+        stopFrameWatch()
         libraryToken += 1
         collectionTag = nil
         collections = []
@@ -1462,6 +1557,7 @@ final class LibraryModel {
             startCommentFetch()
             startThumbnailFetch()
             startSubjectGrouping()
+            watchFrames()
             refreshAvailabilityInBackground()
             return
         }
@@ -1472,6 +1568,7 @@ final class LibraryModel {
         startCommentFetch()
         startThumbnailFetch()
         startSubjectGrouping()
+        watchFrames()
         refreshAvailabilityInBackground()
     }
 
@@ -1484,6 +1581,7 @@ final class LibraryModel {
                 self.startCommentFetch()
                 self.startThumbnailFetch()
                 self.startSubjectGrouping()
+                self.watchFrames()
                 Task { await self.reloadArchivedComments() }
             }
         }
