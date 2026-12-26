@@ -12,6 +12,8 @@ struct DuplicatesView: View {
     @State private var problem: String?
     @State private var saving = false
     @State private var showingFiles = false
+    /// Kept while the server still has files to read.
+    @State private var reading: LibraryStats?
 
     var body: some View {
         Group {
@@ -33,7 +35,8 @@ struct DuplicatesView: View {
         }
         .frame(minWidth: 860, maxWidth: .infinity, minHeight: 520, maxHeight: .infinity)
         .task(id: Source(folder: model.folderURL, scan: model.lastScan)) {
-            await update { try await model.duplicateReport() }
+            await refresh()
+            await followReading()
         }
         .sheet(isPresented: $showingFiles) {
             DuplicateFilesSheet(model: model)
@@ -48,6 +51,10 @@ struct DuplicatesView: View {
 
     private func review(_ groups: [DuplicateGroup]) -> some View {
         VStack(spacing: 0) {
+            if let reading {
+                DuplicateReadingProgress(stats: reading, busy: saving) { Task { await refresh() } }
+                Divider()
+            }
             HSplitView {
                 List(selection: $selection) {
                     section("Same YouTube video", groups.filter { $0.kind == .sameVideo })
@@ -118,6 +125,28 @@ struct DuplicatesView: View {
         }.flatMap { $0.copies.dropFirst().map(\.id) }
     }
 
+    private func refresh() async {
+        await update { try await model.duplicateReport() }
+    }
+
+    /// Asks how far the server is until it has read every file, then compares the copies again.
+    /// The comparison stays put until then, so a column can't change places under the pointer.
+    private func followReading() async {
+        reading = nil
+        while !Task.isCancelled {
+            if let stats = try? await model.libraryStats(), !Task.isCancelled {
+                if stats.mediaPending == 0 {
+                    let wasReading = reading != nil
+                    reading = nil
+                    if wasReading { await refresh() }
+                    return
+                }
+                reading = stats
+            }
+            try? await Task.sleep(for: .seconds(reading?.mediaReading == false ? 30 : 5))
+        }
+    }
+
     private func mark(_ ids: [Int64], _ marked: Bool) {
         Task { await update { try await model.markDuplicates(ids, marked: marked) } }
     }
@@ -135,6 +164,41 @@ struct DuplicatesView: View {
             guard !Task.isCancelled else { return }
             problem = error.localizedDescription
         }
+    }
+}
+
+/// How many files the server has read. Until it has read a copy, its resolution and codecs are not known.
+private struct DuplicateReadingProgress: View {
+    var stats: LibraryStats
+    var busy: Bool
+    var refresh: () -> Void
+
+    var body: some View {
+        HStack(spacing: 12) {
+            if stats.mediaReaderInstalled {
+                ProgressView(value: Double(stats.videos - stats.mediaPending), total: Double(max(stats.videos, 1)))
+                    .frame(width: 180)
+            }
+            Text(text)
+                .monospacedDigit()
+            Spacer(minLength: 0)
+            Button("Refresh", action: refresh)
+                .disabled(busy)
+                .help("Compares the copies again with what the server has read so far")
+        }
+        .font(.callout)
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+    }
+
+    private var text: String {
+        guard stats.mediaReaderInstalled else {
+            return "Install ffmpeg on the index server to compare resolution and codecs."
+        }
+        let count = "\(Format.decimal(Int64(stats.videos - stats.mediaPending))) of \(Format.decimal(Int64(stats.videos)))"
+        return stats.mediaReading
+            ? "The server is reading resolution and codecs · \(count) files"
+            : "The server has read \(count) files. Rescan to read the rest."
     }
 }
 
