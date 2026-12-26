@@ -1778,5 +1778,45 @@ final class ThumbnailFetchTests: XCTestCase {
         XCTAssertEqual(try check.queryInt64("SELECT COUNT(*) FROM thumbnail_fetch"), 0)
         check.close()
     }
-}
 
+    func testFrameSnapshotQueueWaitsForTheDownloadAndGivesWayToIt() async throws {
+        let harness = try TestHarness()
+        defer { harness.destroy() }
+        try harness.write("Gone [aaaaaaaaaaa].mp4", "one")
+        try harness.write("Notes.mp4", "local")
+        _ = try await harness.scan()
+        let pending = try await harness.store.thumbnailFetchQueue().pending
+        let gone = try XCTUnwrap(pending.first?.id)
+
+        let before = try await harness.store.frameSnapshotQueue()
+        XCTAssertEqual(before.map { ($0.path as NSString).lastPathComponent }, ["Notes.mp4"])
+        _ = try await harness.store.recordThumbnailMiss(videoID: gone)
+        let after = try await harness.store.frameSnapshotQueue()
+        XCTAssertEqual(after.count, 2)
+
+        let frame = harness.root.appendingPathComponent("kept/1-frame.jpg").path
+        let assigned = try await harness.store.assignFrameSnapshot(videoID: gone, path: frame)
+        XCTAssertTrue(assigned)
+        _ = try await harness.scan()
+        let kept = try await harness.detail(gone)
+        XCTAssertEqual(kept.thumbnailPath, frame)
+
+        let downloaded = harness.root.appendingPathComponent("kept/1.webp").path
+        try await harness.store.assignFetchedThumbnail(videoID: gone, path: downloaded)
+        let late = try await harness.store.assignFrameSnapshot(videoID: gone, path: frame)
+        XCTAssertFalse(late)
+        let final = try await harness.detail(gone)
+        XCTAssertEqual(final.thumbnailPath, downloaded)
+    }
+
+    func testFrameScorePrefersAPictureOverAFlatFrame() {
+        let count = FrameSnapshot.sampleWidth * FrameSnapshot.sampleHeight
+        let black = Data(count: count)
+        let picture = Data((0..<count).map { UInt8(60 + ($0 * 37) % 120) })
+        XCTAssertGreaterThan(FrameSnapshot.score(gray: picture), FrameSnapshot.score(gray: black))
+        XCTAssertEqual(FrameSnapshot.score(gray: Data([1, 2, 3])), 0)
+        for time in FrameSnapshot.sampleTimes(duration: 100) {
+            XCTAssertTrue((15...75).contains(time))
+        }
+    }
+}

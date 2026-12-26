@@ -863,6 +863,62 @@ public actor LibraryStore {
         return true
     }
 
+    /// Videos with no thumbnail whose download found nothing, or that have no page to download from.
+    public func frameSnapshotQueue() throws -> [FrameSnapshotTarget] {
+        let statement = try connection.prepare(
+            """
+            SELECT v.id, v.path, v.duration
+            FROM videos v
+            WHERE trim(COALESCE(v.thumbnail_path, '')) = ''
+              AND (
+                EXISTS (SELECT 1 FROM thumbnail_fetch f WHERE f.video_id = v.id AND f.found = 0)
+                OR (
+                    trim(COALESCE(v.webpage_url, '')) = ''
+                    AND trim(COALESCE(v.video_id, '')) = ''
+                )
+              )
+            ORDER BY v.id
+            """
+        )
+        var targets: [FrameSnapshotTarget] = []
+        while try statement.step() {
+            targets.append(
+                FrameSnapshotTarget(
+                    id: statement.columnInt(0) ?? 0,
+                    path: statement.columnString(1) ?? "",
+                    duration: statement.columnDouble(2)
+                )
+            )
+        }
+        return targets
+    }
+
+    /// Points the video at a frame taken from its file. A thumbnail that arrived in the meantime wins, and this returns false.
+    /// `found` stays 0 because the download still found nothing. The new `fetched_at` tells clients the list changed.
+    public func assignFrameSnapshot(videoID: Int64, path: String) throws -> Bool {
+        let empty = try connection.prepare(
+            "SELECT 1 FROM videos WHERE id = ? AND trim(COALESCE(thumbnail_path, '')) = '' LIMIT 1"
+        )
+        empty.bind(1, videoID)
+        guard try empty.step() else { return false }
+        let update = try connection.prepare("UPDATE videos SET thumbnail_path = ? WHERE id = ?")
+        let record = try connection.prepare(
+            """
+            INSERT INTO thumbnail_fetch (video_id, fetched_at, found) VALUES (?, ?, 0)
+            ON CONFLICT(video_id) DO UPDATE SET fetched_at = excluded.fetched_at
+            """
+        )
+        try connection.transaction {
+            update.bind(1, path)
+            update.bind(2, videoID)
+            try update.stepDone()
+            record.bind(1, videoID)
+            record.bind(2, Date().timeIntervalSince1970)
+            try record.stepDone()
+        }
+        return true
+    }
+
     /// A scan with no sidecar clears a file that used to sit beside the video. A download stored elsewhere stays.
     private static func keptThumbnailPath(_ file: IndexedFile, existing: Statement) throws -> String? {
         if let path = file.thumbnailPath?.trimmingCharacters(in: .whitespacesAndNewlines), !path.isEmpty {

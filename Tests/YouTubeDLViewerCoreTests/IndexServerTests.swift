@@ -1,4 +1,7 @@
 import XCTest
+#if canImport(FoundationNetworking)
+import FoundationNetworking
+#endif
 @testable import YouTubeDLViewerCore
 
 final class IndexServerTests: XCTestCase {
@@ -244,5 +247,76 @@ final class IndexServerTests: XCTestCase {
         XCTAssertEqual(after, image)
         let rows = try await client.list(matching: "Upload", scope: .filename)
         XCTAssertEqual(rows.first?.thumbnailPath, storedPath)
+    }
+
+    func testAVideoWithNoDownloadGetsAFrameFromItsFile() async throws {
+        guard let ffmpeg = FrameSnapshot.executable() else {
+            throw XCTSkip("ffmpeg is not installed.")
+        }
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("ytv-frame-server-\(UUID().uuidString)", isDirectory: true)
+        let archive = root.appendingPathComponent("archive", isDirectory: true)
+        try FileManager.default.createDirectory(at: archive, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        // Black for the first six of ten seconds, then a picture.
+        let clip = Process()
+        clip.executableURL = ffmpeg
+        clip.arguments = [
+            "-nostdin", "-v", "error",
+            "-f", "lavfi", "-i", "color=black:s=320x180:d=6:r=10",
+            "-f", "lavfi", "-i", "testsrc=s=320x180:d=4:r=10",
+            "-filter_complex", "[0:v][1:v]concat=n=2:v=1,format=yuv420p",
+            "-c:v", "mpeg4", archive.appendingPathComponent("Gone [aaaaaaaaaaa].mp4").path,
+        ]
+        try clip.run()
+        clip.waitUntilExit()
+        XCTAssertEqual(clip.terminationStatus, 0)
+        try FileManager.default.copyItem(
+            at: archive.appendingPathComponent("Gone [aaaaaaaaaaa].mp4"),
+            to: archive.appendingPathComponent("Waiting [bbbbbbbbbbb].mp4")
+        )
+
+        let server = try IndexServer(options: IndexServerOptions(
+            dataRoot: root.appendingPathComponent("data", isDirectory: true),
+            token: "test-token",
+            archives: [archive.path]
+        ))
+        server.start()
+        defer { server.stop() }
+        let base = try XCTUnwrap(URL(string: "http://127.0.0.1:\(server.port)"))
+        let catalog = try await IndexDirectory.catalog(baseURL: base, token: "test-token")
+        let database = try XCTUnwrap(catalog.libraries.first?.database)
+        let client = RemoteIndex(baseURL: base, token: "test-token", database: database)
+        _ = try await client.startRescan(includeSubfolders: true)
+        for _ in 0..<50 {
+            if try await !client.rescanStatus().running { break }
+            try await Task.sleep(nanoseconds: 100_000_000)
+        }
+        let queue = try await client.thumbnailFetchQueue()
+        let id = try XCTUnwrap(queue.pending.first { $0.videoID == "aaaaaaaaaaa" }?.id)
+        _ = try await client.recordThumbnailMiss(videoID: id)
+        let missed = try await client.indexRevision()
+
+        var path: String?
+        for _ in 0..<200 {
+            path = try await client.list(matching: "Gone", scope: .filename).first?.thumbnailPath
+            if path != nil { break }
+            try await Task.sleep(nanoseconds: 100_000_000)
+        }
+        XCTAssertEqual(path?.hasSuffix("/\(id)-frame.jpg"), true)
+        let image = try await client.thumbnailData(videoID: id)
+        XCTAssertEqual(ThumbnailFile.imageExtension(for: image), "jpg")
+        XCTAssertGreaterThan(image.count, 5_000, "The black opening should not be picked.")
+        let saved = try await client.indexRevision()
+        XCTAssertGreaterThan(saved.newestThumbnailFetch, missed.newestThumbnailFetch)
+        let waiting = try await client.list(matching: "Waiting", scope: .filename)
+        XCTAssertNil(waiting.first?.thumbnailPath, "A download that has not been tried yet comes first.")
+
+        let real = Data([0xFF, 0xD8, 0xFF, 0xD9])
+        let realPath = try await client.saveThumbnail(videoID: id, image: real)
+        XCTAssertNotEqual(realPath, path)
+        let replaced = try await client.thumbnailData(videoID: id)
+        XCTAssertEqual(replaced, real)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: try XCTUnwrap(path)))
     }
 }

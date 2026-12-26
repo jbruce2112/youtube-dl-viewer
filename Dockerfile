@@ -1,5 +1,5 @@
 # Index server for Ubuntu. The build stage has the Swift toolchain.
-# The runtime stage keeps the Swift libraries the binary needs for HTTPS.
+# The runtime stage keeps the Swift libraries the binary needs for HTTPS, and ffmpeg for thumbnail frames.
 FROM swift:6.2-noble AS build
 
 RUN apt-get update \
@@ -16,7 +16,7 @@ RUN swift build -c release --product YouTubeDLIndexServer
 FROM swift:6.2-noble-slim
 
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends libsqlite3-0 ca-certificates curl \
+    && apt-get install -y --no-install-recommends libsqlite3-0 ca-certificates curl ffmpeg \
     && rm -rf /var/lib/apt/lists/*
 
 COPY --from=build /src/.build/release/YouTubeDLIndexServer /usr/local/bin/YouTubeDLIndexServer
