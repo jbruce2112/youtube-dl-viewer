@@ -146,7 +146,7 @@ public enum SubjectGrouping {
     /// `deferred` counts videos xAI gave no readable answer for, including ones set aside by an earlier pass.
     public static func finishedNote(total: Int, waiting: TagWait, deferred: Int) -> String? {
         guard total > 0 else { return nil }
-        var parts = ["Subjects saved."]
+        var parts = [savedNote]
         if waiting.count > 0 {
             parts.append("\(videos(waiting.count)) waiting for \(tagSource(waiting.sites)).")
         }
@@ -169,9 +169,12 @@ public enum SubjectGrouping {
         }
     }
 
-    /// Whether a note from the server says every video has subjects. Any wording this build does not know counts as unfinished.
-    public static func isComplete(note: String) -> Bool {
-        note == finishedNote(total: 1, waiting: TagWait(), deferred: 0)
+    private static let savedNote = "Subjects saved."
+
+    /// Whether a note from the server came from a pass that finished. Videos it left over are tried again
+    /// without help, so they do not count as a problem. Any wording this build does not know does.
+    public static func isSettled(note: String) -> Bool {
+        note.hasPrefix(savedNote)
     }
 
     private static func userPrompt(videos: [SubjectCandidate], existingSubjects: [String]) -> String {

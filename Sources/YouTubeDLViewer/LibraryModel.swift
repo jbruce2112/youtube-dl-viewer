@@ -1554,7 +1554,7 @@ final class LibraryModel {
                 groupingCompleted = status.assigned
                 groupingTotal = status.total
                 groupingNote = status.note.map {
-                    JobNote(text: $0, needsAttention: !SubjectGrouping.isComplete(note: $0))
+                    JobNote(text: $0, needsAttention: !SubjectGrouping.isSettled(note: $0))
                 }
                 groupingDetail = status.detail
                 serverKeyConfigured = status.keyConfigured

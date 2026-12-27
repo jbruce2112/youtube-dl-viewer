@@ -1370,16 +1370,23 @@ final class SubjectGroupingTests: XCTestCase {
         XCTAssertNil(SubjectGrouping.finishedNote(total: 0, waiting: TagWait(), deferred: 0))
     }
 
-    func testOnlyAFullyGroupedLibraryCountsAsComplete() throws {
-        func isComplete(waiting: Int, deferred: Int) throws -> Bool {
+    func testAFinishedPassIsSettledEvenWithVideosLeftForARetry() throws {
+        func isSettled(waiting: Int, deferred: Int) throws -> Bool {
             let wait = TagWait(count: waiting, sites: waiting > 0 ? ["YouTube"] : [])
             let note = try XCTUnwrap(SubjectGrouping.finishedNote(total: 40, waiting: wait, deferred: deferred))
-            return SubjectGrouping.isComplete(note: note)
+            return SubjectGrouping.isSettled(note: note)
         }
-        XCTAssertTrue(try isComplete(waiting: 0, deferred: 0))
-        XCTAssertFalse(try isComplete(waiting: 0, deferred: 1))
-        XCTAssertFalse(try isComplete(waiting: 2, deferred: 0))
-        XCTAssertFalse(SubjectGrouping.isComplete(note: "The xAI API key was rejected. Check it on the index server."))
+        XCTAssertTrue(try isSettled(waiting: 0, deferred: 0))
+        XCTAssertTrue(try isSettled(waiting: 2, deferred: 0))
+        XCTAssertTrue(try isSettled(waiting: 0, deferred: 1))
+        for problem in [
+            "The xAI API key was rejected. Check it on the index server.",
+            "Grouping paused. The server is busy. Subjects already saved stay on the index server.",
+            "Grouping stopped. Subjects already saved stay on the index server.",
+            "Add an xAI API key on the index server to group videos by subject.",
+        ] {
+            XCTAssertFalse(SubjectGrouping.isSettled(note: problem), problem)
+        }
     }
 
     func testTagWaitNamesTheSite() {

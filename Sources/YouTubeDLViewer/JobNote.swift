@@ -1,7 +1,7 @@
 /// What a background job says in the sidebar when it is not running.
 struct JobNote: Equatable {
     var text: String
-    /// False when the job finished with nothing left over, so the sidebar can fold it away.
+    /// False when the job finished and anything left over is retried on its own, so the sidebar can fold it away.
     var needsAttention: Bool
 
     static func done(_ text: String) -> JobNote {
