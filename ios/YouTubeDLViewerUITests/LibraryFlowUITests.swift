@@ -417,7 +417,7 @@ final class LibraryFlowUITests: XCTestCase {
         }
         let app = XCUIApplication()
         // Launch arguments win over saved settings and are not saved themselves.
-        app.launchArguments = ["-indexServerURL", url, "-indexServerToken", token]
+        app.launchArguments = ["-indexServerURL", url, "-indexServerToken", token, "-libraryLayout", "grid"]
         app.launch()
         return app
     }

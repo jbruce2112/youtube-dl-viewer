@@ -90,7 +90,7 @@ final class PlayerPictureUITests: XCTestCase {
             throw XCTSkip("Run scripts/test-ios.sh, which starts the index server this test needs.")
         }
         let app = XCUIApplication()
-        app.launchArguments = ["-indexServerURL", url, "-indexServerToken", token, "-favoritesOnly", "NO"]
+        app.launchArguments = ["-indexServerURL", url, "-indexServerToken", token, "-favoritesOnly", "NO", "-libraryLayout", "grid"]
         app.launch()
         XCTAssertTrue(app.buttons[h264].waitForExistence(timeout: 20), app.debugDescription)
         return app
