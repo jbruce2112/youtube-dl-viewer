@@ -246,6 +246,15 @@ def screens(app, window, stub, text, said, press):
     # Switching once ended the app now and then, so this does it many times.
     for turn in range(30):
         name, video = (("archive two", "Other library video"), ("archive", "Bravo"))[turn % 2]
+        if turn % 2 == 0:
+            # A chosen video and a list that was just a grid, as a person would leave it.
+            for label in ("Grid", "List"):
+                press(next(e for e in window.descendants(control_type="Button") if e.window_text() == label))
+                time.sleep(0.5)
+            row = wait(lambda: text("Alpha"))
+            if row:
+                press(row)
+                wait(lambda: said("A short test video."), 5)
         library(name, quiet=True)
         if wait(lambda: text(video) or app.poll() is not None) is None or app.poll() is not None:
             break
