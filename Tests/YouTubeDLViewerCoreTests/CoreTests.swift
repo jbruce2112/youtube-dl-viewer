@@ -1631,7 +1631,7 @@ final class CommentTests: XCTestCase {
         XCTAssertNil(YouTubeComments.parse(data: #"{"id":"abc","comments":{"bad":true}}"#.data(using: .utf8)!))
     }
 
-    func testSavedCommentsSurvivePruneAndStayOnSchemaSix() async throws {
+    func testSavedCommentsGoWithTheLastCopyAndStayOnSchemaSix() async throws {
         let root = FileManager.default.temporaryDirectory
             .appendingPathComponent("ytviewer-comments-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
@@ -1703,23 +1703,28 @@ final class CommentTests: XCTestCase {
         let keptBeforePrune = try await store.comments(for: "abc123")
         XCTAssertEqual(keptBeforePrune?.map(\.id), ["c1", "c2"])
 
-        let removed = try await store.prune(keeping: [])
-        XCTAssertEqual(removed, 3)
+        try await store.saveAvailability(youtubeID: "abc123", gone: true)
+        let first = try await store.prune(keeping: ["/tmp/b.mkv", "/tmp/c.mkv"])
+        XCTAssertEqual(first, 1)
+        let shared = try await store.comments(for: "abc123")
+        XCTAssertEqual(shared?.map(\.text), ["Nice", "Second"], "Another copy still uses them.")
+
+        let removed = try await store.prune(keeping: ["/tmp/c.mkv"])
+        XCTAssertEqual(removed, 1)
         let left = try await store.count()
-        XCTAssertEqual(left, 0)
+        XCTAssertEqual(left, 1)
         let archived = try await store.archivedComments()
-        XCTAssertEqual(archived.map(\.id), ["abc123"])
-        XCTAssertEqual(archived.first?.title, "Kept Title")
-        XCTAssertEqual(archived.first?.channel, "Channel Name")
-        XCTAssertEqual(archived.first?.commentCount, 2)
-        let kept = try await store.comments(for: "abc123")
-        XCTAssertEqual(kept?.map(\.text), ["Nice", "Second"])
-        let gone = try await store.commentTargets(youtubeIDs: ["abc123", "def456"])
-        XCTAssertEqual(gone, [])
+        XCTAssertEqual(archived, [])
+        let gone = try await store.comments(for: "abc123")
+        XCTAssertNil(gone)
+        let targets = try await store.commentTargets(youtubeIDs: ["abc123", "def456"])
+        XCTAssertEqual(targets.map(\.youtubeID), ["def456"])
         await store.close()
 
         let check = try SQLiteConnection(path: path)
         XCTAssertEqual(try check.queryInt64("PRAGMA user_version"), 6)
+        XCTAssertEqual(try check.queryInt64("SELECT COUNT(*) FROM video_comment"), 0)
+        XCTAssertEqual(try check.queryInt64("SELECT COUNT(*) FROM youtube_availability"), 0)
         check.close()
     }
 }

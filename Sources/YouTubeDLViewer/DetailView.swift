@@ -77,9 +77,7 @@ struct DetailView: View {
 
     @ViewBuilder
     private var selectionBody: some View {
-        if let archived = model.archivedComment {
-            archivedBody(archived)
-        } else if model.selection.count > 1 {
+        if model.selection.count > 1 {
             multiSelect
         } else if let detail = model.detail {
             detailBody(detail)
@@ -254,34 +252,6 @@ struct DetailView: View {
                         LabeledRow(label: "Folder", value: detail.relativeDirectory)
                     }
                 }
-            }
-            .padding(20)
-            .frame(maxWidth: .infinity, alignment: .leading)
-        }
-    }
-
-    private func archivedBody(_ entry: CommentArchiveEntry) -> some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 16) {
-                Text(entry.title)
-                    .font(.title2.weight(.semibold))
-                    .textSelection(.enabled)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                if !entry.channel.isEmpty {
-                    LabeledRow(label: "Channel", value: entry.channel)
-                }
-                Text("This file is no longer in the archive. The comments saved earlier are still here.")
-                    .font(.callout)
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-                if let url = URL(string: entry.webpageURL), !entry.webpageURL.isEmpty {
-                    Button {
-                        model.openYouTube(url)
-                    } label: {
-                        Label(sourceButtonTitle(url), systemImage: "arrow.up.right.square")
-                    }
-                }
-                commentsSection(youtubeID: entry.id)
             }
             .padding(20)
             .frame(maxWidth: .infinity, alignment: .leading)

@@ -17,11 +17,11 @@ Play shows the video in this window, using the VLC engine, so you can keep brows
 - Drag the edge under the video to make the picture taller or shorter
 - Keep the catalog and watch state on the index server, shared by the Mac, the iPhone, and the Windows app
 - Browse collections of subjects chosen for each video
-- Read the top comments for a video, including after the video file itself is removed
+- Read the top comments for a video
 
 Collections group videos that share a subject. The index server asks the xAI API to read the title and the YouTube tags and name one to three subjects. YouTube tags are fetched with yt-dlp on the Mac when a video has none, then sent to the server. A video is sent once unless its title or tags change. The API key stays on the index server and is not part of the database. A subject has to match at least three videos, and not most of the library, before it is listed.
 
-The index is one SQLite file per archive, opened only by the index server. The file name comes from the archive's path. Launching an app does not walk the archive. The server walks it by itself once the last rescan is 6 hours old, and Rescan asks for one right away. Watch state, favorites, and recently viewed videos stay in that index and are kept when a file is rescanned. Recent keeps the newest 100 plays. This Mac also fetches up to 30 top-level comments per video with yt-dlp and sends them to the server, stored by YouTube id. A rescan can drop the video row and leave the comments. The phone does not fetch or show comments.
+The index is one SQLite file per archive, opened only by the index server. The file name comes from the archive's path. Launching an app does not walk the archive. The server walks it by itself once the last rescan is 6 hours old, and Rescan asks for one right away. Watch state, favorites, and recently viewed videos stay in that index and are kept when a file is rescanned. Recent keeps the newest 100 plays. This Mac also fetches up to 30 top-level comments per video with yt-dlp and sends them to the server, stored by YouTube id. When a rescan drops the last copy of a video, its comments and stored thumbnail go too. The phone does not fetch or show comments.
 
 Play records the position from the player in this window. Open in External Player still asks the VLC app for the playhead. The first time, macOS may ask for permission to control VLC. Other players open the file without reporting a position; use Mark as Watched for those. A video counts as watched at 95% or in the last 15 seconds, whichever is later. Quitting in the first few seconds leaves the saved state alone.
 

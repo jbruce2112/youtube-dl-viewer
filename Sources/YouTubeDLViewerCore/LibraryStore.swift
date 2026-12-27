@@ -448,8 +448,31 @@ public actor LibraryStore {
         try connection.exec("DELETE FROM model_assignment WHERE video_id NOT IN (SELECT id FROM videos)")
         try connection.exec("DELETE FROM media_info WHERE video_id NOT IN (SELECT id FROM videos)")
         try connection.exec("DELETE FROM duplicate_mark WHERE video_id NOT IN (SELECT id FROM videos)")
+        try discardOrphanedYouTubeData()
         let after = try count()
         return before - after
+    }
+
+    /// Comments and YouTube's last answer are stored by YouTube id, so they stay while any copy of the video is here.
+    private func discardOrphanedYouTubeData() throws {
+        for table in ["video_comment", "comment_fetch", "youtube_availability"] {
+            try connection.exec(
+                """
+                DELETE FROM \(table) WHERE youtube_id NOT IN (
+                    SELECT trim(video_id) FROM videos WHERE trim(COALESCE(video_id, '')) != ''
+                )
+                """
+            )
+        }
+    }
+
+    public func videoIDs() throws -> Set<Int64> {
+        let statement = try connection.prepare("SELECT id FROM videos")
+        var ids: Set<Int64> = []
+        while try statement.step() {
+            if let id = statement.columnInt(0) { ids.insert(id) }
+        }
+        return ids
     }
 
     /// Rebuilds title, description, and sidecar tags. Fetched YouTube tags are left in place.
@@ -694,7 +717,7 @@ public actor LibraryStore {
         return Int(count)
     }
 
-    /// Fetches whose video file is gone and that actually saved comment text.
+    /// Comments whose video is gone. A rescan deletes these, so the list is empty after one. Older apps still ask for it.
     public func archivedComments() throws -> [CommentArchiveEntry] {
         let statement = try connection.prepare(
             """

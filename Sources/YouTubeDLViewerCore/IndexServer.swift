@@ -1254,6 +1254,7 @@ private actor IndexService {
         guard scans[database]?.session === session else { return }
         if let store = stores[database] {
             try? await store.refreshLocalTags()
+            if summary?.pruned == true { await removeOrphanedThumbnails(database, store: store) }
         }
         scans[database]?.running = false
         scans[database]?.summary = summary
@@ -1264,6 +1265,18 @@ private actor IndexService {
             if summary.withheld == nil { beginFrames(database) }
             beginMedia(database)
             beginGrouping(database)
+        }
+    }
+
+    /// Deletes the stored images of videos that a rescan removed. Files beside the videos are never touched.
+    private func removeOrphanedThumbnails(_ database: String, store: LibraryStore) async {
+        // The folder is read before the ids, so an image stored in between can't look like it has no video.
+        guard let directory = try? thumbnailDirectory(database),
+              let files = try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil),
+              let ids = try? await store.videoIDs() else { return }
+        for file in files {
+            guard let id = ThumbnailFile.videoID(ofStoredFile: file.lastPathComponent), !ids.contains(id) else { continue }
+            try? FileManager.default.removeItem(at: file)
         }
     }
 
