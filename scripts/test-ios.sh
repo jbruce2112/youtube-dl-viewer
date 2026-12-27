@@ -23,8 +23,16 @@ fi
 
 ./scripts/make-sample-archive.sh "$ARCHIVE" >/dev/null
 RICK="$ARCHIVE/Never Gonna Give You Up [dQw4w9WgXcQ]"
-clip() { ffmpeg -nostdin -loglevel error -y -f lavfi -i testsrc2=size=640x360:rate=24 -f lavfi -i sine=frequency=440 -t 212 "$@"; }
-clip -c:v libx264 -preset ultrafast -pix_fmt yuv420p -c:a aac -movflags +faststart "$RICK.mp4"
+# The sound track is silent, because the simulator plays through the Mac's speakers.
+clip() { ffmpeg -nostdin -loglevel error -y -f lavfi -i testsrc2=size=640x360:rate=24 -f lavfi -i anullsrc=r=48000:cl=stereo "$@"; }
+H264=(-c:v libx264 -preset ultrafast -pix_fmt yuv420p -c:a aac -movflags +faststart)
+clip -t 212 "${H264[@]}" "$RICK.mp4"
+clip -t 120 "${H264[@]}" "$ARCHIVE/Lecture Notes.mp4"
+clip -t 120 -c:v libvpx-vp9 -deadline realtime -cpu-used 8 -b:v 600k -pix_fmt yuv420p -c:a libopus "$ARCHIVE/Music/Live in Reykjavik [abcdefghijk].webm"
+clip -t 120 -c:v libsvtav1 -preset 12 -pix_fmt yuv420p -c:a libopus "$ARCHIVE/AV1 Clip.mkv"
+for kind in webm mp4; do
+  ffmpeg -nostdin -loglevel error -y -i "$ARCHIVE/AV1 Clip.mkv" -c copy "$ARCHIVE/AV1 in $kind.$kind"
+done
 ffmpeg -nostdin -loglevel error -y -f lavfi -i testsrc2=size=1280x720 -frames:v 1 "$RICK.jpg"
 
 swift build --product YouTubeDLIndexServer

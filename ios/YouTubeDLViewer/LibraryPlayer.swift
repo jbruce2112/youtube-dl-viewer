@@ -24,7 +24,8 @@ final class LibraryPlayer {
         )) ?? .shared
     }()
 
-    let player = Player(instance: LibraryPlayer.engine)
+    let player: Player
+    let stage: VideoStage
     private(set) var videoID: Int64?
     /// The file's path in the index. The stream's address does not say what kind of file it is.
     private(set) var path: String?
@@ -40,8 +41,6 @@ final class LibraryPlayer {
     private static let resumeLimit: TimeInterval = 10
 
     private var pendingURL: URL?
-    /// Video views on screen. libVLC can drop the picture and keep only sound when it starts without one.
-    private var surfaces = 0
     private var generation = 0
     private var pendingResume: TimeInterval?
     private var resumeDeadline = Date.distantFuture
@@ -59,6 +58,12 @@ final class LibraryPlayer {
     private var loop: Task<Void, Never>?
 
     var isActive: Bool { videoID != nil }
+
+    init() {
+        player = Player(instance: Self.engine)
+        stage = VideoStage(player: player)
+        stage.onReady = { [weak self] in self?.stageReady() }
+    }
 
     /// Where the clock and slider are. A stream that broke off keeps its place, although the player itself reads zero.
     var shownPosition: TimeInterval { interrupted ? lastPosition : Self.seconds(player.currentTime) }
@@ -84,7 +89,8 @@ final class LibraryPlayer {
         hasPlayed = false
         playbackError = nil
         lastRecord = .distantPast
-        if surfaces > 0 {
+        // libVLC can drop the picture and keep only sound when it starts without a view on screen.
+        if stage.isReady {
             commitPendingPlayback()
             return
         }
@@ -97,20 +103,14 @@ final class LibraryPlayer {
         }
     }
 
-    func surfaceAppeared() {
-        surfaces += 1
+    private func stageReady() {
         guard pendingURL != nil else { return }
         let generation = generation
         Task {
-            // The view gets its size in the layout pass after it appears.
-            try? await Task.sleep(for: .milliseconds(50))
+            // Not during the layout pass that reported it.
             guard generation == self.generation else { return }
             commitPendingPlayback()
         }
-    }
-
-    func surfaceDisappeared() {
-        surfaces = max(0, surfaces - 1)
     }
 
     private func commitPendingPlayback() {
