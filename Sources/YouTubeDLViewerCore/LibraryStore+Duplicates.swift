@@ -112,47 +112,23 @@ extension LibraryStore {
     /// probably not mounted, unless the user already agreed to at least that many.
     func removeMissing(
         seen: Set<String>,
-        includesSubfolders: Bool,
         confirmed: Int
     ) throws -> (removed: Int, withheld: Int) {
         let copies = try duplicateCandidates()
-        var keep = seen
-        if !includesSubfolders {
-            // The scan did not look in subfolders, so it can't say that those videos are gone.
-            let nested = try nestedPaths()
-            keep.formUnion(nested)
-        }
-        var missing = copies.filter { !keep.contains($0.path) }
-        guard !missing.isEmpty else { return (try prune(keeping: keep), 0) }
+        let missing = copies.filter { !seen.contains($0.path) }
+        guard !missing.isEmpty else { return (try prune(keeping: seen), 0) }
         guard !seen.isEmpty else { return (0, missing.count) }
 
-        let successors = Self.successors(of: missing, in: copies.filter { keep.contains($0.path) }, all: copies)
-        if !includesSubfolders {
-            // It may have moved into a subfolder. A scan that looks there decides.
-            let undecided = missing.filter {
-                successors[$0.id] == nil && ($0.watchStatus != .unwatched || $0.isFavorite)
-            }
-            keep.formUnion(undecided.map(\.path))
-            missing.removeAll { keep.contains($0.path) }
-        }
+        let successors = Self.successors(of: missing, in: copies.filter { seen.contains($0.path) }, all: copies)
         let unexplained = missing.count { successors[$0.id] == nil && !$0.isMarked }
         guard unexplained <= max(Self.removalLimit, confirmed) else {
             return (0, unexplained)
         }
-        return (try prune(keeping: keep), 0)
+        return (try prune(keeping: seen), 0)
     }
 
     /// This many may go without asking. Marked videos and ones with another copy do not count.
     private static let removalLimit = 10
-
-    private func nestedPaths() throws -> [String] {
-        let statement = try connection.prepare("SELECT path FROM videos WHERE relative_directory != ''")
-        var paths: [String] = []
-        while try statement.step() {
-            if let path = statement.columnString(0) { paths.append(path) }
-        }
-        return paths
-    }
 
     /// Runs before a rescan drops the videos whose files are gone. Each one leaves its progress, and what was
     /// downloaded for it, to the same video under its new name, or to a copy that is still there.
@@ -322,20 +298,6 @@ extension LibraryStore {
             "INSERT OR REPLACE INTO library_setting (name, value) VALUES ('archive_folder', ?)"
         )
         statement.bind(1, folder)
-        try statement.stepDone()
-    }
-
-    /// Whether a rescan looks in subfolders.
-    func scansSubfolders() throws -> Bool {
-        let statement = try connection.prepare("SELECT value FROM library_setting WHERE name = 'scan_subfolders'")
-        return try statement.step() ? statement.columnString(0) != "0" : true
-    }
-
-    func setScansSubfolders(_ included: Bool) throws {
-        let statement = try connection.prepare(
-            "INSERT OR REPLACE INTO library_setting (name, value) VALUES ('scan_subfolders', ?)"
-        )
-        statement.bind(1, included ? "1" : "0")
         try statement.stepDone()
     }
 }

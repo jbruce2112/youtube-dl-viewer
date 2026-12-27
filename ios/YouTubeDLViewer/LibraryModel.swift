@@ -73,8 +73,6 @@ final class LibraryModel {
     var errorMessage: String?
     /// Videos the last rescan kept although their files are gone, waiting for an answer.
     var missingVideos: Int?
-    /// The server's setting. Nil until the app connects, and with a server that does not keep it yet.
-    private(set) var includeSubfolders: Bool?
     var indexServerURL = ""
     var indexTokenIsSet = false
     var indexReady = false
@@ -115,7 +113,6 @@ final class LibraryModel {
     private var changeCheck: Task<Void, Never>?
     private var changeTimer: Task<Void, Never>?
     private var reconnectTask: Task<Void, Never>?
-    private var subfolderSave: Task<Void, Never>?
     private var startupSaveTask: Task<Void, Never>?
 
     init() {
@@ -268,7 +265,6 @@ final class LibraryModel {
         guard let info = try? await store.info() else { return }
         guard library == libraryToken, !isScanning, let shownRevision else { return }
         lastScan = info.scan.finishedAt
-        includeSubfolders = info.includeSubfolders
         let revision = info.revision
         let newVideos = revision.hasOtherVideos(than: shownRevision)
         let newSubjects = newVideos || revision.newestAssignment != shownRevision.newestAssignment
@@ -298,23 +294,6 @@ final class LibraryModel {
         indexServerURL = trimmedURL
         indexTokenIsSet = !kept.isEmpty
         Task { await connect() }
-    }
-
-    func setIncludeSubfolders(_ included: Bool) {
-        guard let store, let previous = includeSubfolders else { return }
-        includeSubfolders = included
-        let library = libraryToken
-        let earlier = subfolderSave
-        subfolderSave = Task {
-            await earlier?.value
-            do {
-                try await store.setIncludeSubfolders(included)
-            } catch {
-                guard library == libraryToken else { return }
-                includeSubfolders = previous
-                errorMessage = error.localizedDescription
-            }
-        }
     }
 
     func chooseLibrary(_ entry: AppDataCatalog.Entry) async {
@@ -827,7 +806,6 @@ final class LibraryModel {
             forgetThumbnails()
             sharedArchivePath = info.archivePath
             serverKeyConfigured = info.keyConfigured
-            includeSubfolders = info.includeSubfolders
             statusBanner = nil
             indexConnected = true
             indexReady = true
@@ -881,12 +859,6 @@ final class LibraryModel {
         statusBanner = error.localizedDescription
     }
 
-    /// A server that does not keep the setting needs it with each rescan.
-    private var subfoldersForOlderServer: Bool? {
-        guard includeSubfolders == nil else { return nil }
-        return UserDefaults.standard.object(forKey: "includeSubfolders") as? Bool ?? true
-    }
-
     private func performScan(generation: Int, started: Date, confirmedRemovals: Int?) async {
         defer {
             if self.scanGeneration == generation {
@@ -897,12 +869,8 @@ final class LibraryModel {
             }
         }
         guard let store else { return }
-        await subfolderSave?.value
         do {
-            _ = try await store.startRescan(
-                includeSubfolders: subfoldersForOlderServer,
-                confirmedRemovals: confirmedRemovals
-            )
+            _ = try await store.startRescan(confirmedRemovals: confirmedRemovals)
             while scanGeneration == generation {
                 let status = try await store.rescanStatus()
                 guard scanGeneration == generation else { return }
@@ -968,7 +936,6 @@ final class LibraryModel {
         detailGeneration += 1
         listedRevision = nil
         shownRevision = nil
-        includeSubfolders = nil
         missingVideos = nil
         if !keepingPlace {
             rows = []

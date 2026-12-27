@@ -321,25 +321,12 @@ public actor RemoteIndex {
         )
     }
 
-    /// Whether every rescan of this library looks in subfolders, including the ones the server starts itself.
-    public func setIncludeSubfolders(_ included: Bool) async throws {
-        let _: IndexAck = try await send(
-            "PUT",
-            library("rescan/settings"),
-            body: try IndexJSON.data(IndexScanSettings(includeSubfolders: included))
-        )
-    }
-
     /// `confirmedRemovals` is the number of missing videos the user agreed to remove, from `ScanSummary.withheld`.
-    /// `includeSubfolders` is only for a server that does not keep that setting itself.
-    public func startRescan(includeSubfolders: Bool? = nil, confirmedRemovals: Int? = nil) async throws -> IndexScanStatus {
+    public func startRescan(confirmedRemovals: Int? = nil) async throws -> IndexScanStatus {
         try await send(
             "POST",
             library("rescan"),
-            body: try IndexJSON.data(IndexRescanBody(
-                includeSubfolders: includeSubfolders,
-                confirmedRemovals: confirmedRemovals
-            ))
+            body: try IndexJSON.data(IndexRescanBody(confirmedRemovals: confirmedRemovals))
         )
     }
 

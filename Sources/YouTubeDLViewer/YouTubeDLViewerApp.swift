@@ -91,15 +91,6 @@ struct SettingsView: View {
                 .font(.callout)
                 .foregroundStyle(.secondary)
 
-            Toggle("Include subfolders", isOn: Binding(
-                get: { model.includeSubfolders ?? true },
-                set: { model.setIncludeSubfolders($0) }
-            ))
-            .disabled(model.includeSubfolders == nil)
-            Text("Kept on the index server for every app. Applies from the next rescan.")
-                .font(.callout)
-                .foregroundStyle(.secondary)
-
             LabeledContent("Archive") {
                 Text(model.folderURL?.lastPathComponent ?? "Not chosen")
                     .lineLimit(3)
