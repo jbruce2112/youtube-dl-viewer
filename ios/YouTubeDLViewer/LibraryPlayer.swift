@@ -7,13 +7,12 @@ import YouTubeDLViewerCore
 @MainActor
 @Observable
 final class LibraryPlayer {
-    /// avcodec's VideoToolbox path. The separate videotoolbox module drops AV1 and a lot of Matroska back to software.
-    /// avcodec plays AV1 with a black picture, both without an AV1 hardware decoder and on an iPhone 17 Pro Max, which
-    /// has one. dav1d goes first for that reason. It only takes AV1, so everything else still goes to avcodec.
+    /// dav1d takes AV1, in software. This libVLC has no hardware path for AV1, and its avcodec plays AV1 with a black
+    /// picture. videotoolbox takes H.264 and HEVC in hardware. avcodec takes the rest, such as VP9, and whatever
+    /// videotoolbox turns down.
     private static let engine: VLCInstance = {
         let arguments = VLCInstance.defaultArguments + [
-            "--codec=dav1d,avcodec",
-            "--avcodec-hw=videotoolbox",
+            "--codec=dav1d,videotoolbox,avcodec",
             // A late read would otherwise slow the picture down to match the clock.
             "--clock-synchro=0",
         ]
