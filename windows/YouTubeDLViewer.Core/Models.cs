@@ -87,8 +87,6 @@ public sealed record IndexRevision(
 
 public sealed record SavedComment(string Id, string Author, string Text, int LikeCount, double? PublishedAt);
 
-public sealed record CommentArchiveEntry(string Id, string Title, string Channel, string WebpageUrl, int CommentCount);
-
 public sealed record DetailSubject(string Tag, string Name);
 
 /// <summary>One video. The server leaves out what it does not know, so those members are not required.</summary>

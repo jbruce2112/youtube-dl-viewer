@@ -140,7 +140,7 @@ def handler(library):
 
         def library(self, path, query, body):
             fixed = {
-                "collections": [], "comments": {"fetched": False, "comments": []}, "comments/archived": [],
+                "collections": [], "comments": {"fetched": False, "comments": []},
                 "tags/refresh": {"ok": True},
                 "group": {"running": False, "assigned": 0, "total": 0, "keyConfigured": False},
             }

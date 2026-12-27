@@ -103,9 +103,6 @@ public sealed partial class RemoteIndex
         return page.Fetched ? page.Comments : null;
     }
 
-    public async Task<IReadOnlyList<CommentArchiveEntry>> ArchivedComments() =>
-        await Get<List<CommentArchiveEntry>>("comments/archived").ConfigureAwait(false);
-
     public Task<IndexGroupStatus> StartGrouping() => Send<IndexGroupStatus>(HttpMethod.Post, "group", null);
 
     public Task<IndexGroupStatus> StopGrouping() => Send<IndexGroupStatus>(HttpMethod.Post, "group/stop", null);

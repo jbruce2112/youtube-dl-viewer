@@ -216,11 +216,10 @@ public sealed partial class MainPage : Page
 
         BindLists();
         var showRows = _session.ShowRows;
-        var archivedOpen = _session.ArchivedComment != null;
         VideoList.Visibility = showRows && !_session.IsGrid ? Visibility.Visible : Visibility.Collapsed;
         ListHeader.Visibility = VideoList.Visibility;
         GridScroller.Visibility = showRows && _session.IsGrid ? Visibility.Visible : Visibility.Collapsed;
-        EmptyState.Visibility = showRows || archivedOpen ? Visibility.Collapsed : Visibility.Visible;
+        EmptyState.Visibility = showRows ? Visibility.Collapsed : Visibility.Visible;
         EmptyTitle.Text = _session.EmptyTitle;
         EmptyDetail.Text = _session.EmptyDetail;
         EmptyAction.Content = _session.HasLibrary ? (_session.IsScanning ? "Stop" : "Show all videos") : "Connect to a server…";
@@ -280,20 +279,6 @@ public sealed partial class MainPage : Page
             new() { Key = "favorites", Title = $"Favorites ({_session.FavoriteCount})" },
             new() { Key = "recent", Title = $"Recent ({_session.RecentCount})" },
         };
-        if (_session.ArchivedComments.Count > 0)
-        {
-            sidebar.Add(new SidebarItem { Key = "header:comments", Title = "Saved comments", Header = true });
-            foreach (var entry in _session.ArchivedComments)
-            {
-                sidebar.Add(new SidebarItem
-                {
-                    Key = "comment:" + entry.Id,
-                    Title = entry.Title,
-                    Detail = string.IsNullOrEmpty(entry.Channel) ? null : entry.Channel,
-                });
-            }
-        }
-
         foreach (var collection in _session.Collections)
         {
             sidebar.Add(new SidebarItem
@@ -308,11 +293,6 @@ public sealed partial class MainPage : Page
 
     private string SidebarKey()
     {
-        if (_session.ArchivedComment != null)
-        {
-            return "comment:" + _session.ArchivedComment.Id;
-        }
-
         if (_session.CollectionTag != null)
         {
             return "collection:" + _session.CollectionTag;
@@ -436,12 +416,6 @@ public sealed partial class MainPage : Page
     {
         _progressLine = null;
         DetailBody.Children.Clear();
-        if (_session.ArchivedComment is CommentArchiveEntry archived)
-        {
-            RenderArchived(archived);
-            return;
-        }
-
         var detail = _session.Detail;
         if (_session.Selection.Count > 1)
         {
@@ -565,32 +539,6 @@ public sealed partial class MainPage : Page
         AddFact("Size", DisplayFormat.Bytes(detail.FileSize));
         AddFact("Modified", detail.FileModified.ToLocalTime().ToString("g"));
         AddFact("Folder", detail.RelativeDirectory);
-    }
-
-    private void RenderArchived(CommentArchiveEntry entry)
-    {
-        DetailBody.Children.Add(new TextBlock
-        {
-            Text = entry.Title,
-            FontSize = 22,
-            FontWeight = FontWeights.SemiBold,
-            TextWrapping = TextWrapping.Wrap,
-            IsTextSelectionEnabled = true,
-        });
-        AddFact("Channel", entry.Channel);
-        DetailBody.Children.Add(new TextBlock
-        {
-            Text = "This file is no longer in the archive. The comments saved earlier are still here.",
-            TextWrapping = TextWrapping.Wrap,
-            Opacity = 0.75,
-        });
-        if (!string.IsNullOrWhiteSpace(entry.WebpageUrl))
-        {
-            var url = entry.WebpageUrl;
-            DetailBody.Children.Add(MakeButton(SourceTitle(url), () => ShellActions.OpenLink(url)));
-        }
-
-        AddComments(entry.Id);
     }
 
     private void AddComments(string? youtubeId)
@@ -921,11 +869,7 @@ public sealed partial class MainPage : Page
                 _session.ShowRecent(true);
                 break;
             default:
-                if (item.Key.StartsWith("comment:", StringComparison.Ordinal))
-                {
-                    _session.ShowArchivedComments(item.Key["comment:".Length..]);
-                }
-                else if (item.Key.StartsWith("collection:", StringComparison.Ordinal))
+                if (item.Key.StartsWith("collection:", StringComparison.Ordinal))
                 {
                     _session.ShowCollection(item.Key["collection:".Length..]);
                 }
