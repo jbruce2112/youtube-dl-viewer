@@ -27,7 +27,9 @@ final class VideoStage {
         maker = UIHostingController(rootView: PiPVideoView(
             player,
             controller: Binding(get: { floating.controller }, set: { floating.controller = $0 }),
-            startsAutomaticallyFromInline: true
+            startsAutomaticallyFromInline: true,
+            // Otherwise SwiftVLC pauses when the phone locks. The sound goes on instead, as it does with a plain VideoView.
+            managesAudioSession: false
         ))
         maker.safeAreaRegions = []
         maker.view.frame = CGRect(x: 0, y: 0, width: 320, height: 180)
@@ -137,6 +139,9 @@ final class FloatingPicture {
             for await event in stream {
                 switch event {
                 case .didStop(reason: .userClosed):
+                    self?.onClose?()
+                case .didStop(reason: .unknown) where UIApplication.shared.applicationState == .background:
+                    // SwiftVLC can't always tell that it was the X. Without this, the sound would go on with no window.
                     self?.onClose?()
                 case .failedToStart(let error):
                     Logger(subsystem: "local.youtubedl.viewer.ios", category: "video")
