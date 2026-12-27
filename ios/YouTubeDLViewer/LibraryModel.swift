@@ -713,7 +713,7 @@ final class LibraryModel {
         if !keepingPlace, let savedDatabase, showSnapshot(base: base, database: savedDatabase) {
             indexReady = true
             didStart = true
-            statusBanner = "Connecting to the index server…"
+            statusBanner = "Connecting…"
         }
         do {
             let catalog = try await IndexDirectory.catalog(baseURL: base, token: token)
@@ -797,7 +797,8 @@ final class LibraryModel {
         waitForServer()
         if let database, showSnapshot(base: base, database: database) {
             indexReady = true
-            statusBanner = "The index server isn't available. Showing the library from the last time it opened. This app connects again when the server is back."
+            // This shows under the library name, where only a word or two fits on an iPhone.
+            statusBanner = "Offline"
             return
         }
         indexReady = false
