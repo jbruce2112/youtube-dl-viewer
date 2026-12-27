@@ -159,6 +159,7 @@ def use(app, window, handle, stub):
     before = len(stub.asked("PUT", "/videos/1/watch"))
     check("positions are saved again when the server is back",
           bool(wait(lambda: len(stub.asked("PUT", "/videos/1/watch")) > before, 30)))
+    time.sleep(2)  # A position less than a second after the one just saved is not sent again.
     started = time.time()
     window.close()
     check("the app closes", wait(lambda: app.poll() is not None, 15) is not None, f"after {time.time() - started:.1f} s")
