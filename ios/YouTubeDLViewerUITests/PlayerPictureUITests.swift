@@ -85,10 +85,7 @@ final class PlayerPictureUITests: XCTestCase {
 
     @MainActor
     private func launch() throws -> XCUIApplication {
-        let environment = ProcessInfo.processInfo.environment
-        guard let url = environment["INDEX_URL"], let token = environment["INDEX_TOKEN"] else {
-            throw XCTSkip("Run scripts/test-ios.sh, which starts the index server this test needs.")
-        }
+        let (url, token) = try TestServer.address()
         let app = XCUIApplication()
         app.launchArguments = ["-indexServerURL", url, "-indexServerToken", token, "-favoritesOnly", "NO", "-libraryLayout", "grid"]
         app.launch()

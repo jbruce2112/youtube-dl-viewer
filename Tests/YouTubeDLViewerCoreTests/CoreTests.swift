@@ -773,17 +773,6 @@ final class ContainerTagTests: XCTestCase {
         XCTAssertEqual(jsonRows.first?.durationLabel, "0:10")
         await harness.store.close()
     }
-
-    func testRealYouTubeDLHeaderWhenPresent() throws {
-        let path = "/Volumes/media/videos/youtube-dl/500 days of Summer (Expectations VS Reality).mkv"
-        guard FileManager.default.fileExists(atPath: path) else { return }
-        let tags = ContainerTags.read(url: URL(fileURLWithPath: path))
-        XCTAssertEqual(tags.artist, "edit_your_friends")
-        XCTAssertEqual(tags.uploadDate, "20160223")
-        XCTAssertEqual(tags.webpageURL, "https://www.youtube.com/watch?v=yj_48w1pfIk")
-        XCTAssertFalse(tags.videoDescription?.isEmpty ?? true)
-        XCTAssertEqual(tags.duration ?? 0, 170.908, accuracy: 0.001)
-    }
 }
 
 private func matroskaFixture() -> Data {

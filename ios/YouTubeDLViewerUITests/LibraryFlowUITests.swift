@@ -207,7 +207,7 @@ final class LibraryFlowUITests: XCTestCase {
 
     @MainActor
     func testReconnectsWhenTheServerIsBack() throws {
-        let work = try folder("INDEX_WORK")
+        let work = try TestServer.folder("INDEX_WORK")
         let away = work.appendingPathComponent("server-away")
         defer { try? FileManager.default.removeItem(at: away) }
         let app = try launch()
@@ -231,20 +231,12 @@ final class LibraryFlowUITests: XCTestCase {
         attach(app, name: "12-server-back")
     }
 
-    private func folder(_ name: String) throws -> URL {
-        guard let path = ProcessInfo.processInfo.environment[name] else {
-            throw XCTSkip("Run scripts/test-ios.sh, which starts the index server this test needs.")
-        }
-        return URL(fileURLWithPath: path, isDirectory: true)
-    }
-
-    private func archiveFolder() throws -> URL { try folder("INDEX_ARCHIVE") }
+    private func archiveFolder() throws -> URL { try TestServer.folder("INDEX_ARCHIVE") }
 
     /// Asks the server directly, as another device would.
     @MainActor
     private func request(_ method: String, _ suffix: String) async throws -> [String: Any] {
-        let environment = ProcessInfo.processInfo.environment
-        let base = try XCTUnwrap(environment["INDEX_URL"]), token = try XCTUnwrap(environment["INDEX_TOKEN"])
+        let (base, token) = try TestServer.address()
         func send(_ method: String, _ path: String) async throws -> [String: Any] {
             var request = URLRequest(url: try XCTUnwrap(URL(string: base + path)))
             request.httpMethod = method
@@ -411,10 +403,7 @@ final class LibraryFlowUITests: XCTestCase {
 
     @MainActor
     private func launch() throws -> XCUIApplication {
-        let environment = ProcessInfo.processInfo.environment
-        guard let url = environment["INDEX_URL"], let token = environment["INDEX_TOKEN"] else {
-            throw XCTSkip("Run scripts/test-ios.sh, which starts the index server this test needs.")
-        }
+        let (url, token) = try TestServer.address()
         let app = XCUIApplication()
         // Launch arguments win over saved settings and are not saved themselves.
         app.launchArguments = ["-indexServerURL", url, "-indexServerToken", token, "-libraryLayout", "grid"]

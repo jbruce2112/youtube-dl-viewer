@@ -119,7 +119,9 @@ private struct StatusOverview: View {
 
     private var lengthNote: String? {
         guard stats.unknownLengths > 0 else { return nil }
-        return "\(Format.decimal(Int64(stats.unknownLengths))) have no known length"
+        return stats.unknownLengths == 1
+            ? "1 has no known length"
+            : "\(Format.decimal(Int64(stats.unknownLengths))) have no known length"
     }
 
     private var scanLine: String {

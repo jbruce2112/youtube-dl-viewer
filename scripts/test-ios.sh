@@ -42,6 +42,12 @@ touch -t 200001010000 "$ARCHIVE/Radio Hour.mp4" "$ARCHIVE/Broken File.mp4"
 
 swift build --product YouTubeDLIndexServer
 SERVER="$(swift build --show-bin-path)/YouTubeDLIndexServer"
+# macOS refuses the media drive and other machines to this server. Tests/TestGuard has the same rules.
+RULES='(version 1)
+(allow default)
+(deny file* (subpath "/Volumes") (subpath "/System/Volumes/Data/Volumes"))
+(deny network-outbound (remote ip "*:*"))
+(allow network-outbound (remote ip "localhost:*"))'
 # Runs the server, except while a test keeps the file "server-away" in the work folder.
 (
   pid=""
@@ -53,7 +59,8 @@ SERVER="$(swift build --show-bin-path)/YouTubeDLIndexServer"
     elif [[ -z "$pid" ]]; then
       env -u XAI_API_KEY \
         INDEX_CONFIG="$WORK/index-server.json" INDEX_DATA_ROOT="$WORK/data" INDEX_ARCHIVES="$ARCHIVE" \
-        INDEX_LISTEN_HOST=127.0.0.1 INDEX_LISTEN_PORT="$PORT" INDEX_TOKEN="$TOKEN" "$SERVER" &
+        INDEX_LISTEN_HOST=127.0.0.1 INDEX_LISTEN_PORT="$PORT" INDEX_TOKEN="$TOKEN" \
+        sandbox-exec -p "$RULES" "$SERVER" &
       pid=$!
     fi
     sleep 0.2
