@@ -8,9 +8,9 @@ PORT="${TEST_INDEX_PORT:-8799}"
 TOKEN="ui-test-token"
 WORK="$(mktemp -d /tmp/ytv-ui-test.XXXXXX)"
 ARCHIVE="$WORK/youtube-dl-viewer-sample"
-SERVER_PID=""
+SERVER_LOOP=""
 cleanup() {
-  [[ -n "$SERVER_PID" ]] && kill "$SERVER_PID" 2>/dev/null || true
+  [[ -n "$SERVER_LOOP" ]] && kill "$SERVER_LOOP" 2>/dev/null && wait "$SERVER_LOOP" 2>/dev/null || true
   rm -rf "$WORK"
 }
 trap cleanup EXIT
@@ -36,16 +36,31 @@ done
 ffmpeg -nostdin -loglevel error -y -f lavfi -i testsrc2=size=1280x720 -frames:v 1 "$RICK.jpg"
 
 swift build --product YouTubeDLIndexServer
-env -u XAI_API_KEY \
-  INDEX_CONFIG="$WORK/index-server.json" INDEX_DATA_ROOT="$WORK/data" INDEX_ARCHIVES="$ARCHIVE" \
-  INDEX_LISTEN_HOST=127.0.0.1 INDEX_LISTEN_PORT="$PORT" INDEX_TOKEN="$TOKEN" \
-  "$(swift build --show-bin-path)/YouTubeDLIndexServer" &
-SERVER_PID=$!
+SERVER="$(swift build --show-bin-path)/YouTubeDLIndexServer"
+# Runs the server, except while a test keeps the file "server-away" in the work folder.
+(
+  pid=""
+  trap '[[ -n "$pid" ]] && kill "$pid" 2>/dev/null; exit 0' TERM
+  while true; do
+    if [[ -e "$WORK/server-away" ]]; then
+      [[ -n "$pid" ]] && { kill "$pid"; wait "$pid" || true; } 2>/dev/null
+      pid=""
+    elif [[ -z "$pid" ]]; then
+      env -u XAI_API_KEY \
+        INDEX_CONFIG="$WORK/index-server.json" INDEX_DATA_ROOT="$WORK/data" INDEX_ARCHIVES="$ARCHIVE" \
+        INDEX_LISTEN_HOST=127.0.0.1 INDEX_LISTEN_PORT="$PORT" INDEX_TOKEN="$TOKEN" "$SERVER" &
+      pid=$!
+    fi
+    sleep 0.2
+  done
+) &
+SERVER_LOOP=$!
 for _ in {1..50}; do
   curl -fsS "http://127.0.0.1:$PORT/v1/health" >/dev/null 2>&1 && break
   sleep 0.2
 done
 
+TEST_RUNNER_INDEX_WORK="$WORK" TEST_RUNNER_INDEX_ARCHIVE="$ARCHIVE" \
 TEST_RUNNER_INDEX_URL="http://127.0.0.1:$PORT" TEST_RUNNER_INDEX_TOKEN="$TOKEN" xcodebuild \
   -project ios/YouTubeDLViewer.xcodeproj \
   -scheme YouTubeDLViewer \

@@ -33,7 +33,9 @@ struct RootView: View {
         }
         .modelAlerts(model, inFront: !model.showSettings && !model.showCollections && !model.playerExpanded)
         .onChange(of: scenePhase) { _, phase in
-            if phase != .active {
+            if phase == .active {
+                model.cameToFront()
+            } else {
                 model.checkpointPlayback()
             }
         }
