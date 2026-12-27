@@ -1,5 +1,4 @@
 import SwiftUI
-import SwiftVLC
 import YouTubeDLViewerCore
 
 struct BottomChrome: View {
@@ -113,7 +112,7 @@ struct PlayerSurface: View {
     var model: LibraryModel
 
     var body: some View {
-        VideoView(model.player.player)
+        VideoSlot(stage: model.player.stage)
             .background(.black)
             .overlay {
                 if model.player.isPreparing, let id = model.player.videoID {
@@ -122,8 +121,6 @@ struct PlayerSurface: View {
                         .clipped()
                 }
             }
-            .onAppear { model.player.surfaceAppeared() }
-            .onDisappear { model.player.surfaceDisappeared() }
     }
 }
 
