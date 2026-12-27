@@ -198,6 +198,19 @@ public struct VideoDetail: Identifiable, Sendable, Codable {
     public var width: Int? = nil
     public var height: Int? = nil
 
+    /// When yt-dlp says it fetched this video.
+    public var downloadedAt: Date? = nil
+    /// Set only when `downloadedAt` is not known. The .info.json or .description beside the video was written
+    /// with the download, and copying it can only make its date later. The video's own date is no help:
+    /// it is often the day YouTube made the file.
+    public var downloadedBy: Date? = nil
+
+    /// Nil when nothing says when the video was downloaded.
+    public var downloadedLabel: String? {
+        if let downloadedAt { return Format.isoDay(from: downloadedAt) }
+        return downloadedBy.map { "\(Format.isoDay(from: $0)) or earlier" }
+    }
+
     /// Nil until the server has read the file, and for a file with no picture.
     public var resolutionLabel: String? {
         guard readable == true, videoCodec != nil else { return nil }
@@ -263,6 +276,8 @@ struct IndexedFile: Sendable {
     var thumbnailPath: String?
     var hasInfoJSON: Bool
     var metadataVersion: Int
+    /// When yt-dlp says it fetched this video. Nil when the .info.json does not say.
+    var downloadedAt: TimeInterval? = nil
 }
 
 public struct ScanProgress: Sendable, Equatable, Codable {

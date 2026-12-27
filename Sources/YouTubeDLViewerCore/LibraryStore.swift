@@ -123,12 +123,14 @@ public actor LibraryStore {
                    videos.thumbnail_path, videos.has_info_json,
                    COALESCE(w.status, 'unwatched'), COALESCE(w.position, 0),
                    CASE WHEN f.video_id IS NULL THEN 0 ELSE 1 END,
-                   m.readable, m.video_codec, m.audio_codec, m.width, m.height
+                   m.readable, m.video_codec, m.audio_codec, m.width, m.height,
+                   d.downloaded_at, videos.info_mtime
             FROM videos
             LEFT JOIN watch w ON w.video_id = videos.id
             LEFT JOIN favorite f ON f.video_id = videos.id
             LEFT JOIN media_info m ON m.video_id = videos.id
                 AND m.file_size = videos.file_size AND m.file_mtime = videos.file_mtime
+            LEFT JOIN download_time d ON d.video_id = videos.id
             WHERE videos.id = ?
             """
         )
@@ -139,6 +141,9 @@ public actor LibraryStore {
             .map(String.init)
         let tags = mergeTags(storedTags, try displayTags(videoID: id))
         let subjects = try modelSubjects(videoID: id)
+        let downloadedAt = statement.columnDouble(29)
+        // Zero when there is no .info.json or .description.
+        let sidecarTime = statement.columnDouble(30) ?? 0
         return VideoDetail(
             id: statement.columnInt(0) ?? id,
             path: statement.columnString(1) ?? "",
@@ -169,7 +174,9 @@ public actor LibraryStore {
             videoCodec: statement.columnString(25),
             audioCodec: statement.columnString(26),
             width: statement.columnInt(27).map(Int.init),
-            height: statement.columnInt(28).map(Int.init)
+            height: statement.columnInt(28).map(Int.init),
+            downloadedAt: downloadedAt.map(Date.init(timeIntervalSince1970:)),
+            downloadedBy: downloadedAt == nil && sidecarTime > 0 ? Date(timeIntervalSince1970: sidecarTime) : nil
         )
     }
 
@@ -390,6 +397,12 @@ public actor LibraryStore {
         let now = Date().timeIntervalSince1970
         try connection.transaction {
             let statement = try connection.prepare(sql)
+            let forgetDownload = try connection.prepare(
+                "DELETE FROM download_time WHERE video_id = (SELECT id FROM videos WHERE path = ?)"
+            )
+            let saveDownload = try connection.prepare(
+                "INSERT INTO download_time (video_id, downloaded_at) SELECT id, ? FROM videos WHERE path = ?"
+            )
             let existingThumb = try connection.prepare("SELECT thumbnail_path FROM videos WHERE path = ?")
             for file in files {
                 let thumbnailPath = try Self.keptThumbnailPath(file, existing: existingThumb)
@@ -420,6 +433,15 @@ public actor LibraryStore {
                 statement.bind(index, Int64(file.metadataVersion)); index += 1
                 statement.bind(index, now)
                 try statement.stepDone()
+                forgetDownload.reset()
+                forgetDownload.bind(1, file.path)
+                try forgetDownload.stepDone()
+                if let downloadedAt = file.downloadedAt {
+                    saveDownload.reset()
+                    saveDownload.bind(1, downloadedAt)
+                    saveDownload.bind(2, file.path)
+                    try saveDownload.stepDone()
+                }
             }
         }
     }
@@ -447,9 +469,35 @@ public actor LibraryStore {
         try connection.exec("DELETE FROM thumbnail_fetch WHERE video_id NOT IN (SELECT id FROM videos)")
         try connection.exec("DELETE FROM model_assignment WHERE video_id NOT IN (SELECT id FROM videos)")
         try connection.exec("DELETE FROM media_info WHERE video_id NOT IN (SELECT id FROM videos)")
+        try connection.exec("DELETE FROM download_time WHERE video_id NOT IN (SELECT id FROM videos)")
         try connection.exec("DELETE FROM duplicate_mark WHERE video_id NOT IN (SELECT id FROM videos)")
+        try discardOrphanedYouTubeData()
+        try connection.exec("DELETE FROM content_print WHERE video_id NOT IN (SELECT id FROM videos)")
+        try dropOrphanDismissals()
         let after = try count()
         return before - after
+    }
+
+    /// Comments and YouTube's last answer are stored by YouTube id, so they stay while any copy of the video is here.
+    private func discardOrphanedYouTubeData() throws {
+        for table in ["video_comment", "comment_fetch", "youtube_availability"] {
+            try connection.exec(
+                """
+                DELETE FROM \(table) WHERE youtube_id NOT IN (
+                    SELECT trim(video_id) FROM videos WHERE trim(COALESCE(video_id, '')) != ''
+                )
+                """
+            )
+        }
+    }
+
+    public func videoIDs() throws -> Set<Int64> {
+        let statement = try connection.prepare("SELECT id FROM videos")
+        var ids: Set<Int64> = []
+        while try statement.step() {
+            if let id = statement.columnInt(0) { ids.insert(id) }
+        }
+        return ids
     }
 
     /// Rebuilds title, description, and sidecar tags. Fetched YouTube tags are left in place.
@@ -694,7 +742,7 @@ public actor LibraryStore {
         return Int(count)
     }
 
-    /// Fetches whose video file is gone and that actually saved comment text.
+    /// Comments whose video is gone. A rescan deletes these, so the list is empty after one. Older apps still ask for it.
     public func archivedComments() throws -> [CommentArchiveEntry] {
         let statement = try connection.prepare(
             """
@@ -1340,6 +1388,7 @@ extension SQLiteConnection {
         try exec(Self.commentSchema)
         try exec(Self.thumbnailSchema)
         try exec(Self.mediaSchema)
+        try exec(Self.downloadSchema)
         try exec(Self.availabilitySchema)
         try exec(Self.duplicateSchema)
     }
@@ -1429,6 +1478,14 @@ extension SQLiteConnection {
     );
     """
 
+    /// When yt-dlp says it fetched each video. No row when the .info.json does not say.
+    private static let downloadSchema = """
+    CREATE TABLE IF NOT EXISTS download_time (
+        video_id INTEGER PRIMARY KEY,
+        downloaded_at REAL NOT NULL
+    );
+    """
+
     /// What YouTube last said about a video. Keyed by YouTube id, so copies share one answer.
     private static let availabilitySchema = """
     CREATE TABLE IF NOT EXISTS youtube_availability (
@@ -1444,6 +1501,18 @@ extension SQLiteConnection {
         video_id INTEGER PRIMARY KEY,
         file_size INTEGER NOT NULL,
         file_mtime REAL NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS duplicate_dismissal (
+        first TEXT NOT NULL,
+        second TEXT NOT NULL,
+        PRIMARY KEY (first, second)
+    );
+    CREATE TABLE IF NOT EXISTS content_print (
+        video_id INTEGER PRIMARY KEY,
+        file_size INTEGER NOT NULL,
+        file_mtime REAL NOT NULL,
+        version INTEGER NOT NULL,
+        data TEXT NOT NULL
     );
     CREATE TABLE IF NOT EXISTS library_setting (
         name TEXT PRIMARY KEY,

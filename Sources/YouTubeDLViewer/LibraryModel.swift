@@ -71,9 +71,6 @@ final class LibraryModel {
     var availabilityCheckNote: String?
     var detailComments: [SavedComment] = []
     var detailCommentsFetched = false
-    var archivedComments: [CommentArchiveEntry] = []
-    var archivedCommentID: String?
-    var archivedComment: CommentArchiveEntry?
     var serverKeyConfigured = false
 
     private var store: RemoteIndex?
@@ -143,7 +140,6 @@ final class LibraryModel {
     private let availabilityCheckBox = TagFetchBox()
 
     private init() {
-        UserDefaults.standard.register(defaults: ["includeSubfolders": true])
         let raw = UserDefaults.standard.string(forKey: "searchScope") ?? SearchScope.all.rawValue
         searchScope = SearchScope(rawValue: raw) ?? .all
         let filterRaw = UserDefaults.standard.string(forKey: "watchFilter") ?? WatchFilter.all.rawValue
@@ -459,7 +455,6 @@ final class LibraryModel {
             guard generation == scanGeneration, store != nil else { return }
             startJobs()
             await reloadAndWait()
-            await reloadArchivedComments()
             guard generation == scanGeneration else { return }
             await captureStartupSnapshot()
         }
@@ -537,10 +532,8 @@ final class LibraryModel {
 
     func selectionChanged(_ ids: Set<Int64>) async {
         if ids.count == 1, let id = ids.first {
-            archivedCommentID = nil
-            archivedComment = nil
             await loadDetail(id: id)
-        } else if archivedCommentID == nil {
+        } else {
             detailGeneration += 1
             detail = nil
             thumbnail = nil
@@ -603,11 +596,7 @@ final class LibraryModel {
     }
 
     private static func mediaURL(ticket: String) -> URL? {
-        guard let base = IndexSettings.url() else { return nil }
-        let root = base.absoluteString.hasSuffix("/")
-            ? String(base.absoluteString.dropLast())
-            : base.absoluteString
-        return URL(string: root + "/v1/media/" + ticket)
+        IndexSettings.url().flatMap { NetworkPlayback.mediaURL(baseURL: $0, ticket: ticket) }
     }
 
     /// The first id is the most recently viewed.
@@ -822,29 +811,6 @@ final class LibraryModel {
         commentFetchNote = .attention("Comment fetch stopped. Saved comments stay on the index server.")
     }
 
-    func dismissArchivedComments() {
-        guard archivedCommentID != nil else { return }
-        archivedCommentID = nil
-        archivedComment = nil
-        detailComments = []
-        detailCommentsFetched = false
-        detailGeneration += 1
-    }
-
-    func showArchivedComments(_ youtubeID: String) {
-        guard let entry = archivedComments.first(where: { $0.id == youtubeID }) else { return }
-        detailGeneration += 1
-        let generation = detailGeneration
-        archivedCommentID = youtubeID
-        archivedComment = entry
-        detail = nil
-        thumbnail = nil
-        detailComments = []
-        detailCommentsFetched = false
-        selection = []
-        Task { await self.loadSavedComments(youtubeID: youtubeID, generation: generation, prioritize: false) }
-    }
-
     func stopFetchingTags() {
         stopTagFetch(suppress: true)
         tagFetchNote = .attention("Tag fetch stopped. Fetched tags stay on the index server.")
@@ -867,6 +833,10 @@ final class LibraryModel {
 
     func markDuplicates(_ ids: [Int64], marked: Bool) async throws -> DuplicateReport? {
         try await store?.markDuplicates(ids, marked: marked)
+    }
+
+    func dismissDuplicates(_ ids: [Int64], from others: [Int64], dismissed: Bool) async throws -> DuplicateReport? {
+        try await store?.dismissDuplicates(ids, from: others, dismissed: dismissed)
     }
 
     func duplicateFiles() async throws -> DuplicateFileList? {
@@ -1218,12 +1188,12 @@ final class LibraryModel {
 
     private func showFetchedComments(_ comments: [SavedComment], youtubeID: String) {
         let visibleID = detail?.videoID?.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard visibleID == youtubeID || archivedCommentID == youtubeID else { return }
+        guard visibleID == youtubeID else { return }
         detailComments = comments
         detailCommentsFetched = true
     }
 
-    private func loadSavedComments(youtubeID: String, generation: Int, prioritize: Bool) async {
+    private func loadSavedComments(youtubeID: String, generation: Int) async {
         guard let store else { return }
         do {
             let saved = try await store.comments(for: youtubeID)
@@ -1232,23 +1202,12 @@ final class LibraryModel {
                 detailComments = saved
                 detailCommentsFetched = true
             } else if !detailCommentsFetched {
-                if prioritize {
-                    commentPriorityID = youtubeID
-                    startCommentFetch()
-                }
+                commentPriorityID = youtubeID
+                startCommentFetch()
             }
         } catch {
             guard generation == detailGeneration else { return }
             errorMessage = error.localizedDescription
-        }
-    }
-
-    private func reloadArchivedComments() async {
-        guard let store else { return }
-        archivedComments = (try? await store.archivedComments()) ?? []
-        if let archivedCommentID, !archivedComments.contains(where: { $0.id == archivedCommentID }) {
-            self.archivedCommentID = nil
-            archivedComment = nil
         }
     }
 
@@ -1877,9 +1836,6 @@ final class LibraryModel {
         commentPriorityID = nil
         detailComments = []
         detailCommentsFetched = false
-        archivedComments = []
-        archivedCommentID = nil
-        archivedComment = nil
         groupingNote = nil
         groupingDetail = nil
         groupingCompleted = 0
@@ -1985,9 +1941,6 @@ final class LibraryModel {
             statusBanner = error.localizedDescription
             return
         }
-        if let store {
-            archivedComments = (try? await store.archivedComments()) ?? []
-        }
         if await startupSnapshotIsCurrent() {
             startJobs()
             refreshAvailabilityInBackground()
@@ -2006,16 +1959,11 @@ final class LibraryModel {
                 self.isScanning = false
                 self.scanProgress = nil
                 self.startJobs()
-                Task { await self.reloadArchivedComments() }
             }
         }
         guard let store else { return }
-        let includeSubfolders = UserDefaults.standard.object(forKey: "includeSubfolders") as? Bool ?? true
         do {
-            _ = try await store.startRescan(
-                includeSubfolders: includeSubfolders,
-                confirmedRemovals: confirmedRemovals
-            )
+            _ = try await store.startRescan(confirmedRemovals: confirmedRemovals)
             while scanGeneration == generation {
                 let status = try await store.rescanStatus()
                 guard scanGeneration == generation else { return }
@@ -2146,7 +2094,7 @@ final class LibraryModel {
             detailComments = []
             detailCommentsFetched = false
             if let youtubeID = loaded?.videoID?.trimmingCharacters(in: .whitespacesAndNewlines), !youtubeID.isEmpty {
-                await loadSavedComments(youtubeID: youtubeID, generation: generation, prioritize: true)
+                await loadSavedComments(youtubeID: youtubeID, generation: generation)
             }
             guard generation == detailGeneration else { return }
             guard loaded?.thumbnailPath != nil else { return }
@@ -2168,10 +2116,8 @@ final class LibraryModel {
         if kept.isEmpty {
             detail = nil
             thumbnail = nil
-            if archivedCommentID == nil {
-                detailComments = []
-                detailCommentsFetched = false
-            }
+            detailComments = []
+            detailCommentsFetched = false
             detailGeneration += 1
         }
     }

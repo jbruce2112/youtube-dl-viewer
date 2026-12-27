@@ -35,9 +35,7 @@ struct LibraryScreen: View {
                 ContentUnavailableView {
                     Label("No Videos Yet", systemImage: "film")
                 } description: {
-                    Text(model.folderMissing
-                         ? "The video folder isn't available."
-                         : "Rescan asks the index server to read the archive again.")
+                    Text("Rescan asks the index server to read the archive again.")
                 } actions: {
                     Button("Rescan") { model.rescan() }
                         .disabled(model.isScanning || !model.indexConnected)
@@ -112,7 +110,7 @@ struct LibraryScreen: View {
 
     private var columns: [GridItem] {
         let minimum: CGFloat = sizeClass == .regular ? 210 : 156
-        return [GridItem(.adaptive(minimum: minimum), spacing: 14)]
+        return [GridItem(.adaptive(minimum: minimum), spacing: 14, alignment: .top)]
     }
 
     @ToolbarContentBuilder
@@ -215,10 +213,8 @@ private struct VideoCard: View {
         } label: {
             VStack(alignment: .leading, spacing: 8) {
                 ZStack(alignment: .bottomLeading) {
-                    VideoThumbnail(url: model.thumbnailURL(storedPath: row.thumbnailPath), maxPixel: 360)
-                        .aspectRatio(16 / 9, contentMode: .fill)
-                        .frame(maxWidth: .infinity)
-                        .clipped()
+                    VideoThumbnail(model: model, videoID: row.id, path: row.thumbnailPath)
+                        .wide()
                     if let fraction = row.progressFraction, row.watchStatus == .inProgress {
                         ProgressView(value: fraction)
                             .tint(.white)
@@ -256,6 +252,8 @@ private struct VideoCard: View {
                     .padding(8)
                     .foregroundStyle(.white)
                 }
+                // The row can be taller than this card when a neighbor's title takes two lines.
+                .aspectRatio(16 / 9, contentMode: .fit)
                 .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
                 .overlay {
                     if model.selectedID == row.id {
@@ -319,7 +317,7 @@ private struct VideoRow: View {
             model.selectedID = row.id
         } label: {
             HStack(spacing: 12) {
-                VideoThumbnail(url: model.thumbnailURL(storedPath: row.thumbnailPath), maxPixel: 180)
+                VideoThumbnail(model: model, videoID: row.id, path: row.thumbnailPath, width: 112)
                     .frame(width: 112, height: 63)
                     .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
                 VStack(alignment: .leading, spacing: 3) {

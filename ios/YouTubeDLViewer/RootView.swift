@@ -1,5 +1,5 @@
 import SwiftUI
-import UniformTypeIdentifiers
+import YouTubeDLViewerCore
 
 struct RootView: View {
     @Bindable var model: LibraryModel
@@ -20,9 +20,6 @@ struct RootView: View {
                 PhoneShell(model: model)
             }
         }
-        .background {
-            FolderImporterPresenter(model: model)
-        }
         .sheet(isPresented: $model.showSettings) {
             NavigationStack {
                 SettingsScreen(model: model)
@@ -32,26 +29,63 @@ struct RootView: View {
                         }
                     }
             }
+            .modelAlerts(model, inFront: model.showSettings)
         }
-        .alert(
-            "Couldn't Complete That",
-            isPresented: Binding(
-                get: { model.errorMessage != nil },
-                set: { if !$0 { model.errorMessage = nil } }
-            )
-        ) {
-            Button("OK", role: .cancel) {}
-        } message: {
-            Text(model.errorMessage ?? "")
-        }
+        .modelAlerts(model, inFront: !model.showSettings && !model.showCollections && !model.playerExpanded)
         .onChange(of: scenePhase) { _, phase in
-            if phase != .active {
+            if phase == .active {
+                model.cameToFront()
+            } else {
                 model.checkpointPlayback()
             }
         }
         .task {
             await model.startup()
         }
+    }
+}
+
+/// An alert can't open from a view that a sheet covers, so each sheet that can lead to one shows it itself.
+private struct ModelAlerts: ViewModifier {
+    @Bindable var model: LibraryModel
+    var inFront: Bool
+
+    func body(content: Content) -> some View {
+        content
+            .alert(
+                "Couldn't Complete That",
+                isPresented: Binding(
+                    get: { inFront && model.errorMessage != nil },
+                    set: { if !$0, inFront { model.errorMessage = nil } }
+                )
+            ) {
+                Button("OK", role: .cancel) {}
+            } message: {
+                Text(model.errorMessage ?? "")
+            }
+            .alert(
+                "\(Format.decimal(Int64(model.missingVideos ?? 0))) Videos Are Missing",
+                isPresented: Binding(
+                    get: { inFront && model.missingVideos != nil },
+                    set: { if !$0, inFront { model.missingVideos = nil } }
+                ),
+                presenting: model.missingVideos
+            ) { count in
+                Button("Keep Them", role: .cancel) {}
+                Button("Remove from Library", role: .destructive) { model.rescan(confirmedRemovals: count) }
+            } message: { _ in
+                Text(
+                    "Their files are not in the archive folder, so the library kept them. If a drive isn't mounted on "
+                        + "the server, keep them, mount it, and rescan. Removing them also removes their watch progress "
+                        + "and favorites."
+                )
+            }
+    }
+}
+
+private extension View {
+    func modelAlerts(_ model: LibraryModel, inFront: Bool) -> some View {
+        modifier(ModelAlerts(model: model, inFront: inFront))
     }
 }
 
@@ -144,17 +178,6 @@ struct WelcomeView: View {
                          ? "A token is already saved. Leave the token blank to keep it."
                          : "The token stays on this iPhone. It is not written into the catalog.")
                 }
-                Section {
-                    Text(model.setupVideoURL?.path ?? model.setupFolderStatus ?? "Not chosen")
-                        .font(.callout)
-                        .foregroundStyle(model.setupVideoURL == nil ? .secondary : .primary)
-                        .textSelection(.enabled)
-                    Button("Choose Video Folder") { model.beginPick(.videos) }
-                } header: {
-                    Text("Videos On This iPhone")
-                } footer: {
-                    Text("Choose a folder only when the video files are on this iPhone. Playback from the share uses the address stored with the library.")
-                }
             }
             .navigationTitle("YouTube DL Viewer")
             .onAppear {
@@ -173,25 +196,6 @@ struct WelcomeView: View {
                 }
             }
         }
-    }
-}
-
-/// A fresh importer each time. SwiftUI's folder picker ignores a second request on the same modifier.
-private struct FolderImporterPresenter: View {
-    @Bindable var model: LibraryModel
-
-    var body: some View {
-        Color.clear
-            .fileImporter(
-                isPresented: Binding(
-                    get: { model.folderRequest != nil },
-                    set: { model.setFolderImporterPresented($0) }
-                ),
-                allowedContentTypes: [.folder],
-                allowsMultipleSelection: false,
-                onCompletion: model.completePick
-            )
-            .id(model.folderPickerID)
     }
 }
 

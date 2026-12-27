@@ -145,7 +145,7 @@ extension IndexRevision {
     }
 
     /// A date loses its last digits between an app and the server.
-    private static func differ(_ lhs: Double, _ rhs: Double) -> Bool {
+    fileprivate static func differ(_ lhs: Double, _ rhs: Double) -> Bool {
         abs(lhs - rhs) >= 0.001
     }
 }
@@ -210,6 +210,19 @@ public enum LibraryChange: Equatable, Sendable {
 }
 
 extension StartupSnapshot {
+    /// The same list, stamped as `revision` where the difference can't be seen in it: comments, which the list does
+    /// not show, and the last digits of a watch date this app sent.
+    public func caughtUp(with revision: IndexRevision) -> StartupSnapshot {
+        var result = self
+        if !IndexRevision.differ(revision.newestWatchUpdate, self.revision.newestWatchUpdate) {
+            result.revision.newestWatchUpdate = revision.newestWatchUpdate
+        }
+        result.revision.newestCommentFetch = revision.newestCommentFetch
+        result.revision.commentCount = revision.commentCount
+        result.databaseSize = result.revision.stamp
+        return result
+    }
+
     /// The list after this app changed `ids`, without reading it again. `before` and `after` are the server's
     /// revisions on either side of the change. Nil when they show that anything else changed too.
     public func applying(

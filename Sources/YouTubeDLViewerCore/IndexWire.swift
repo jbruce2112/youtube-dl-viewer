@@ -120,7 +120,8 @@ struct IndexMediaTicket: Codable, Sendable {
 }
 
 struct IndexRescanBody: Codable, Sendable {
-    var includeSubfolders: Bool
+    /// A rescan always looks in subfolders. Older servers still need to be told, and older apps still send this.
+    var includeSubfolders: Bool? = true
     /// How many missing videos the user agreed to remove. Older apps leave it out.
     var confirmedRemovals: Int?
 }

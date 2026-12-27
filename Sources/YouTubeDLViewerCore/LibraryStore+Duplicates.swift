@@ -112,58 +112,35 @@ extension LibraryStore {
     /// probably not mounted, unless the user already agreed to at least that many.
     func removeMissing(
         seen: Set<String>,
-        includesSubfolders: Bool,
         confirmed: Int
     ) throws -> (removed: Int, withheld: Int) {
         let copies = try duplicateCandidates()
-        var keep = seen
-        if !includesSubfolders {
-            // The scan did not look in subfolders, so it can't say that those videos are gone.
-            let nested = try nestedPaths()
-            keep.formUnion(nested)
-        }
-        var missing = copies.filter { !keep.contains($0.path) }
-        guard !missing.isEmpty else { return (try prune(keeping: keep), 0) }
+        let missing = copies.filter { !seen.contains($0.path) }
+        guard !missing.isEmpty else { return (try prune(keeping: seen), 0) }
         guard !seen.isEmpty else { return (0, missing.count) }
 
-        let successors = Self.successors(of: missing, in: copies.filter { keep.contains($0.path) }, all: copies)
-        if !includesSubfolders {
-            // It may have moved into a subfolder. A scan that looks there decides.
-            let undecided = missing.filter {
-                successors[$0.id] == nil && ($0.watchStatus != .unwatched || $0.isFavorite)
-            }
-            keep.formUnion(undecided.map(\.path))
-            missing.removeAll { keep.contains($0.path) }
-        }
+        let successors = try successors(of: missing, in: copies.filter { seen.contains($0.path) }, all: copies)
         let unexplained = missing.count { successors[$0.id] == nil && !$0.isMarked }
         guard unexplained <= max(Self.removalLimit, confirmed) else {
             return (0, unexplained)
         }
-        return (try prune(keeping: keep), 0)
+        return (try prune(keeping: seen), 0)
     }
 
     /// This many may go without asking. Marked videos and ones with another copy do not count.
     private static let removalLimit = 10
-
-    private func nestedPaths() throws -> [String] {
-        let statement = try connection.prepare("SELECT path FROM videos WHERE relative_directory != ''")
-        var paths: [String] = []
-        while try statement.step() {
-            if let path = statement.columnString(0) { paths.append(path) }
-        }
-        return paths
-    }
 
     /// Runs before a rescan drops the videos whose files are gone. Each one leaves its progress, and what was
     /// downloaded for it, to the same video under its new name, or to a copy that is still there.
     func carryOverFromMissing(keeping paths: Set<String>) throws {
         let copies = try duplicateCandidates()
         let missing = copies.filter { !paths.contains($0.path) }
-        let successors = Self.successors(of: missing, in: copies.filter { paths.contains($0.path) }, all: copies)
+        let successors = try successors(of: missing, in: copies.filter { paths.contains($0.path) }, all: copies)
         for copy in missing {
             guard let kept = successors[copy.id] else { continue }
             try carryOver(to: kept, from: [copy.id])
             if let successor = copies.first(where: { $0.id == kept }), Self.isSameVideo(copy, successor) {
+                try moveDismissals(from: copy.dismissalKey, to: successor.dismissalKey)
                 try carryOverDownloads(to: kept, from: copy)
             }
         }
@@ -256,11 +233,11 @@ extension LibraryStore {
 
     /// The video that takes over from each missing one: the same file under another name, then a copy with the same
     /// YouTube id, then, for a video the user marked in the duplicate review, one that only looks the same.
-    private static func successors(
+    private func successors(
         of missing: [DuplicateCopy],
         in present: [DuplicateCopy],
         all copies: [DuplicateCopy]
-    ) -> [Int64: Int64] {
+    ) throws -> [Int64: Int64] {
         guard !missing.isEmpty, !present.isEmpty else { return [:] }
         struct FileStamp: Hashable {
             var size: Int64
@@ -279,7 +256,7 @@ extension LibraryStore {
             if let stamp = FileStamp(copy) { byStamp[stamp, default: []].append(copy) }
             if !copy.youtubeID.isEmpty { byYouTubeID[copy.youtubeID, default: []].append(copy) }
         }
-        let groups = missing.contains(where: \.isMarked) ? DuplicateFinder.groups(copies) : []
+        let groups = try missing.contains(where: \.isMarked) ? duplicateGroups(copies) : []
         let presentIDs = Set(present.map(\.id))
         var result: [Int64: Int64] = [:]
         for copy in missing {
@@ -291,6 +268,135 @@ extension LibraryStore {
             result[copy.id] = (candidates.first { !$0.isMarked } ?? candidates.first)?.id
         }
         return result
+    }
+
+    func duplicateGroups(_ copies: [DuplicateCopy]) throws -> [DuplicateGroup] {
+        let dismissed = try dismissedPairs()
+        let prints = try contentPrints(DuplicateFinder.worthComparing(copies, dismissed: dismissed))
+        return DuplicateFinder.groups(copies, evidence: DuplicateEvidence(prints: prints, dismissed: dismissed))
+    }
+
+    func duplicateReport() throws -> DuplicateReport {
+        let copies = try duplicateCandidates()
+        return DuplicateReport(
+            groups: try duplicateGroups(copies),
+            dismissed: DuplicateFinder.dismissedGroups(copies, pairs: try dismissedPairs())
+        )
+    }
+
+    /// Likely matches whose picture and sound are not recorded yet.
+    func contentPrintQueue() throws -> [DuplicateCopy] {
+        let copies = try duplicateCandidates()
+        let wanted = DuplicateFinder.worthComparing(copies, dismissed: try dismissedPairs())
+        guard !wanted.isEmpty else { return [] }
+        let statement = try connection.prepare(
+            """
+            SELECT p.video_id FROM content_print p
+            JOIN videos v ON v.id = p.video_id AND v.file_size = p.file_size AND v.file_mtime = p.file_mtime
+            WHERE p.version = ?
+            """
+        )
+        statement.bind(1, Int64(ContentPrint.version))
+        var recorded: Set<Int64> = []
+        while try statement.step() {
+            if let id = statement.columnInt(0) { recorded.insert(id) }
+        }
+        return copies.filter { wanted.contains($0.id) && !recorded.contains($0.id) }
+    }
+
+    /// The size and date say which version of the file was compared.
+    func saveContentPrint(_ print: ContentPrint, for copy: DuplicateCopy) throws {
+        let statement = try connection.prepare(
+            """
+            INSERT OR REPLACE INTO content_print (video_id, file_size, file_mtime, version, data)
+            SELECT id, ?, ?, ?, ? FROM videos WHERE id = ?
+            """
+        )
+        statement.bind(1, copy.fileSize)
+        statement.bind(2, copy.fileMTime)
+        statement.bind(3, Int64(ContentPrint.version))
+        statement.bind(4, String(decoding: try JSONEncoder().encode(print), as: UTF8.self))
+        statement.bind(5, copy.id)
+        try statement.stepDone()
+    }
+
+    private func contentPrints(_ ids: Set<Int64>) throws -> [Int64: ContentPrint] {
+        let statement = try connection.prepare(
+            """
+            SELECT p.data FROM content_print p
+            JOIN videos v ON v.id = p.video_id AND v.file_size = p.file_size AND v.file_mtime = p.file_mtime
+            WHERE p.video_id = ? AND p.version = ?
+            """
+        )
+        var prints: [Int64: ContentPrint] = [:]
+        for id in ids {
+            statement.reset()
+            statement.bind(1, id)
+            statement.bind(2, Int64(ContentPrint.version))
+            guard try statement.step(), let text = statement.columnString(0) else { continue }
+            prints[id] = try? JSONDecoder().decode(ContentPrint.self, from: Data(text.utf8))
+        }
+        return prints
+    }
+
+    private func dismissedPairs() throws -> Set<DuplicatePair> {
+        let statement = try connection.prepare("SELECT first, second FROM duplicate_dismissal")
+        var pairs: Set<DuplicatePair> = []
+        while try statement.step() {
+            pairs.insert(DuplicatePair(statement.columnString(0) ?? "", statement.columnString(1) ?? ""))
+        }
+        return pairs
+    }
+
+    /// Remembers that videos are different, or forgets it. A video that is no longer compared with any other loses
+    /// its mark, because the list no longer shows it.
+    func setDismissed(_ ids: [Int64], from others: [Int64], dismissed: Bool) throws {
+        let copies = Dictionary(uniqueKeysWithValues: try duplicateCandidates().map { ($0.id, $0) })
+        let statement = try connection.prepare(
+            dismissed
+                ? "INSERT OR IGNORE INTO duplicate_dismissal (first, second) VALUES (?, ?)"
+                : "DELETE FROM duplicate_dismissal WHERE first = ? AND second = ?"
+        )
+        try connection.transaction {
+            for lhs in ids.compactMap({ copies[$0] }) {
+                for rhs in others.compactMap({ copies[$0] }) where lhs.dismissalKey != rhs.dismissalKey {
+                    let pair = DuplicatePair(lhs, rhs)
+                    statement.reset()
+                    statement.bind(1, pair.first)
+                    statement.bind(2, pair.second)
+                    try statement.stepDone()
+                }
+            }
+        }
+        guard dismissed else { return }
+        let listed = Set(try duplicateGroups(Array(copies.values)).flatMap(\.copies).map(\.id))
+        try setDuplicateMarks((ids + others).filter { !listed.contains($0) }, marked: false)
+    }
+
+    private func moveDismissals(from old: String, to new: String) throws {
+        guard old != new else { return }
+        for pair in try dismissedPairs() where pair.first == old || pair.second == old {
+            let other = pair.first == old ? pair.second : pair.first
+            guard other != new else { continue }
+            let moved = DuplicatePair(new, other)
+            let statement = try connection.prepare(
+                "INSERT OR IGNORE INTO duplicate_dismissal (first, second) VALUES (?, ?)"
+            )
+            statement.bind(1, moved.first)
+            statement.bind(2, moved.second)
+            try statement.stepDone()
+        }
+    }
+
+    /// A later video can be given the id of one that is gone. A YouTube id stays, in case the video comes back.
+    func dropOrphanDismissals() throws {
+        try connection.exec(
+            """
+            DELETE FROM duplicate_dismissal
+            WHERE (first LIKE 'file:%' AND CAST(substr(first, 6) AS INTEGER) NOT IN (SELECT id FROM videos))
+               OR (second LIKE 'file:%' AND CAST(substr(second, 6) AS INTEGER) NOT IN (SELECT id FROM videos))
+            """
+        )
     }
 
     func setDuplicateMarks(_ ids: [Int64], marked: Bool) throws {
@@ -322,20 +428,6 @@ extension LibraryStore {
             "INSERT OR REPLACE INTO library_setting (name, value) VALUES ('archive_folder', ?)"
         )
         statement.bind(1, folder)
-        try statement.stepDone()
-    }
-
-    /// Whether the last rescan an app asked for looked in subfolders.
-    func scansSubfolders() throws -> Bool {
-        let statement = try connection.prepare("SELECT value FROM library_setting WHERE name = 'scan_subfolders'")
-        return try statement.step() ? statement.columnString(0) != "0" : true
-    }
-
-    func setScansSubfolders(_ included: Bool) throws {
-        let statement = try connection.prepare(
-            "INSERT OR REPLACE INTO library_setting (name, value) VALUES ('scan_subfolders', ?)"
-        )
-        statement.bind(1, included ? "1" : "0")
         try statement.stepDone()
     }
 }
