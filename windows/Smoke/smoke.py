@@ -118,6 +118,8 @@ def use(app, window, handle, stub):
     time.sleep(1)
     shot("2-details")
 
+    screens(app, window, stub, text, said, press)
+
     started = time.time()
     press(text("Bravo"), double=True)
     check("the video is streamed", bool(wait(lambda: stub.asked("GET", "/v1/media/2", started), 40)))
@@ -163,6 +165,73 @@ def use(app, window, handle, stub):
     window.close()
     check("the app closes", wait(lambda: app.poll() is not None, 15) is not None, f"after {time.time() - started:.1f} s")
     check("closing saves the last position", bool(stub.asked("PUT", "/videos/1/watch", started)))
+
+
+def screens(app, window, stub, text, said, press):
+    """The library status window, the details from the file, tags, the library menu and the shortcuts."""
+    check("resolution and codec are shown", said("1080p (1920") is not None and said("H.264") is not None)
+    tag = wait(lambda: next((e for e in window.descendants(control_type="Button") if e.window_text() == "Woodworking"), None))
+    check("a tag with a collection is a button", tag is not None)
+    if tag:
+        press(tag)
+        check("it opens the collection", bool(wait(lambda: stub.asked("GET", "collection=woodworking"))))
+
+    keyboard.send_keys("^+i")
+    status = wait(lambda: next((w for w in Desktop(backend="uia").windows(process=app.pid) if w.window_text() == "Library Status"), None))
+    check("Ctrl+Shift+I opens Library Status", status is not None)
+    if status:
+        check("it shows the figures", wait(lambda: next((e for e in status.descendants(control_type="Text")
+                                                         if e.window_text() == "Running time"), None)) is not None)
+        time.sleep(1)
+        shot("7-status")
+        status.set_focus()
+        rect = status.rectangle().mid_point()
+        mouse.scroll(coords=(rect.x, rect.y), wheel_dist=-60)
+        time.sleep(1)
+        gone = next((e for e in status.descendants() if "No longer on YouTube" in e.window_text() and e.is_visible()), None)
+        check("the cleanup lists are there", gone is not None)
+        if gone:
+            press(gone)
+            line = wait(lambda: next((e for e in status.descendants() if e.window_text() == "Filler 007" and e.is_visible()), None))
+            shot("8-status-cleanup")
+            started = time.time()
+            if check("a list opens", line is not None):
+                press(line)
+                check("a line shows its video", bool(wait(lambda: stub.asked("GET", "/videos/7$", started))))
+        status.close()
+
+    window.set_focus()
+    keyboard.send_keys("^f")
+    keyboard.send_keys("bravo", pause=0.05)
+    check("Ctrl+F goes to search", bool(wait(lambda: stub.asked("GET", r"\?q=bravo"))))
+    keyboard.send_keys("^a{BACKSPACE}")
+    wait(lambda: text("Alpha"))
+
+    layout = next(e for e in window.descendants(control_type="Button") if e.window_text() == "Grid")
+    press(layout)
+    time.sleep(2)
+    shot("9-grid")
+    press(next(e for e in window.descendants(control_type="Button") if e.window_text() == "List"))
+
+    def library(name):
+        menu = next(e for e in window.descendants() if e.window_text() == "Library" and e.is_visible())
+        press(menu)
+        item = wait(lambda: next((e for w in Desktop(backend="uia").windows(process=app.pid)
+                                  for e in w.descendants(control_type="MenuItem") if e.window_text() == name), None))
+        if check(f"the library menu lists {name}", item is not None):
+            press(item)
+
+    library("archive two")
+    check("the other library opens", wait(lambda: text("Other library video")) is not None)
+    shot("10-other-library")
+    library("archive")
+    check("the first library opens again", wait(lambda: text("Bravo")) is not None)
+    window.set_focus()
+    keyboard.send_keys("^,")
+    check("Ctrl+comma opens Settings", wait(lambda: said("Open in External Player uses the app chosen here")) is not None)
+    shot("11-settings")
+    keyboard.send_keys("{ESC}")
+    time.sleep(1)
 
 
 try:
