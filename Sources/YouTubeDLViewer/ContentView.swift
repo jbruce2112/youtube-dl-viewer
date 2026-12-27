@@ -338,20 +338,30 @@ struct ContentView: View {
                 .help("Rescan the archive folder")
                 .disabled(model.folderURL == nil)
             }
-
-            // The toolbar joins neighboring buttons into one control, but not a menu.
-            // Keeping the menu here leaves Rescan and Library Status separate.
-            // A ToolbarSpacer does not: it lands beside the sidebar button instead.
-            Menu {
-                ForEach(model.serverLibraries) { library in
-                    Button(library.title) { model.openLibrary(library.database) }
+        }
+        // The toolbar joins neighboring buttons into one control. The library menu, or this
+        // empty item when there is nothing to choose, keeps Rescan and Library Status separate.
+        // A ToolbarSpacer does not: it lands beside the sidebar button instead.
+        if model.serverLibraries.count > 1 {
+            ToolbarItem(placement: .navigation) {
+                Menu {
+                    ForEach(model.serverLibraries) { library in
+                        Button(library.title) { model.openLibrary(library.database) }
+                    }
+                } label: {
+                    Label("Library", systemImage: "folder")
                 }
-            } label: {
-                Label("Library", systemImage: "folder")
+                .help("Choose a library")
             }
-            .disabled(model.serverLibraries.count < 2)
-            .help("Choose a library")
-
+        } else {
+            ToolbarItem(placement: .navigation) {
+                Color.clear
+                    .frame(width: 1, height: 1)
+                    .accessibilityHidden(true)
+            }
+            .sharedBackgroundVisibility(.hidden)
+        }
+        ToolbarItem(placement: .navigation) {
             Button {
                 openWindow(id: LibraryStatusView.windowID)
             } label: {
