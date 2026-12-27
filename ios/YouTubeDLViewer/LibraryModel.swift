@@ -1,5 +1,6 @@
 import Foundation
 import Observation
+import SwiftUI
 import YouTubeDLViewerCore
 
 enum LibraryLayout: String, CaseIterable, Identifiable {
@@ -129,6 +130,9 @@ final class LibraryModel {
         }
         player.onContinue = { [weak self] id, position in
             self?.continuePlayback(id: id, from: position)
+        }
+        player.floating.onRestore = { [weak self] in
+            await self?.showPlayingVideo() ?? false
         }
         player.onPlaybackError = { [weak self] message in
             self?.errorMessage = message
@@ -445,6 +449,22 @@ final class LibraryModel {
                 errorMessage = error.localizedDescription
             }
         }
+    }
+
+    /// Opens the playing video's screen, for the small window to grow back into.
+    private func showPlayingVideo() async -> Bool {
+        guard let playingVideoID else { return false }
+        guard !playerExpanded else { return true }
+        var transaction = Transaction()
+        transaction.disablesAnimations = true
+        withTransaction(transaction) {
+            showSettings = false
+            showCollections = false
+            selectedID = playingVideoID
+        }
+        // The screen needs a moment to lay itself out before iOS moves the picture into it.
+        try? await Task.sleep(for: .milliseconds(100))
+        return true
     }
 
     func stopPlayback() {
