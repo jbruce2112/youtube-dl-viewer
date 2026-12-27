@@ -393,9 +393,9 @@ final class LibraryScannerTests: XCTestCase {
 
         let topOnly = try await harness.scan(subfolders: false)
         XCTAssertEqual(topOnly.videosFound, 4)
-        XCTAssertEqual(topOnly.removed, 1)
+        XCTAssertEqual(topOnly.removed, 0, "A scan that skips subfolders can't say their videos are gone.")
         let topCount = try await harness.count()
-        XCTAssertEqual(topCount, 4)
+        XCTAssertEqual(topCount, 5)
 
         try harness.write("zebra-file [ddddddddddd].info.json", """
         {"id":"ddddddddddd","title":"Emerald Lecture","description":"brand new comet fact","extractor_key":"Youtube"}
@@ -442,7 +442,7 @@ final class LibraryScannerTests: XCTestCase {
         await harness.store.close()
     }
 
-    func testEmptyReadableFolderClearsTheIndex() async throws {
+    func testEmptyFolderLeavesTheIndexAlone() async throws {
         let harness = try TestHarness()
         defer { harness.destroy() }
         try harness.write("Clip.mp4", "video")
@@ -450,9 +450,11 @@ final class LibraryScannerTests: XCTestCase {
         try harness.remove("Clip.mp4")
         let summary = try await harness.scan()
         XCTAssertEqual(summary.videosFound, 0)
-        XCTAssertEqual(summary.removed, 1)
-        let cleared = try await harness.count()
-        XCTAssertEqual(cleared, 0)
+        XCTAssertEqual(summary.removed, 0)
+        XCTAssertEqual(summary.withheld, 1)
+        XCTAssertFalse(summary.canConfirmRemoval)
+        let kept = try await harness.count()
+        XCTAssertEqual(kept, 1)
         let info = try await harness.store.scanInfo()
         XCTAssertNotNil(info.finishedAt)
         await harness.store.close()
@@ -1244,6 +1246,7 @@ final class CollectionStoreTests: XCTestCase {
         XCTAssertFalse(queue.contains { $0.id == cooking.id })
         XCTAssertEqual(queue.count, 2)
 
+        try harness.write("Zzz.mp4", "video")
         try harness.remove("Climate Change One [aaaaaaaaaaa].mp4")
         try harness.remove("Climate Change Two [bbbbbbbbbbb].mp4")
         try harness.remove("Cooking Pasta [ccccccccccc].mp4")

@@ -86,11 +86,24 @@ enum DuplicateFiles {
            (values[.size] as? NSNumber)?.int64Value != copy.fileSize || abs(modified - copy.fileMTime) >= 0.001 {
             return "The file changed since the last rescan. Rescan and compare it again."
         }
+        guard staying.isEmpty || staying.contains(where: isIntact) else {
+            return "The copy you keep is missing or changed. Rescan before you delete this one."
+        }
         func target(_ path: String) -> String { URL(fileURLWithPath: path).resolvingSymlinksInPath().path }
         if !isLink, staying.contains(where: { $0.path != copy.path && target($0.path) == target(copy.path) }) {
             return "The copy you keep is only a link to this file."
         }
         return nil
+    }
+
+    /// True when the file is still the one the index describes.
+    private static func isIntact(_ copy: DuplicateCopy) -> Bool {
+        guard let values = try? FileManager.default.attributesOfItem(atPath: copy.path) else { return false }
+        if values[.type] as? FileAttributeType == .typeSymbolicLink {
+            return FileManager.default.fileExists(atPath: copy.path)
+        }
+        let modified = (values[.modificationDate] as? Date)?.timeIntervalSince1970 ?? 0
+        return (values[.size] as? NSNumber)?.int64Value == copy.fileSize && abs(modified - copy.fileMTime) < 0.001
     }
 
     /// The archive folder a user typed. Nil clears it.

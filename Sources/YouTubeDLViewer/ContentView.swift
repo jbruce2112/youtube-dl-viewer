@@ -83,6 +83,22 @@ struct ContentView: View {
         } message: {
             Text(model.errorMessage ?? "")
         }
+        .alert(
+            "\(Format.decimal(Int64(model.missingVideos ?? 0))) Videos Are Missing",
+            isPresented: Binding(
+                get: { model.missingVideos != nil },
+                set: { if !$0 { model.missingVideos = nil } }
+            ),
+            presenting: model.missingVideos
+        ) { count in
+            Button("Keep Them", role: .cancel) {}
+            Button("Remove from Library", role: .destructive) { model.rescan(confirmedRemovals: count) }
+        } message: { _ in
+            Text(
+                "Their files are not in the archive folder, so the library kept them. If a drive isn't mounted on the "
+                    + "server, keep them, mount it, and rescan. Removing them also removes their watch progress and favorites."
+            )
+        }
         .frame(minWidth: full ? 640 : 1240, minHeight: 640)
         .toolbarVisibility(model.videoFullScreen ? .hidden : .automatic, for: .windowToolbar)
         .background {

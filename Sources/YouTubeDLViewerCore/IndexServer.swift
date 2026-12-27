@@ -1134,6 +1134,7 @@ private actor IndexService {
                     let summary = try await LibraryScanner.scan(
                         root: root,
                         includeSubfolders: request.includeSubfolders,
+                        confirmedRemovals: request.confirmedRemovals ?? 0,
                         store: store,
                         session: session,
                         storedRoot: nil,
@@ -1182,9 +1183,11 @@ private actor IndexService {
         }
         scans[database]?.running = false
         scans[database]?.summary = summary
-        scans[database]?.error = error
-        if summary != nil {
-            beginFrames(database)
+        // Every app shows `error`, including ones that do not know about `withheld`.
+        scans[database]?.error = error ?? summary?.withheldMessage
+        if let summary {
+            // With the drive away, each missing file would count as one ffmpeg can't read.
+            if summary.withheld == nil { beginFrames(database) }
             beginMedia(database)
             beginGrouping(database)
         }

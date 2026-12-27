@@ -108,11 +108,20 @@ final class DuplicatesTests: XCTestCase {
         )
         var real = copy(1, yt: "a", size: 5, marked: true, name: archive + "/real.mkv")
         real.fileMTime = modified.timeIntervalSince1970
+        try FileManager.default.copyItem(atPath: archive + "/real.mkv", toPath: archive + "/other.mkv")
+        try FileManager.default.setAttributes([.modificationDate: modified], ofItemAtPath: archive + "/other.mkv")
+        let stored = try XCTUnwrap(
+            FileManager.default.attributesOfItem(atPath: archive + "/other.mkv")[.modificationDate] as? Date
+        )
         func list(_ keep: String) -> DuplicateFileList {
-            let groups = DuplicateFinder.groups([real, copy(2, yt: "a", name: archive + keep)])
+            var kept = copy(2, yt: "a", size: 5, name: archive + keep)
+            kept.fileMTime = stored.timeIntervalSince1970
+            let groups = DuplicateFinder.groups([real, kept])
             return DuplicateFiles.list(groups: groups, archive: archive, archiveFolder: "/")
         }
         XCTAssertEqual(list("/other.mkv").paths, "/real.mkv\n")
+        XCTAssertEqual(list("/gone.mkv").files, 0)
+        XCTAssertTrue(list("/gone.mkv").skipped.first?.contains("copy you keep is missing") == true)
         XCTAssertTrue(list("/link.mkv").skipped.first?.contains("only a link") == true)
         real.fileSize = 6
         XCTAssertTrue(list("/other.mkv").skipped.first?.contains("changed") == true)

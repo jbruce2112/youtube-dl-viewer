@@ -27,9 +27,11 @@ public enum LibraryScanner {
     /// `storedRoot` is the archive path written into the index. Leave it nil to store the
     /// folder's own path. An iPhone passes the Mac path from the shared catalog so a rescan
     /// updates the same rows instead of pruning them.
+    /// `confirmedRemovals` is how many missing videos the user agreed to remove.
     public static func scan(
         root: URL,
         includeSubfolders: Bool,
+        confirmedRemovals: Int = 0,
         store: LibraryStore,
         session: ScanSession,
         storedRoot: String? = nil,
@@ -39,6 +41,7 @@ public enum LibraryScanner {
             try await run(
                 root: root,
                 includeSubfolders: includeSubfolders,
+                confirmedRemovals: confirmedRemovals,
                 store: store,
                 session: session,
                 storedRoot: storedRoot,
@@ -50,6 +53,7 @@ public enum LibraryScanner {
     private static func run(
         root: URL,
         includeSubfolders: Bool,
+        confirmedRemovals: Int,
         store: LibraryStore,
         session: ScanSession,
         storedRoot: String?,
@@ -244,9 +248,16 @@ public enum LibraryScanner {
         let errors = ioErrors.current
         var removed = 0
         var pruned = false
+        var withheld: Int?
         if !cancelled, errors == 0 {
-            removed = try await store.prune(keeping: seen)
-            pruned = true
+            let result = try await store.removeMissing(
+                seen: seen,
+                includesSubfolders: includeSubfolders,
+                confirmed: confirmedRemovals
+            )
+            removed = result.removed
+            withheld = result.withheld > 0 ? result.withheld : nil
+            pruned = withheld == nil
             try await store.markFinished(root: indexRoot, at: Date())
         } else if !cancelled {
             try await store.markFinished(root: indexRoot, at: Date())
@@ -259,7 +270,8 @@ public enum LibraryScanner {
             removed: removed,
             ioErrors: errors,
             pruned: pruned,
-            cancelled: cancelled
+            cancelled: cancelled,
+            withheld: withheld
         )
     }
 

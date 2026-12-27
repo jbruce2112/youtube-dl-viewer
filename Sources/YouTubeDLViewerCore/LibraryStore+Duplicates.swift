@@ -108,17 +108,101 @@ extension LibraryStore {
         }
     }
 
-    /// Runs before a rescan drops the videos whose files are gone. A marked one leaves its progress to a copy that is still there.
-    func carryOverFromDeletedCopies(keeping paths: Set<String>) throws {
+    /// Drops the videos a complete scan did not see. Nothing is dropped when so many are gone that a drive is
+    /// probably not mounted, unless the user already agreed to at least that many.
+    func removeMissing(
+        seen: Set<String>,
+        includesSubfolders: Bool,
+        confirmed: Int
+    ) throws -> (removed: Int, withheld: Int) {
         let copies = try duplicateCandidates()
-        let deleted = copies.filter { $0.isMarked && !paths.contains($0.path) }
-        guard !deleted.isEmpty else { return }
-        let groups = DuplicateFinder.groups(copies)
-        for copy in deleted {
-            let present = DuplicateFinder.related(to: copy.id, in: groups).filter { paths.contains($0.path) }
-            guard let kept = present.first(where: { !$0.isMarked }) ?? present.first else { continue }
-            try carryOver(to: kept.id, from: [copy.id])
+        var keep = seen
+        if !includesSubfolders {
+            // The scan did not look in subfolders, so it can't say that those videos are gone.
+            let nested = try nestedPaths()
+            keep.formUnion(nested)
         }
+        var missing = copies.filter { !keep.contains($0.path) }
+        guard !missing.isEmpty else { return (try prune(keeping: keep), 0) }
+        guard !seen.isEmpty else { return (0, missing.count) }
+
+        let successors = Self.successors(of: missing, in: copies.filter { keep.contains($0.path) }, all: copies)
+        if !includesSubfolders {
+            // It may have moved into a subfolder. A scan that looks there decides.
+            let undecided = missing.filter {
+                successors[$0.id] == nil && ($0.watchStatus != .unwatched || $0.isFavorite)
+            }
+            keep.formUnion(undecided.map(\.path))
+            missing.removeAll { keep.contains($0.path) }
+        }
+        let unexplained = missing.count { successors[$0.id] == nil && !$0.isMarked }
+        guard unexplained <= max(Self.removalLimit, confirmed) else {
+            return (0, unexplained)
+        }
+        return (try prune(keeping: keep), 0)
+    }
+
+    /// This many may go without asking. Marked videos and ones with another copy do not count.
+    private static let removalLimit = 10
+
+    private func nestedPaths() throws -> [String] {
+        let statement = try connection.prepare("SELECT path FROM videos WHERE relative_directory != ''")
+        var paths: [String] = []
+        while try statement.step() {
+            if let path = statement.columnString(0) { paths.append(path) }
+        }
+        return paths
+    }
+
+    /// Runs before a rescan drops the videos whose files are gone. Each one leaves its progress to the same video
+    /// under its new name, or to a copy that is still there.
+    func carryOverFromMissing(keeping paths: Set<String>) throws {
+        let copies = try duplicateCandidates()
+        let missing = copies.filter { !paths.contains($0.path) }
+        let successors = Self.successors(of: missing, in: copies.filter { paths.contains($0.path) }, all: copies)
+        for copy in missing {
+            guard let kept = successors[copy.id] else { continue }
+            try carryOver(to: kept, from: [copy.id])
+        }
+    }
+
+    /// The video that takes over from each missing one: the same file under another name, then a copy with the same
+    /// YouTube id, then, for a video the user marked in the duplicate review, one that only looks the same.
+    private static func successors(
+        of missing: [DuplicateCopy],
+        in present: [DuplicateCopy],
+        all copies: [DuplicateCopy]
+    ) -> [Int64: Int64] {
+        guard !missing.isEmpty, !present.isEmpty else { return [:] }
+        struct FileStamp: Hashable {
+            var size: Int64
+            var modified: Double
+
+            /// Nil for a tiny file, because two of those can match by chance.
+            init?(_ copy: DuplicateCopy) {
+                guard copy.fileSize >= 65_536 else { return nil }
+                size = copy.fileSize
+                modified = copy.fileMTime
+            }
+        }
+        var byStamp: [FileStamp: [DuplicateCopy]] = [:]
+        var byYouTubeID: [String: [DuplicateCopy]] = [:]
+        for copy in present {
+            if let stamp = FileStamp(copy) { byStamp[stamp, default: []].append(copy) }
+            if !copy.youtubeID.isEmpty { byYouTubeID[copy.youtubeID, default: []].append(copy) }
+        }
+        let groups = missing.contains(where: \.isMarked) ? DuplicateFinder.groups(copies) : []
+        let presentIDs = Set(present.map(\.id))
+        var result: [Int64: Int64] = [:]
+        for copy in missing {
+            var candidates = FileStamp(copy).flatMap { byStamp[$0] } ?? []
+            if candidates.isEmpty { candidates = byYouTubeID[copy.youtubeID] ?? [] }
+            if candidates.isEmpty, copy.isMarked {
+                candidates = DuplicateFinder.related(to: copy.id, in: groups).filter { presentIDs.contains($0.id) }
+            }
+            result[copy.id] = (candidates.first { !$0.isMarked } ?? candidates.first)?.id
+        }
+        return result
     }
 
     func setDuplicateMarks(_ ids: [Int64], marked: Bool) throws {

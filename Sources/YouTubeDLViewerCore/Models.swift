@@ -269,6 +269,22 @@ public struct ScanSummary: Sendable, Equatable, Codable {
     public var ioErrors: Int
     public var pruned: Bool
     public var cancelled: Bool
+    /// Videos that are gone from the folder and were kept, because removing that many needs a person to agree.
+    public var withheld: Int?
+
+    /// An empty folder is what an unmounted drive looks like, so the whole library is never offered for removal.
+    public var canConfirmRemoval: Bool { (withheld ?? 0) > 0 && videosFound > 0 }
+
+    /// Why nothing was removed. Nil when the scan ended normally.
+    public var withheldMessage: String? {
+        guard let withheld, withheld > 0 else { return nil }
+        guard canConfirmRemoval else {
+            return "The archive folder on the server has no videos in it, so the library was left as it was. "
+                + "Check that the drive is mounted, then rescan."
+        }
+        return "\(Format.decimal(Int64(withheld))) videos are missing from the archive folder, so none were removed. "
+            + "If a drive isn't mounted, mount it and rescan. If you deleted them, rescan in the Mac app and confirm."
+    }
 }
 
 public struct ScanInfo: Sendable, Equatable, Codable {

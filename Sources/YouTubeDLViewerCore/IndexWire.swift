@@ -121,6 +121,8 @@ struct IndexMediaTicket: Codable, Sendable {
 
 struct IndexRescanBody: Codable, Sendable {
     var includeSubfolders: Bool
+    /// How many missing videos the user agreed to remove. Older apps leave it out.
+    var confirmedRemovals: Int?
 }
 
 struct IndexListPage: Codable, Sendable {

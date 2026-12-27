@@ -321,11 +321,15 @@ public actor RemoteIndex {
         )
     }
 
-    public func startRescan(includeSubfolders: Bool) async throws -> IndexScanStatus {
+    /// `confirmedRemovals` is the number of missing videos the user agreed to remove, from `ScanSummary.withheld`.
+    public func startRescan(includeSubfolders: Bool, confirmedRemovals: Int? = nil) async throws -> IndexScanStatus {
         try await send(
             "POST",
             library("rescan"),
-            body: try IndexJSON.data(IndexRescanBody(includeSubfolders: includeSubfolders))
+            body: try IndexJSON.data(IndexRescanBody(
+                includeSubfolders: includeSubfolders,
+                confirmedRemovals: confirmedRemovals
+            ))
         )
     }
 

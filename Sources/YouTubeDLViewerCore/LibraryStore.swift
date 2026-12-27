@@ -429,7 +429,7 @@ public actor LibraryStore {
             }
         }
         let before = try count()
-        try carryOverFromDeletedCopies(keeping: paths)
+        try carryOverFromMissing(keeping: paths)
         try connection.exec("DELETE FROM videos WHERE path NOT IN (SELECT path FROM temp.seen_paths)")
         try connection.exec("DELETE FROM watch WHERE video_id NOT IN (SELECT id FROM videos)")
         try connection.exec("DELETE FROM favorite WHERE video_id NOT IN (SELECT id FROM videos)")

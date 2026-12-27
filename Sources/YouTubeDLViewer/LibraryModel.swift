@@ -30,6 +30,8 @@ final class LibraryModel {
     var lastScan: Date?
     var statusBanner: String?
     var errorMessage: String?
+    /// Videos the last rescan found missing and kept. The window asks whether to remove them.
+    var missingVideos: Int?
     var indexServerURL = ""
     var indexTokenIsSet = false
     var collections: [VideoCollection] = []
@@ -331,7 +333,8 @@ final class LibraryModel {
         Task { await connect(preferredArchive: nil) }
     }
 
-    func rescan() {
+    /// `confirmedRemovals` is how many missing videos the user agreed to remove.
+    func rescan(confirmedRemovals: Int? = nil) {
         guard store != nil, !isScanning else { return }
         stopTagFetch(suppress: tagFetchSuppressed)
         stopCommentFetch(suppress: commentFetchSuppressed)
@@ -346,7 +349,11 @@ final class LibraryModel {
         statusBanner = nil
         let started = Date()
         Task {
-            await self.performScan(generation: generation, started: started)
+            await self.performScan(
+                generation: generation,
+                started: started,
+                confirmedRemovals: confirmedRemovals
+            )
         }
     }
 
@@ -1702,7 +1709,7 @@ final class LibraryModel {
         refreshAvailabilityInBackground()
     }
 
-    private func performScan(generation: Int, started: Date) async {
+    private func performScan(generation: Int, started: Date, confirmedRemovals: Int?) async {
         defer {
             if self.scanGeneration == generation {
                 self.isScanning = false
@@ -1718,7 +1725,10 @@ final class LibraryModel {
         guard let store else { return }
         let includeSubfolders = UserDefaults.standard.object(forKey: "includeSubfolders") as? Bool ?? true
         do {
-            _ = try await store.startRescan(includeSubfolders: includeSubfolders)
+            _ = try await store.startRescan(
+                includeSubfolders: includeSubfolders,
+                confirmedRemovals: confirmedRemovals
+            )
             while scanGeneration == generation {
                 let status = try await store.rescanStatus()
                 guard scanGeneration == generation else { return }
@@ -1726,7 +1736,9 @@ final class LibraryModel {
                     consume(progress, generation: generation)
                 }
                 if !status.running {
-                    if let message = status.error, !message.isEmpty {
+                    if let summary = status.summary, summary.canConfirmRemoval {
+                        statusBanner = Self.banner(for: summary, started: started)
+                    } else if let message = status.error, !message.isEmpty {
                         errorMessage = message
                     } else if let summary = status.summary {
                         statusBanner = Self.banner(for: summary, started: started)
@@ -1737,6 +1749,10 @@ final class LibraryModel {
                     await captureStartupSnapshot()
                     if selection.count == 1, let id = selection.first {
                         await loadDetail(id: id)
+                    }
+                    // Asked last, because the answer can start another rescan.
+                    if scanGeneration == generation, let summary = status.summary, summary.canConfirmRemoval {
+                        missingVideos = summary.withheld
                     }
                     return
                 }
@@ -2102,6 +2118,9 @@ final class LibraryModel {
         let elapsed = Format.elapsed(Date().timeIntervalSince(started))
         if summary.ioErrors > 0 {
             return "Scan finished in \(elapsed) with errors · \(updated) updated. Missing files were left in the index."
+        }
+        if let withheld = summary.withheld {
+            return "Scan finished in \(elapsed) · \(updated) updated · \(Format.decimal(Int64(withheld))) missing videos were kept"
         }
         let removed = Format.decimal(Int64(summary.removed))
         return "Scan finished in \(elapsed) · \(updated) updated · \(removed) removed"
