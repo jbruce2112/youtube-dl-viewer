@@ -141,6 +141,67 @@ final class LibraryFlowUITests: XCTestCase {
     }
 
     @MainActor
+    func testSelectSeveralVideos() throws {
+        let app = try launch()
+        let bjork = app.buttons["Björk — Live in Reykjavik"]
+        let lecture = app.buttons["Lecture Notes"]
+        XCTAssertTrue(bjork.waitForExistence(timeout: 20), app.debugDescription)
+        let favorites = app.buttons["favorites-filter"]
+        if favorites.label == "Showing Favorites" {
+            favorites.tap()
+            XCTAssertTrue(waitForLabel(favorites, "Show Favorites"), app.debugDescription)
+        }
+
+        startSelecting(app)
+        XCTAssertFalse(app.buttons["chosen-watched"].isEnabled)
+        bjork.tap()
+        lecture.tap()
+        XCTAssertTrue(app.navigationBars["2 Selected"].waitForExistence(timeout: 4), app.debugDescription)
+        XCTAssertTrue(bjork.isSelected)
+        lecture.tap()
+        XCTAssertTrue(app.navigationBars["1 Selected"].waitForExistence(timeout: 4), app.debugDescription)
+        lecture.tap()
+        attach(app, name: "09-selecting")
+        app.buttons["chosen-favorite"].tap()
+
+        // Acting on them ends the selection, and both are favorites now.
+        XCTAssertTrue(favorites.waitForExistence(timeout: 4), app.debugDescription)
+        favorites.tap()
+        XCTAssertTrue(waitForLabel(favorites, "Showing Favorites"), app.debugDescription)
+        XCTAssertTrue(bjork.waitForExistence(timeout: 4), app.debugDescription)
+        XCTAssertTrue(lecture.waitForExistence(timeout: 4), app.debugDescription)
+
+        startSelecting(app)
+        app.buttons["Select All"].tap()
+        XCTAssertTrue(app.buttons["Deselect All"].waitForExistence(timeout: 4), app.debugDescription)
+        app.buttons["chosen-unfavorite"].tap()
+        XCTAssertTrue(app.staticTexts["No Favorites"].waitForExistence(timeout: 8), app.debugDescription)
+        favorites.tap()
+        XCTAssertTrue(waitForLabel(favorites, "Show Favorites"), app.debugDescription)
+
+        XCTAssertTrue(bjork.waitForExistence(timeout: 4), app.debugDescription)
+        startSelecting(app)
+        bjork.tap()
+        lecture.tap()
+        app.buttons["chosen-watched"].tap()
+        for video in [bjork, lecture] {
+            XCTAssertTrue(favorites.waitForExistence(timeout: 4), app.debugDescription)
+            video.tap()
+            XCTAssertTrue(app.buttons["Mark Unwatched"].waitForExistence(timeout: 4), app.debugDescription)
+            app.navigationBars.buttons["BackButton"].tap()
+        }
+    }
+
+    @MainActor
+    private func startSelecting(_ app: XCUIApplication) {
+        app.buttons["Library Options"].tap()
+        let select = app.buttons["Select Videos"]
+        XCTAssertTrue(select.waitForExistence(timeout: 4), app.debugDescription)
+        select.tap()
+        XCTAssertTrue(app.buttons["Select All"].waitForExistence(timeout: 4), app.debugDescription)
+    }
+
+    @MainActor
     private func launch() throws -> XCUIApplication {
         let environment = ProcessInfo.processInfo.environment
         guard let url = environment["INDEX_URL"], let token = environment["INDEX_TOKEN"] else {

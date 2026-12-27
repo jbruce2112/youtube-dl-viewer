@@ -45,6 +45,9 @@ enum LibraryPresentation {
 final class LibraryModel {
     var rows: [VideoListRow] = []
     var selectedID: Int64?
+    /// True while tapping a video picks it for the buttons at the bottom instead of opening it.
+    private(set) var isChoosing = false
+    private var chosenIDs: Set<Int64> = []
     var detail: VideoDetail?
     var searchText = ""
     var searchScope: SearchScope
@@ -459,6 +462,56 @@ final class LibraryModel {
         }
     }
 
+    /// The picked videos that are in the list now. A search or filter can hide a picked video, and a hidden one is left alone.
+    var chosenRows: [VideoListRow] {
+        chosenIDs.isEmpty ? [] : rows.filter { chosenIDs.contains($0.id) }
+    }
+
+    func isChosen(_ id: Int64) -> Bool {
+        isChoosing && chosenIDs.contains(id)
+    }
+
+    func startChoosing() {
+        chosenIDs = []
+        isChoosing = true
+    }
+
+    func stopChoosing() {
+        isChoosing = false
+        chosenIDs = []
+    }
+
+    /// A tap on a video in the list or grid.
+    func tap(_ id: Int64) {
+        guard isChoosing else {
+            selectedID = id
+            return
+        }
+        if chosenIDs.remove(id) == nil { chosenIDs.insert(id) }
+    }
+
+    func chooseAll() {
+        chosenIDs = Set(rows.map(\.id))
+    }
+
+    func chooseNone() {
+        chosenIDs = []
+    }
+
+    func markChosen(watched: Bool) {
+        let ids = Set(chosenRows.map(\.id))
+        stopChoosing()
+        guard !ids.isEmpty else { return }
+        mark(ids: ids, watched: watched)
+    }
+
+    func setChosenFavorite(_ isFavorite: Bool) {
+        let ids = Set(chosenRows.map(\.id))
+        stopChoosing()
+        guard !ids.isEmpty else { return }
+        setFavorite(ids: ids, isFavorite: isFavorite)
+    }
+
     func mark(ids: Set<Int64>, watched: Bool) {
         let progress = watched ? WatchRules.markWatched() : WatchRules.markUnwatched()
         Task {
@@ -712,6 +765,7 @@ final class LibraryModel {
         playerExpanded = false
         lastNoted = [:]
         rows = []
+        stopChoosing()
         selectedID = nil
         detail = nil
         detailGeneration += 1
