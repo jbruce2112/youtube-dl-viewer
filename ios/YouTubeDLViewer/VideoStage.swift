@@ -134,14 +134,16 @@ final class FloatingPicture {
         controller.onRestoreUserInterface = { [weak self] finish in
             Task { finish(await self?.onRestore?() ?? false) }
         }
-        let stream = controller.pipEvents
+        let stream = controller.pipEventEnvelopes
         events = Task { [weak self] in
-            for await event in stream {
-                switch event {
-                case .didStop(reason: .userClosed):
+            for await envelope in stream {
+                switch envelope.event {
+                case .didStop where envelope.stopCause == .userClosed:
                     self?.onClose?()
-                case .didStop(reason: .unknown) where UIApplication.shared.applicationState == .background:
+                case .didStop where envelope.stopCause == .unknown
+                    && UIApplication.shared.applicationState == .background:
                     // SwiftVLC can't always tell that it was the X. Without this, the sound would go on with no window.
+                    // The app closing the window and a new stream taking it over have causes of their own.
                     self?.onClose?()
                 case .failedToStart(let error):
                     Logger(subsystem: "local.youtubedl.viewer.ios", category: "video")
