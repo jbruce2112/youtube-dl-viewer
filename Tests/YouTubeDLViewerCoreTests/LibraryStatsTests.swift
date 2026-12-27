@@ -309,7 +309,7 @@ final class LibraryStatsTests: XCTestCase {
         let catalog = try await IndexDirectory.catalog(baseURL: base, token: "test-token")
         let database = try XCTUnwrap(catalog.libraries.first?.database)
         let client = RemoteIndex(baseURL: base, token: "test-token", database: database)
-        _ = try await client.startRescan(includeSubfolders: true)
+        _ = try await client.startRescan()
         var stats = LibraryStats()
         for _ in 0..<100 {
             stats = try await client.stats()

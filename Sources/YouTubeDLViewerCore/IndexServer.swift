@@ -583,7 +583,6 @@ private actor IndexService {
             do {
                 let store = try libraryStore(entry.database)
                 let finished = try await store.scanInfo().finishedAt
-                let subfolders = try await store.scansSubfolders()
                 guard !Task.isCancelled else { return }
                 guard RescanSchedule.isDue(
                     lastStart: scanStarts[entry.database], lastFinish: finished, interval: interval, now: Date()
@@ -591,7 +590,7 @@ private actor IndexService {
                 // Nobody is there to agree to removals, so many missing videos stay, as they do without an answer.
                 beginScan(
                     entry.database, archivePath: entry.archivePath, store: store,
-                    includeSubfolders: subfolders, confirmedRemovals: 0, scheduled: true
+                    confirmedRemovals: 0, scheduled: true
                 )
             } catch {
                 IndexLog.error(category: "rescan", "The scheduled rescan didn't start. \(error.localizedDescription)")
@@ -730,7 +729,8 @@ private actor IndexService {
         case ("POST", "rescan", []):
             return await startRescan(database, body: body)
         case ("PUT", "rescan", ["settings"]):
-            return await catching { try await self.saveScanSettings(database, body: body) }
+            // An older app can still change whether rescans look in subfolders. They always do.
+            return .json(IndexAck(ok: true))
         case ("POST", "rescan", ["stop"]):
             return await stopRescan(database)
         case ("GET", "rescan", []):
@@ -760,8 +760,7 @@ private actor IndexService {
             playbackURL: record.playbackURL,
             revision: try await store.indexRevision(),
             scan: try await store.scanInfo(),
-            keyConfigured: xaiKey != nil,
-            includeSubfolders: try await store.scansSubfolders()
+            keyConfigured: xaiKey != nil
         )
     }
 
@@ -1180,10 +1179,8 @@ private actor IndexService {
             let request = try decode(IndexRescanBody.self, from: body)
             let store = try libraryStore(database)
             let record = try catalogEntry(database)
-            let saved = try await store.scansSubfolders()
             beginScan(
                 database, archivePath: record.archivePath, store: store,
-                includeSubfolders: request.includeSubfolders ?? saved,
                 confirmedRemovals: request.confirmedRemovals ?? 0
             )
             return scanResult(database)
@@ -1194,18 +1191,11 @@ private actor IndexService {
         }
     }
 
-    private func saveScanSettings(_ database: String, body: Data) async throws -> IndexAck {
-        let request = try decode(IndexScanSettings.self, from: body)
-        try await libraryStore(database).setScansSubfolders(request.includeSubfolders)
-        return IndexAck(ok: true)
-    }
-
     /// Does nothing while a rescan of this library is running.
     private func beginScan(
         _ database: String,
         archivePath: String,
         store: LibraryStore,
-        includeSubfolders: Bool,
         confirmedRemovals: Int,
         scheduled: Bool = false
     ) {
@@ -1220,7 +1210,6 @@ private actor IndexService {
             do {
                 summary = try await LibraryScanner.scan(
                     root: root,
-                    includeSubfolders: includeSubfolders,
                     confirmedRemovals: confirmedRemovals,
                     store: store,
                     session: session,

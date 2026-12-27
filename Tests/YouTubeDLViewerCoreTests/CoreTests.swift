@@ -290,22 +290,16 @@ final class LibraryScannerTests: XCTestCase {
         let vimeoDetail = try await harness.detail(vimeo[0].id)
         XCTAssertNil(vimeoDetail.webpageURL)
 
-        let topOnly = try await harness.scan(subfolders: false)
-        XCTAssertEqual(topOnly.videosFound, 4)
-        XCTAssertEqual(topOnly.removed, 0, "A scan that skips subfolders can't say their videos are gone.")
-        let topCount = try await harness.count()
-        XCTAssertEqual(topCount, 5)
-
         try harness.write("zebra-file [ddddddddddd].info.json", """
         {"id":"ddddddddddd","title":"Emerald Lecture","description":"brand new comet fact","extractor_key":"Youtube"}
         """)
-        let refreshed = try await harness.scan(subfolders: false)
+        let refreshed = try await harness.scan()
         XCTAssertEqual(refreshed.updated, 1)
         let comet = try await harness.rows(matching: "comet", scope: .metadata)
         XCTAssertEqual(comet.count, 1)
 
         try harness.remove("Lecture Notes.mp4")
-        let pruned = try await harness.scan(subfolders: false)
+        let pruned = try await harness.scan()
         XCTAssertEqual(pruned.removed, 1)
         let archivalGone = try await harness.rows(matching: "archival", scope: .all)
         XCTAssertTrue(archivalGone.isEmpty)
@@ -891,10 +885,9 @@ private final class TestHarness {
         try FileManager.default.removeItem(at: archive.appendingPathComponent(relative))
     }
 
-    func scan(subfolders: Bool = true, session: ScanSession = ScanSession(), root: URL? = nil) async throws -> ScanSummary {
+    func scan(session: ScanSession = ScanSession(), root: URL? = nil) async throws -> ScanSummary {
         try await LibraryScanner.scan(
             root: root ?? archive,
-            includeSubfolders: subfolders,
             store: store,
             session: session,
             progress: { _ in }
@@ -1439,7 +1432,6 @@ final class SharedArchivePathTests: XCTestCase {
     private func scan(_ harness: TestHarness, storedRoot: String) async throws -> ScanSummary {
         try await LibraryScanner.scan(
             root: harness.archive,
-            includeSubfolders: true,
             store: harness.store,
             session: ScanSession(),
             storedRoot: storedRoot,

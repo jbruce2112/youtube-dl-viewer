@@ -154,7 +154,7 @@ final class DuplicatesTests: XCTestCase {
         let database = try XCTUnwrap(catalog.libraries.first?.database)
         let client = RemoteIndex(baseURL: base, token: "test-token", database: database)
         func rescan() async throws {
-            _ = try await client.startRescan(includeSubfolders: true)
+            _ = try await client.startRescan()
             for _ in 0..<100 {
                 if try await !client.rescanStatus().running { return }
                 try await Task.sleep(nanoseconds: 50_000_000)

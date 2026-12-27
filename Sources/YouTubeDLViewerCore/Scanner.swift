@@ -36,7 +36,6 @@ public enum LibraryScanner {
     /// `confirmedRemovals` is how many missing videos the user agreed to remove.
     public static func scan(
         root: URL,
-        includeSubfolders: Bool,
         confirmedRemovals: Int = 0,
         store: LibraryStore,
         session: ScanSession,
@@ -46,7 +45,6 @@ public enum LibraryScanner {
         try await Task.detached(priority: .userInitiated) {
             try await run(
                 root: root,
-                includeSubfolders: includeSubfolders,
                 confirmedRemovals: confirmedRemovals,
                 store: store,
                 session: session,
@@ -58,7 +56,6 @@ public enum LibraryScanner {
 
     private static func run(
         root: URL,
-        includeSubfolders: Bool,
         confirmedRemovals: Int,
         store: LibraryStore,
         session: ScanSession,
@@ -192,61 +189,36 @@ public enum LibraryScanner {
             .isRegularFileKey, .isDirectoryKey, .isSymbolicLinkKey,
             .fileSizeKey, .contentModificationDateKey,
         ]
-        if includeSubfolders {
-            guard let enumerator = fileManager.enumerator(
-                at: root,
-                includingPropertiesForKeys: Array(keys),
-                options: [.skipsHiddenFiles, .skipsPackageDescendants],
-                errorHandler: { _, _ in
-                    ioErrors.increment()
-                    return true
-                }
-            ) else {
-                throw ScanError.folderUnavailable(readRoot)
+        guard let enumerator = fileManager.enumerator(
+            at: root,
+            includingPropertiesForKeys: Array(keys),
+            options: [.skipsHiddenFiles, .skipsPackageDescendants],
+            errorHandler: { _, _ in
+                ioErrors.increment()
+                return true
             }
-            // DirectoryEnumerator's iterator is unavailable in async functions.
-            while let url = enumerator.nextObject() as? URL {
-                if session.isCancelled { break }
-                guard let values = try? url.resourceValues(forKeys: keys) else {
-                    ioErrors.increment()
-                    continue
-                }
-                if values.isDirectory == true {
-                    seenEntries += 1
-                    currentFile = url.lastPathComponent
-                    if values.isSymbolicLink == true {
-                        enumerator.skipDescendants()
-                    }
-                    report()
-                    continue
-                }
-                try await consume(url, values: values)
-                if seenEntries % 200 == 0 {
-                    await Task.yield()
-                }
+        ) else {
+            throw ScanError.folderUnavailable(readRoot)
+        }
+        // DirectoryEnumerator's iterator is unavailable in async functions.
+        while let url = enumerator.nextObject() as? URL {
+            if session.isCancelled { break }
+            guard let values = try? url.resourceValues(forKeys: keys) else {
+                ioErrors.increment()
+                continue
             }
-        } else {
-            let children: [URL]
-            do {
-                children = try fileManager.contentsOfDirectory(
-                    at: root,
-                    includingPropertiesForKeys: Array(keys),
-                    options: [.skipsHiddenFiles]
-                )
-            } catch {
-                throw ScanError.folderUnavailable(readRoot)
+            if values.isDirectory == true {
+                seenEntries += 1
+                currentFile = url.lastPathComponent
+                if values.isSymbolicLink == true {
+                    enumerator.skipDescendants()
+                }
+                report()
+                continue
             }
-            for url in children {
-                if session.isCancelled { break }
-                guard let values = try? url.resourceValues(forKeys: keys) else {
-                    ioErrors.increment()
-                    continue
-                }
-                if values.isDirectory == true {
-                    seenEntries += 1
-                    continue
-                }
-                try await consume(url, values: values)
+            try await consume(url, values: values)
+            if seenEntries % 200 == 0 {
+                await Task.yield()
             }
         }
 
@@ -263,7 +235,6 @@ public enum LibraryScanner {
         if !cancelled, errors == 0 {
             let result = try await store.removeMissing(
                 seen: seen,
-                includesSubfolders: includeSubfolders,
                 confirmed: confirmedRemovals
             )
             removed = result.removed

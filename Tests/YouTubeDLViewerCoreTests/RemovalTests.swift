@@ -35,9 +35,9 @@ final class RemovalTests: XCTestCase {
         }
 
         @discardableResult
-        func scan(subfolders: Bool = true, confirmed: Int = 0) async throws -> ScanSummary {
+        func scan(confirmed: Int = 0) async throws -> ScanSummary {
             try await LibraryScanner.scan(
-                root: archive, includeSubfolders: subfolders, confirmedRemovals: confirmed,
+                root: archive, confirmedRemovals: confirmed,
                 store: store, session: ScanSession(), progress: { _ in }
             )
         }
@@ -131,7 +131,7 @@ final class RemovalTests: XCTestCase {
             baseURL: base, token: "test-token", database: try XCTUnwrap(catalog.libraries.first?.database)
         )
         func rescan(_ confirmed: Int? = nil) async throws -> IndexScanStatus {
-            _ = try await client.startRescan(includeSubfolders: true, confirmedRemovals: confirmed)
+            _ = try await client.startRescan(confirmedRemovals: confirmed)
             for _ in 0..<100 {
                 let status = try await client.rescanStatus()
                 if !status.running { return status }
@@ -194,65 +194,35 @@ final class RemovalTests: XCTestCase {
             }
             XCTFail(what)
         }
-        let fresh = try await client.info()
-        XCTAssertEqual(fresh.includeSubfolders, true)
-        // The setting is the server's, so the scheduled rescans leave subfolders out too.
-        try await client.setIncludeSubfolders(false)
-        _ = try await client.startRescan()
+        // An older app can still turn subfolders off, and that no longer does anything.
+        let route = try "/v1/libraries/\(XCTUnwrap(catalog.libraries.first?.database))"
+        for (method, path) in [("PUT", "rescan/settings"), ("POST", "rescan")] {
+            _ = try await IndexHTTP.send(
+                baseURL: base, token: "test-token", method: method, path: "\(route)/\(path)",
+                body: Data(#"{"includeSubfolders":false}"#.utf8)
+            )
+        }
         try await wait("The first rescan did not finish.") { $0.summary != nil }
         let before = try await client.indexRevision()
-        XCTAssertEqual(before.videoCount, 14)
+        XCTAssertEqual(before.videoCount, 15)
 
         await server.rescanOnSchedule(every: 3_600)
         try library.write("Early.mp4")
         try await Task.sleep(nanoseconds: 300_000_000)
         let early = try await client.count()
-        XCTAssertEqual(early, 14, "The last rescan was just now.")
+        XCTAssertEqual(early, 15, "The last rescan was just now.")
 
         await server.rescanOnSchedule(every: 0.2)
-        try await wait("The new video did not arrive.") { _ in try await client.count() == 15 }
+        try await wait("The new video did not arrive.") { _ in try await client.count() == 16 }
         let after = try await client.indexRevision()
         XCTAssertTrue(after.hasOtherVideos(than: before))
         XCTAssertTrue(after.hasOtherList(than: before))
         XCTAssertFalse(after.hasOtherList(than: after))
 
-        // An older app sends its own setting. That does not change what the server does next.
-        _ = try await client.startRescan(includeSubfolders: true)
-        try await wait("The subfolder was not read.") { _ in try await client.count() == 16 }
-        let saved = try await client.info()
-        XCTAssertEqual(saved.includeSubfolders, false)
-        try library.write("Sub/Later.mp4")
-        try library.write("Late.mp4")
-        try await wait("The second new video did not arrive.") { _ in try await client.count() >= 17 }
-        let scheduled = try await client.count()
-        XCTAssertEqual(scheduled, 17)
-
         for index in 0..<12 { try library.remove("Clip \(index).mp4") }
         try await wait("The missing videos were not noticed.") { $0.summary?.withheld == 12 }
         let kept = try await client.count()
-        XCTAssertEqual(kept, 17)
-    }
-
-    func testAScanWithoutSubfoldersLeavesTheirVideos() async throws {
-        let library = try Library()
-        defer { library.destroy() }
-        for (index, name) in ["Top.mp4", "Gone.mp4", "Sub/Deep.mp4", "Moves.mp4"].enumerated() {
-            try library.write(name, bytes: 70_000 + index)
-        }
-        try await library.scan()
-        try await library.startWatching("Sub/Deep.mp4")
-        try await library.startWatching("Moves.mp4")
-        try library.remove("Gone.mp4")
-        try library.move("Moves.mp4", to: "Sub/Moved.mp4")
-
-        let top = try await library.scan(subfolders: false)
-        XCTAssertEqual(top.removed, 1)
-        assertKept(try await library.detail("Sub/Deep.mp4"))
-        try await library.scan()
-        assertKept(try await library.detail("Sub/Deep.mp4"))
-        assertKept(try await library.detail("Sub/Moved.mp4"))
-        let count = try await library.store.count()
-        XCTAssertEqual(count, 3)
+        XCTAssertEqual(kept, 16)
     }
 
     func testARenamedVideoKeepsItsProgress() async throws {

@@ -113,7 +113,7 @@ final class LibraryFlowUITests: XCTestCase {
             app.buttons["Close"].tap()
         }
         app.buttons["Settings"].firstMatch.tap()
-        XCTAssertTrue(app.staticTexts["Include subfolders"].waitForExistence(timeout: 3), app.debugDescription)
+        XCTAssertTrue(app.buttons["Save Index Server"].waitForExistence(timeout: 3), app.debugDescription)
         attach(app, name: "07-settings")
         app.buttons["Done"].tap()
     }

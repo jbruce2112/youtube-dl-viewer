@@ -9,11 +9,6 @@ struct SettingsScreen: View {
     var body: some View {
         Form {
             Section {
-                Toggle("Include subfolders", isOn: Binding(
-                    get: { model.includeSubfolders ?? true },
-                    set: { model.setIncludeSubfolders($0) }
-                ))
-                .disabled(model.includeSubfolders == nil)
                 if model.isScanning {
                     Text(model.statusLine)
                         .font(.callout)
@@ -26,7 +21,7 @@ struct SettingsScreen: View {
             } header: {
                 Text("Archive")
             } footer: {
-                Text("Rescan reads filenames and file headers. It does not play the videos or delete files. Include subfolders is kept on the index server for every app and applies from the next rescan.")
+                Text("Rescan reads filenames and file headers. It does not play the videos or delete files.")
             }
 
             Section {
