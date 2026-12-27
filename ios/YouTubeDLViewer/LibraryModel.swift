@@ -76,6 +76,8 @@ final class LibraryModel {
     var serverKeyConfigured = false
     var collections: [VideoCollection] = []
     var collectionTag: String?
+    /// Files with sound and no picture. They have a music note where the others have a film frame.
+    var soundOnlyVideos: Set<Int64> = []
     var groupingCompleted = 0
     var groupingTotal = 0
     var groupingRunning = false
@@ -83,6 +85,7 @@ final class LibraryModel {
     var groupingDetail: String?
     var showSettings = false
     var showCollections = false
+    var showLibraryStatus = false
     var playerExpanded = false
     var playingVideoID: Int64?
     var didStart = false
@@ -90,7 +93,7 @@ final class LibraryModel {
 
     let player = LibraryPlayer()
 
-    private var store: RemoteIndex?
+    private(set) var store: RemoteIndex?
     private var scanGeneration = 0
     private var scanSession: ScanSession?
     private var libraryToken = 0
@@ -872,6 +875,7 @@ final class LibraryModel {
             lastScan = nil
             collections = []
             collectionTag = nil
+            soundOnlyVideos = []
             startupSnapshot = nil
             startupDatabasePath = nil
         }

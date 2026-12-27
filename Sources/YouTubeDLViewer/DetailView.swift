@@ -157,9 +157,10 @@ struct DetailView: View {
 
                 actionRow(detail)
 
-                if !tagCapsules(detail).isEmpty {
+                let capsules = detail.tagCapsules(in: model.collections)
+                if !capsules.isEmpty {
                     WrappingHStack(spacing: 6, lineSpacing: 6) {
-                        ForEach(tagCapsules(detail)) { capsule in
+                        ForEach(capsules) { capsule in
                             if let tag = capsule.collectionTag {
                                 Button {
                                     model.favoritesOnly = false
@@ -349,29 +350,6 @@ struct DetailView: View {
         }
     }
 
-    private func tagCapsules(_ detail: VideoDetail) -> [TagCapsule] {
-        var seen = Set<String>()
-        var capsules: [TagCapsule] = []
-        for subject in detail.subjects {
-            guard seen.insert(subject.tag).inserted else { continue }
-            let listed = model.collections.contains { $0.tag == subject.tag }
-            capsules.append(TagCapsule(
-                id: subject.tag,
-                title: subject.name,
-                collectionTag: listed ? subject.tag : nil
-            ))
-        }
-        for name in detail.tags {
-            let key = TopicTags.normalize(name)?.key ?? name.lowercased()
-            guard seen.insert(key).inserted else { continue }
-            let match = model.collections.first {
-                $0.tag == key || $0.name.compare(name, options: [.caseInsensitive, .diacriticInsensitive]) == .orderedSame
-            }
-            capsules.append(TagCapsule(id: "tag-\(key)", title: name, collectionTag: match?.tag))
-        }
-        return capsules
-    }
-
     /// The player scrubber already shows position while this video is on screen.
     private func showsSavedProgress(_ detail: VideoDetail) -> Bool {
         guard detail.watchStatus != .unwatched, detail.progressFraction != nil else { return false }
@@ -456,13 +434,6 @@ private struct PlayerResizeHandle: View {
             height = PlayerChrome.defaultHeight
         }
     }
-}
-
-private struct TagCapsule: Identifiable {
-    var id: String
-    var title: String
-    /// Set when this name is a collection the sidebar lists.
-    var collectionTag: String?
 }
 
 /// One row of buttons that wraps when the detail column is narrow.

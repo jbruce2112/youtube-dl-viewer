@@ -60,6 +60,9 @@ struct LibraryScreen: View {
         .onChange(of: model.favoritesOnly) { _, _ in model.favoritesChanged() }
         .onChange(of: model.recentOnly) { _, _ in model.recentChanged() }
         .toolbar { toolbar }
+        .sheet(isPresented: $model.showLibraryStatus) {
+            LibraryStatusScreen(model: model)
+        }
     }
 
     private var recentEmpty: Bool {
@@ -177,6 +180,7 @@ struct LibraryScreen: View {
                     }
                 }
                 Divider()
+                Button("Library Status") { model.showLibraryStatus = true }
                 if model.isScanning {
                     Button("Stop Scan") { model.stopScan() }
                 } else {
