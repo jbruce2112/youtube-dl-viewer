@@ -87,7 +87,7 @@ final class PlayerPictureUITests: XCTestCase {
     private func launch() throws -> XCUIApplication {
         let (url, token) = try TestServer.address()
         let app = XCUIApplication()
-        app.launchArguments = ["-indexServerURL", url, "-indexServerToken", token, "-favoritesOnly", "NO"]
+        app.launchArguments = ["-indexServerURL", url, "-indexServerToken", token, "-favoritesOnly", "NO", "-libraryLayout", "grid"]
         app.launch()
         XCTAssertTrue(app.buttons[h264].waitForExistence(timeout: 20), app.debugDescription)
         return app

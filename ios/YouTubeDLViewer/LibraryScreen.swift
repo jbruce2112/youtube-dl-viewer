@@ -42,7 +42,7 @@ struct LibraryScreen: View {
                 }
             }
         }
-        .navigationTitle(model.folderTitle)
+        .navigationTitle(title)
         .navigationSubtitle(model.statusLine)
         .searchable(
             text: $model.searchText,
@@ -59,10 +59,27 @@ struct LibraryScreen: View {
         .onChange(of: model.watchFilter) { _, _ in model.watchFilterChanged() }
         .onChange(of: model.favoritesOnly) { _, _ in model.favoritesChanged() }
         .onChange(of: model.recentOnly) { _, _ in model.recentChanged() }
-        .toolbar { toolbar }
+        .toolbar {
+            if model.isChoosing {
+                choosingToolbar
+            } else {
+                toolbar
+            }
+        }
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            if model.isChoosing {
+                ChoosingBar(model: model)
+            }
+        }
         .sheet(isPresented: $model.showLibraryStatus) {
             LibraryStatusScreen(model: model)
         }
+    }
+
+    private var title: String {
+        guard model.isChoosing else { return model.folderTitle }
+        let count = model.chosenRows.count
+        return count == 0 ? "Select Videos" : "\(Format.decimal(Int64(count))) Selected"
     }
 
     private var recentEmpty: Bool {
@@ -117,6 +134,20 @@ struct LibraryScreen: View {
     }
 
     @ToolbarContentBuilder
+    private var choosingToolbar: some ToolbarContent {
+        let allChosen = !model.rows.isEmpty && model.chosenRows.count == model.rows.count
+        ToolbarItem(placement: .topBarLeading) {
+            Button(allChosen ? "Deselect All" : "Select All") {
+                if allChosen { model.chooseNone() } else { model.chooseAll() }
+            }
+            .disabled(model.rows.isEmpty)
+        }
+        ToolbarItem(placement: .topBarTrailing) {
+            Button("Done") { model.stopChoosing() }
+        }
+    }
+
+    @ToolbarContentBuilder
     private var toolbar: some ToolbarContent {
         if showsCollectionsButton {
             ToolbarItem(placement: .topBarLeading) {
@@ -147,6 +178,8 @@ struct LibraryScreen: View {
             .accessibilityLabel(model.layout == .grid ? "Show List" : "Show Grid")
 
             Menu {
+                Button("Select Videos", systemImage: "checkmark.circle") { model.startChoosing() }
+                    .disabled(model.rows.isEmpty)
                 Button {
                     model.toggleFavorites()
                 } label: {
@@ -213,7 +246,7 @@ private struct VideoCard: View {
 
     var body: some View {
         Button {
-            model.selectedID = row.id
+            model.tap(row.id)
         } label: {
             VStack(alignment: .leading, spacing: 8) {
                 ZStack(alignment: .bottomLeading) {
@@ -260,9 +293,15 @@ private struct VideoCard: View {
                 .aspectRatio(16 / 9, contentMode: .fit)
                 .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
                 .overlay {
-                    if model.selectedID == row.id {
+                    if model.isChoosing ? model.isChosen(row.id) : model.selectedID == row.id {
                         RoundedRectangle(cornerRadius: 12, style: .continuous)
-                            .strokeBorder(Color.accentColor, lineWidth: 2)
+                            .strokeBorder(Color.accentColor, lineWidth: model.isChoosing ? 3 : 2)
+                    }
+                }
+                .overlay(alignment: .bottomLeading) {
+                    if model.isChoosing {
+                        ChoiceMark(chosen: model.isChosen(row.id))
+                            .padding(8)
                     }
                 }
 
@@ -278,7 +317,10 @@ private struct VideoCard: View {
             }
         }
         .buttonStyle(.plain)
-        .contextMenu { actions }
+        .contextMenu {
+            if !model.isChoosing { actions }
+        }
+        .accessibilityAddTraits(model.isChosen(row.id) ? .isSelected : [])
         .accessibilityLabel(row.title)
         .accessibilityHint(subtitle)
     }
@@ -318,9 +360,12 @@ private struct VideoRow: View {
 
     var body: some View {
         Button {
-            model.selectedID = row.id
+            model.tap(row.id)
         } label: {
             HStack(spacing: 12) {
+                if model.isChoosing {
+                    ChoiceMark(chosen: model.isChosen(row.id))
+                }
                 VideoThumbnail(model: model, videoID: row.id, path: row.thumbnailPath, width: 112)
                     .frame(width: 112, height: 63)
                     .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
@@ -357,47 +402,100 @@ private struct VideoRow: View {
             }
         }
         .buttonStyle(.plain)
-        .listRowBackground(model.selectedID == row.id ? Color.accentColor.opacity(0.12) : Color.clear)
+        .accessibilityAddTraits(model.isChosen(row.id) ? .isSelected : [])
+        .listRowBackground((model.isChoosing ? model.isChosen(row.id) : model.selectedID == row.id) ? Color.accentColor.opacity(0.12) : Color.clear)
         .swipeActions(edge: .leading, allowsFullSwipe: true) {
-            Button {
-                model.play(id: row.id, fromStart: false)
-            } label: {
-                Label(row.resumePosition > 0 ? "Resume" : "Play", systemImage: "play.fill")
+            if !model.isChoosing {
+                Button {
+                    model.play(id: row.id, fromStart: false)
+                } label: {
+                    Label(row.resumePosition > 0 ? "Resume" : "Play", systemImage: "play.fill")
+                }
+                .tint(.accentColor)
             }
-            .tint(.accentColor)
         }
         .swipeActions(edge: .trailing, allowsFullSwipe: true) {
-            Button {
-                model.mark(ids: [row.id], watched: row.watchStatus != .watched)
-            } label: {
-                Label(row.watchStatus == .watched ? "Unwatched" : "Watched", systemImage: "checkmark")
+            if !model.isChoosing {
+                Button {
+                    model.mark(ids: [row.id], watched: row.watchStatus != .watched)
+                } label: {
+                    Label(row.watchStatus == .watched ? "Unwatched" : "Watched", systemImage: "checkmark")
+                }
+                .tint(row.watchStatus == .watched ? .gray : .green)
+                Button {
+                    model.setFavorite(ids: [row.id], isFavorite: !row.isFavorite)
+                } label: {
+                    Label(row.isFavorite ? "Unfavorite" : "Favorite", systemImage: row.isFavorite ? "heart.slash" : "heart")
+                }
+                .tint(.red)
             }
-            .tint(row.watchStatus == .watched ? .gray : .green)
-            Button {
-                model.setFavorite(ids: [row.id], isFavorite: !row.isFavorite)
-            } label: {
-                Label(row.isFavorite ? "Unfavorite" : "Favorite", systemImage: row.isFavorite ? "heart.slash" : "heart")
-            }
-            .tint(.red)
         }
         .contextMenu {
-            Button(row.resumePosition > 0 ? "Resume" : "Play", systemImage: "play.fill") {
-                model.play(id: row.id, fromStart: false)
-            }
-            if row.resumePosition > 0 {
-                Button("Play from Start", systemImage: "gobackward") {
-                    model.play(id: row.id, fromStart: true)
+            if !model.isChoosing {
+                Button(row.resumePosition > 0 ? "Resume" : "Play", systemImage: "play.fill") {
+                    model.play(id: row.id, fromStart: false)
+                }
+                if row.resumePosition > 0 {
+                    Button("Play from Start", systemImage: "gobackward") {
+                        model.play(id: row.id, fromStart: true)
+                    }
+                }
+                Button(row.watchStatus == .watched ? "Mark as Unwatched" : "Mark as Watched", systemImage: "checkmark") {
+                    model.mark(ids: [row.id], watched: row.watchStatus != .watched)
+                }
+                Button(row.isFavorite ? "Unfavorite" : "Favorite", systemImage: row.isFavorite ? "heart.slash" : "heart") {
+                    model.setFavorite(ids: [row.id], isFavorite: !row.isFavorite)
+                }
+                if let url = model.webpageURL(for: row) {
+                    Button("Source Video", systemImage: "safari") { openURL(url) }
                 }
             }
-            Button(row.watchStatus == .watched ? "Mark as Unwatched" : "Mark as Watched", systemImage: "checkmark") {
-                model.mark(ids: [row.id], watched: row.watchStatus != .watched)
-            }
-            Button(row.isFavorite ? "Unfavorite" : "Favorite", systemImage: row.isFavorite ? "heart.slash" : "heart") {
-                model.setFavorite(ids: [row.id], isFavorite: !row.isFavorite)
-            }
-            if let url = model.webpageURL(for: row) {
-                Button("Source Video", systemImage: "safari") { openURL(url) }
+        }
+    }
+}
+
+/// The circle that shows whether a video is picked.
+private struct ChoiceMark: View {
+    var chosen: Bool
+
+    var body: some View {
+        Image(systemName: chosen ? "checkmark.circle.fill" : "circle")
+            .symbolRenderingMode(.palette)
+            .foregroundStyle(.white, chosen ? Color.accentColor : Color.white)
+            .background(chosen ? Color.clear : Color.black.opacity(0.35), in: Circle())
+            .font(.title2)
+            .accessibilityHidden(true)
+    }
+}
+
+/// What can be done to the picked videos. The server makes each change.
+private struct ChoosingBar: View {
+    var model: LibraryModel
+
+    var body: some View {
+        let chosen = model.chosenRows
+        let allFavorited = !chosen.isEmpty && chosen.allSatisfy(\.isFavorite)
+        HStack(spacing: 0) {
+            action("Watched", "checkmark.circle") { model.markChosen(watched: true) }
+            action("Unwatched", "circle.dashed") { model.markChosen(watched: false) }
+            action(allFavorited ? "Unfavorite" : "Favorite", allFavorited ? "heart.slash" : "heart") {
+                model.setChosenFavorite(!allFavorited)
             }
         }
+        .disabled(chosen.isEmpty || !model.indexConnected)
+        .padding(.vertical, 6)
+        .background(.bar)
+    }
+
+    private func action(_ title: String, _ symbol: String, perform: @escaping () -> Void) -> some View {
+        Button(action: perform) {
+            VStack(spacing: 4) {
+                Image(systemName: symbol).font(.title3)
+                Text(title).font(.caption)
+            }
+            .frame(maxWidth: .infinity, minHeight: 44)
+        }
+        .accessibilityLabel(title)
+        .accessibilityIdentifier("chosen-\(title.lowercased())")
     }
 }
