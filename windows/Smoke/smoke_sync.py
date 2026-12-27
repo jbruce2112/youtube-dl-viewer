@@ -86,7 +86,7 @@ def use(app, window, stub):
     shot("9-new-video")
 
     stub.library.missing = 12
-    check("an older server gets this PC's subfolder setting", rescan() == {"includeSubfolders": True})
+    check("a rescan includes subfolders", rescan() == {"includeSubfolders": True})
     check("it asks about missing videos", wait(lambda: element("12 Videos Are Missing", "Text")) is not None)
     time.sleep(1)
     shot("10-missing")
@@ -95,19 +95,14 @@ def use(app, window, stub):
     time.sleep(2)
     check("keeping them sends nothing", not stub.asked("POST", "/rescan", started) and stub.library.missing == 12)
 
-    stub.library.subfolders = False
-    started = time.time()
-    come_back()
-    wait(lambda: stub.asked("GET", "/info", started))
-    time.sleep(2)
-    check("a server that keeps the setting is not sent one", rescan() == {})
+    rescan()
     remove = wait(lambda: element("Remove from Library", "Button"))
     started = time.time()
     if check("it asks again", remove is not None):
         time.sleep(1)
         press(remove)
     sent = wait(lambda: stub.asked("POST", "/rescan", started))
-    check("removing sends their number", bool(sent) and json.loads(sent[0]["body"]) == {"confirmedRemovals": 12})
+    check("removing sends their number", bool(sent) and json.loads(sent[0]["body"]) == {"includeSubfolders": True, "confirmedRemovals": 12})
     check("the app is still running", app.poll() is None)
 
 

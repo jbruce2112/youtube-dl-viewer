@@ -8,10 +8,6 @@ public sealed partial class MainPage
 {
     private bool _askingAboutMissing;
 
-    private string SubfolderNote => _session.ServerKeepsSubfolders
-        ? "Kept on the index server for every app. Applies from the next rescan."
-        : "Applies the next time you rescan.";
-
     private void Window_Activated(object sender, WindowActivatedEventArgs args)
     {
         if (args.WindowActivationState != WindowActivationState.Deactivated)

@@ -25,16 +25,8 @@ public sealed partial class LibrarySession
     private int _wait;
     private (string Url, string Token, string? Database, string? Video)? _waitingFor;
 
-    private bool? _serverSubfolders;
-    private Task _subfolderSave = Task.CompletedTask;
-
     /// <summary>Videos the last rescan found missing and kept. The window asks whether to remove them.</summary>
     public int? MissingVideos { get; private set; }
-
-    /// <summary>The server keeps "Include subfolders" for every app. An older server gets this PC's choice with each rescan.</summary>
-    public bool ServerKeepsSubfolders => _serverSubfolders != null;
-
-    public bool IncludeSubfolders => _serverSubfolders ?? _settings.IncludeSubfolders;
 
     /// <summary>The window came to the front. Someone who comes back does not wait for the next check.</summary>
     public void WindowActivated()
@@ -50,42 +42,6 @@ public sealed partial class LibrarySession
         }
 
         CheckForChanges();
-    }
-
-    public void SetIncludeSubfolders(bool included)
-    {
-        if (included == IncludeSubfolders)
-        {
-            return;
-        }
-
-        if (_serverSubfolders is not { } previous || _store is not { } store)
-        {
-            _settings.IncludeSubfolders = included;
-            _settings.Save();
-            return;
-        }
-
-        _serverSubfolders = included;
-        var library = _library;
-        _subfolderSave = Save(_subfolderSave);
-
-        async Task Save(Task earlier)
-        {
-            await earlier;
-            try
-            {
-                await store.SetIncludeSubfolders(included);
-            }
-            catch (StoreError ex)
-            {
-                if (library == _library)
-                {
-                    _serverSubfolders = previous;
-                    ErrorMessage = ex.Message;
-                }
-            }
-        }
     }
 
     public void KeepMissingVideos() => MissingVideos = null;
@@ -147,7 +103,6 @@ public sealed partial class LibrarySession
             return;
         }
 
-        _serverSubfolders = info.IncludeSubfolders;
         _lastScan = info.Scan.FinishedAt;
         var newVideos = info.Revision.HasOtherVideos(videos);
         if (!newVideos && _listedRevision is { } listed && !info.Revision.HasOtherList(listed))

@@ -31,7 +31,6 @@ class Library:
             self.videos[index] = self.video(index, f"Filler {index:03}", "alpha.mp4", now - 1000 * index)
         self.videos[2].update(watchStatus="inProgress", watchPosition=30)
         self.stamps = {"watch": 0, "favorite": 0, "view": 0}
-        self.subfolders = None  # An older server does not know this setting.
         self.missing = 0  # Videos that a rescan finds missing and keeps.
         self.delay = 0
         self.log = []
@@ -47,8 +46,7 @@ class Library:
 
     def info(self):
         videos = self.videos.values()
-        setting = {} if self.subfolders is None else {"includeSubfolders": self.subfolders}
-        return setting | {
+        return {
             "archivePath": "/archive", "database": DATABASE, "keyConfigured": False,
             "revision": {
                 "videoCount": len(videos), "favoriteCount": sum(v["isFavorite"] for v in videos),

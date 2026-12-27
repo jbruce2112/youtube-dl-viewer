@@ -530,8 +530,7 @@ public sealed partial class LibrarySession : INotifyPropertyChanged
         Announce();
         try
         {
-            await _subfolderSave;
-            var status = await store.StartRescan(ServerKeepsSubfolders ? null : IncludeSubfolders, confirmedRemovals);
+            var status = await store.StartRescan(confirmedRemovals);
             while (generation == _scanGeneration && status.Running)
             {
                 await Task.Delay(400);

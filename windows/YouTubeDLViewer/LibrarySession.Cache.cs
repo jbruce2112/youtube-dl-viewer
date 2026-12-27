@@ -153,7 +153,6 @@ public sealed partial class LibrarySession
         _scanGeneration++;
         _groupGeneration++;
         _videosRevision = null;
-        _serverSubfolders = info.IncludeSubfolders;
         MissingVideos = null;
         IsScanning = false;
         GroupingRunning = false;

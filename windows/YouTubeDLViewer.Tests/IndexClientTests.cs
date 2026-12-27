@@ -78,41 +78,20 @@ public class IndexClientTests
     }
 
     [Fact]
-    public async Task ARescanSendsOnlyWhatTheServerNeeds()
+    public async Task ARescanIncludesSubfoldersAndTheConfirmedNumber()
     {
-        var (url, asked, listener) = Serve(request => (200, request.EndsWith("/settings")
-            ? """{"ok":true}"""
-            : """
+        var (url, asked, listener) = Serve(_ => (200, """
               {"running":false,"summary":{"videosFound":5,"updated":0,"unchanged":5,"removed":0,"ioErrors":0,
                "pruned":false,"cancelled":false,"withheld":12}}
               """));
         using (listener)
         {
             var index = new RemoteIndex(url, "token", "a.sqlite");
-            var status = await index.StartRescan(false);
+            var status = await index.StartRescan();
             Assert.True(status.Summary?.CanConfirmRemoval);
-            await index.StartRescan(null, status.Summary?.Withheld);
-            await index.SetIncludeSubfolders(true);
-            Assert.Equal("""POST /v1/libraries/a.sqlite/rescan {"includeSubfolders":false}""", asked[0]);
-            Assert.Equal("""POST /v1/libraries/a.sqlite/rescan {"confirmedRemovals":12}""", asked[1]);
-            Assert.Equal("""PUT /v1/libraries/a.sqlite/rescan/settings {"includeSubfolders":true}""", asked[2]);
-        }
-    }
-
-    [Theory]
-    [InlineData("", null)]
-    [InlineData(""","includeSubfolders":false""", false)]
-    public async Task AnOlderServerDoesNotKeepTheSubfolderSetting(string setting, bool? expected)
-    {
-        var body = """
-            {"archivePath":"/archive","database":"a.sqlite","keyConfigured":false,"scan":{},"revision":{"videoCount":1,
-             "favoriteCount":0,"recentCount":0,"newestIndexedAt":1,"newestWatchUpdate":0,"newestFavoriteUpdate":0,
-             "newestRecentView":0,"newestAssignment":0,"newestTagFetch":0}
-            """ + setting + "}";
-        var (url, _, listener) = Serve(_ => (200, body));
-        using (listener)
-        {
-            Assert.Equal(expected, (await new RemoteIndex(url, "token", "a.sqlite").Info()).IncludeSubfolders);
+            await index.StartRescan(status.Summary?.Withheld);
+            Assert.Equal("""POST /v1/libraries/a.sqlite/rescan {"includeSubfolders":true}""", asked[0]);
+            Assert.Equal("""POST /v1/libraries/a.sqlite/rescan {"includeSubfolders":true,"confirmedRemovals":12}""", asked[1]);
         }
     }
 
