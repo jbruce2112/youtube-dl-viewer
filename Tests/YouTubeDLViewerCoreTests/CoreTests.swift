@@ -1355,6 +1355,28 @@ final class SubjectGroupingTests: XCTestCase {
         XCTAssertEqual(SubjectGrouping.finishedNote(assigned: 40, total: 40, deferred: 0), "Subjects saved.")
     }
 
+    func testOnlyAFullyGroupedLibraryCountsAsComplete() throws {
+        func isComplete(assigned: Int, deferred: Int) throws -> Bool {
+            let note = try XCTUnwrap(SubjectGrouping.finishedNote(assigned: assigned, total: 40, deferred: deferred))
+            return SubjectGrouping.isComplete(note: note)
+        }
+        XCTAssertTrue(try isComplete(assigned: 40, deferred: 0))
+        XCTAssertFalse(try isComplete(assigned: 40, deferred: 1))
+        XCTAssertFalse(try isComplete(assigned: 10, deferred: 0))
+        XCTAssertFalse(SubjectGrouping.isComplete(note: "The xAI API key was rejected. Check it on the index server."))
+    }
+
+    func testServerThumbnailCaptionReportsProblems() {
+        func status(failed: Int, note: String?) -> FrameSnapshotStatus {
+            FrameSnapshotStatus(
+                running: false, completed: 3, total: 3, made: 3, failed: failed, note: note, ready: [], newest: 0
+            )
+        }
+        XCTAssertFalse(status(failed: 0, note: nil).hasProblem)
+        XCTAssertTrue(status(failed: 1, note: nil).hasProblem)
+        XCTAssertTrue(status(failed: 0, note: "Install ffmpeg.").hasProblem)
+    }
+
     func testSubjectQueueWaitsForYouTubeTagsAndKeepsTheAssignment() async throws {
         let harness = try TestHarness()
         defer { harness.destroy() }

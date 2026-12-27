@@ -53,6 +53,9 @@ public struct FrameSnapshotStatus: Codable, Equatable, Sendable {
         self.soundOnly = soundOnly
     }
 
+    /// True when the idle caption reports something that went wrong.
+    public var hasProblem: Bool { note != nil || failed > 0 }
+
     /// One line for the sidebar once the server is idle, or nil when it has made nothing and nothing went wrong.
     public var idleCaption: String? {
         if let note { return note }

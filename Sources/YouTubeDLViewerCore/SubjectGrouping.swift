@@ -140,6 +140,11 @@ public enum SubjectGrouping {
         return "Subjects saved for videos whose YouTube tags are in.\(retry) The rest are grouped after their tags arrive."
     }
 
+    /// Whether a note from the server says every video has subjects. Any wording this build does not know counts as unfinished.
+    public static func isComplete(note: String) -> Bool {
+        note == finishedNote(assigned: 1, total: 1, deferred: 0)
+    }
+
     private static func userPrompt(videos: [SubjectCandidate], existingSubjects: [String]) -> String {
         var lines: [String] = ["Existing subjects:"]
         let names = existingSubjects

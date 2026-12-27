@@ -732,111 +732,156 @@ private struct SidebarCollectionList: View {
     }
 }
 
-private struct SidebarFetchFooter: View {
-    @Bindable var model: LibraryModel
+/// A job that is running, or that ended with something to report, gets its own row.
+/// Finished jobs share one line, which opens to show their notes and buttons.
+struct SidebarFetchFooter: View {
+    var model: LibraryModel
+    @State private var showsFinished = false
 
     var body: some View {
-        if showsFooter {
-            footer
+        let jobs = self.jobs
+        let open = jobs.filter { !$0.isFinished }
+        let finished = jobs.filter(\.isFinished)
+        if !jobs.isEmpty {
+            VStack(alignment: .leading, spacing: 6) {
+                ForEach(open) { SidebarJobRow(job: $0) }
+                if !finished.isEmpty {
+                    finishedLine(isEverything: open.isEmpty)
+                    if showsFinished {
+                        ForEach(finished) { SidebarJobRow(job: $0) }
+                    }
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(10)
         }
     }
 
-    private var showsFooter: Bool {
-        model.tagFetchRunning || model.tagFetchNote != nil
-            || model.commentFetchRunning || model.commentFetchNote != nil
-            || model.thumbnailFetchRunning || model.thumbnailFetchNote != nil
-            || model.frameRunning || model.frameNote != nil
-            || model.groupingRunning || model.groupingNote != nil
-            || (model.folderURL != nil && !model.serverKeyConfigured)
+    private func finishedLine(isEverything: Bool) -> some View {
+        Button {
+            showsFinished.toggle()
+        } label: {
+            HStack(spacing: 5) {
+                Image(systemName: "checkmark.circle")
+                Text(isEverything ? "Everything is up to date" : "The rest is up to date")
+                    .lineLimit(1)
+                Spacer(minLength: 4)
+                Image(systemName: "chevron.right")
+                    .imageScale(.small)
+                    .rotationEffect(.degrees(showsFinished ? 90 : 0))
+            }
+            .font(.caption)
+            .foregroundStyle(.secondary)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help("Tags, comments, thumbnails, and subjects")
+        .accessibilityValue(showsFinished ? "Expanded" : "Collapsed")
     }
 
-    @ViewBuilder
-    private var footer: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            if model.tagFetchRunning {
-                ProgressView(value: Double(model.tagFetchCompleted), total: Double(max(model.tagFetchTotal, 1)))
-                Text("Fetching YouTube tags · \(model.tagFetchCompleted) of \(model.tagFetchTotal)")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                Button("Stop Fetch") { model.stopFetchingTags() }
-                    .buttonStyle(.borderless)
-            } else if let note = model.tagFetchNote {
-                Text(note)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                Button("Fetch YouTube Tags") { model.fetchTagsNow() }
-                    .buttonStyle(.borderless)
-                    .disabled(model.folderURL == nil || model.isScanning)
-            }
-            if model.commentFetchRunning {
-                ProgressView(value: Double(model.commentFetchCompleted), total: Double(max(model.commentFetchTotal, 1)))
-                Text("Fetching comments · \(model.commentFetchCompleted) of \(model.commentFetchTotal)")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                Button("Stop Fetch") { model.stopFetchingComments() }
-                    .buttonStyle(.borderless)
-            } else if let note = model.commentFetchNote {
-                Text(note)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                Button("Fetch Comments") { model.fetchCommentsNow() }
-                    .buttonStyle(.borderless)
-                    .disabled(model.folderURL == nil || model.isScanning)
-            }
-            if model.thumbnailFetchRunning {
-                ProgressView(value: Double(model.thumbnailFetchCompleted), total: Double(max(model.thumbnailFetchTotal, 1)))
-                Text("Fetching thumbnails · \(model.thumbnailFetchCompleted) of \(model.thumbnailFetchTotal)")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                Button("Stop Fetch") { model.stopFetchingThumbnails() }
-                    .buttonStyle(.borderless)
-            } else if let note = model.thumbnailFetchNote {
-                Text(note)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                Button("Fetch Thumbnails") { model.fetchThumbnailsNow() }
-                    .buttonStyle(.borderless)
-                    .disabled(model.folderURL == nil || model.isScanning)
-            }
-            if model.frameRunning {
-                ProgressView(value: Double(model.frameCompleted), total: Double(max(model.frameTotal, 1)))
-                Text("Server making thumbnails · \(model.frameCompleted) of \(model.frameTotal)")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            } else if let note = model.frameNote {
-                Text(note)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            }
-            if model.groupingRunning {
-                ProgressView(value: Double(model.groupingCompleted), total: Double(max(model.groupingTotal, 1)))
-                Text("Grouping subjects · \(model.groupingCompleted) of \(model.groupingTotal)")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                if let detail = model.groupingDetail {
-                    Text(detail)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
-                Button("Stop Grouping") { model.stopGroupingSubjects() }
-                    .buttonStyle(.borderless)
-            } else if let note = model.groupingNote {
-                Text(note)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                if model.serverKeyConfigured {
-                    Button("Group Subjects") { model.groupSubjectsNow() }
-                        .buttonStyle(.borderless)
-                        .disabled(model.folderURL == nil || model.isScanning)
-                }
-            } else if model.folderURL != nil && !model.serverKeyConfigured {
-                Text("Add an xAI API key on the index server to group videos by subject.")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            }
+    /// Jobs with nothing to say are left out.
+    private var jobs: [SidebarJob] {
+        let canStart = model.folderURL != nil && !model.isScanning
+        var jobs = [
+            SidebarJob(
+                id: "tags",
+                progress: model.tagFetchRunning
+                    ? .init(label: "Fetching YouTube tags", completed: model.tagFetchCompleted, total: model.tagFetchTotal) : nil,
+                note: model.tagFetchNote,
+                stop: .init(title: "Stop Fetch") { model.stopFetchingTags() },
+                start: .init(title: "Fetch YouTube Tags", isEnabled: canStart) { model.fetchTagsNow() }
+            ),
+            SidebarJob(
+                id: "comments",
+                progress: model.commentFetchRunning
+                    ? .init(label: "Fetching comments", completed: model.commentFetchCompleted, total: model.commentFetchTotal) : nil,
+                note: model.commentFetchNote,
+                stop: .init(title: "Stop Fetch") { model.stopFetchingComments() },
+                start: .init(title: "Fetch Comments", isEnabled: canStart) { model.fetchCommentsNow() }
+            ),
+            SidebarJob(
+                id: "thumbnails",
+                progress: model.thumbnailFetchRunning
+                    ? .init(label: "Fetching thumbnails", completed: model.thumbnailFetchCompleted, total: model.thumbnailFetchTotal) : nil,
+                note: model.thumbnailFetchNote,
+                stop: .init(title: "Stop Fetch") { model.stopFetchingThumbnails() },
+                start: .init(title: "Fetch Thumbnails", isEnabled: canStart) { model.fetchThumbnailsNow() }
+            ),
+            SidebarJob(
+                id: "frames",
+                progress: model.frameRunning
+                    ? .init(label: "Server making thumbnails", completed: model.frameCompleted, total: model.frameTotal) : nil,
+                note: model.frameNote
+            ),
+        ]
+        var grouping = SidebarJob(
+            id: "grouping",
+            progress: model.groupingRunning
+                ? .init(label: "Grouping subjects", completed: model.groupingCompleted, total: model.groupingTotal) : nil,
+            detail: model.groupingDetail,
+            note: model.groupingNote,
+            stop: .init(title: "Stop Grouping") { model.stopGroupingSubjects() }
+        )
+        if model.serverKeyConfigured {
+            grouping.start = .init(title: "Group Subjects", isEnabled: canStart) { model.groupSubjectsNow() }
+        } else if grouping.note == nil, model.folderURL != nil {
+            grouping.note = .attention("Add an xAI API key on the index server to group videos by subject.")
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(10)
+        jobs.append(grouping)
+        return jobs.filter { $0.progress != nil || $0.note != nil }
+    }
+}
+
+private struct SidebarJob: Identifiable {
+    struct Progress {
+        var label: String
+        var completed: Int
+        var total: Int
+    }
+
+    struct Action {
+        var title: String
+        var isEnabled = true
+        var run: () -> Void
+    }
+
+    var id: String
+    /// Nil when the job is not running.
+    var progress: Progress?
+    /// Shown under the progress while the job runs.
+    var detail: String?
+    var note: JobNote?
+    var stop: Action?
+    var start: Action?
+
+    var isFinished: Bool { progress == nil && note?.needsAttention == false }
+}
+
+private struct SidebarJobRow: View {
+    var job: SidebarJob
+
+    var body: some View {
+        if let progress = job.progress {
+            ProgressView(value: Double(progress.completed), total: Double(max(progress.total, 1)))
+            caption("\(progress.label) · \(progress.completed) of \(progress.total)")
+            if let detail = job.detail { caption(detail) }
+            if let stop = job.stop { button(stop) }
+        } else if let note = job.note {
+            caption(note.text)
+            if let start = job.start { button(start) }
+        }
+    }
+
+    private func caption(_ text: String) -> some View {
+        Text(text)
+            .font(.caption)
+            .foregroundStyle(.secondary)
+    }
+
+    private func button(_ action: SidebarJob.Action) -> some View {
+        Button(action.title, action: action.run)
+            .buttonStyle(.borderless)
+            .disabled(!action.isEnabled)
     }
 }
 

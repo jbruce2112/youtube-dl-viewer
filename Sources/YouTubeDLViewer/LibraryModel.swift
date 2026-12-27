@@ -38,27 +38,27 @@ final class LibraryModel {
     var tagFetchTotal = 0
     var tagFetchRetries = 0
     var tagFetchRunning = false
-    var tagFetchNote: String?
+    var tagFetchNote: JobNote?
     var groupingCompleted = 0
     var groupingTotal = 0
     var groupingRunning = false
-    var groupingNote: String?
+    var groupingNote: JobNote?
     var groupingDetail: String?
     var commentFetchCompleted = 0
     var commentFetchTotal = 0
     var commentFetchRetries = 0
     var commentFetchRunning = false
-    var commentFetchNote: String?
+    var commentFetchNote: JobNote?
     var commentFetchCurrentID: String?
     var thumbnailFetchCompleted = 0
     var thumbnailFetchTotal = 0
     var thumbnailFetchRetries = 0
     var thumbnailFetchRunning = false
-    var thumbnailFetchNote: String?
+    var thumbnailFetchNote: JobNote?
     var frameCompleted = 0
     var frameTotal = 0
     var frameRunning = false
-    var frameNote: String?
+    var frameNote: JobNote?
     /// Files the server found sound and no picture in.
     var soundOnlyVideos: Set<Int64> = []
     var availabilityCheckCompleted = 0
@@ -633,7 +633,7 @@ final class LibraryModel {
 
     func stopFetchingComments() {
         stopCommentFetch(suppress: true)
-        commentFetchNote = "Comment fetch stopped. Saved comments stay on the index server."
+        commentFetchNote = .attention("Comment fetch stopped. Saved comments stay on the index server.")
     }
 
     func dismissArchivedComments() {
@@ -661,12 +661,12 @@ final class LibraryModel {
 
     func stopFetchingTags() {
         stopTagFetch(suppress: true)
-        tagFetchNote = "Tag fetch stopped. Fetched tags stay on the index server."
+        tagFetchNote = .attention("Tag fetch stopped. Fetched tags stay on the index server.")
     }
 
     func stopFetchingThumbnails() {
         stopThumbnailFetch(suppress: true)
-        thumbnailFetchNote = "Thumbnail fetch stopped. Saved thumbnails stay on the index server."
+        thumbnailFetchNote = .attention("Thumbnail fetch stopped. Saved thumbnails stay on the index server.")
     }
 
     /// Nil when no library is open.
@@ -784,7 +784,7 @@ final class LibraryModel {
 
     func stopGroupingSubjects() {
         stopSubjectGrouping(suppress: true)
-        groupingNote = "Grouping stopped. Subjects already saved stay on the index server."
+        groupingNote = .attention("Grouping stopped. Subjects already saved stay on the index server.")
     }
 
     private func refreshCollections() async {
@@ -849,7 +849,7 @@ final class LibraryModel {
             }
         }
         guard TagFetcher.executable() != nil else {
-            commentFetchNote = "yt-dlp is not available, so comments were not fetched."
+            commentFetchNote = .attention("yt-dlp is not available, so comments were not fetched.")
             return
         }
         await performCommentPass(token: token)
@@ -860,14 +860,14 @@ final class LibraryModel {
         do {
             try await repairEmptyCommentFetchesIfNeeded(store: store)
         } catch {
-            commentFetchNote = error.localizedDescription
+            commentFetchNote = .attention(error.localizedDescription)
             return
         }
         var queue: [CommentFetchTarget]
         do {
             queue = try await commentWorklist(store: store)
         } catch {
-            commentFetchNote = error.localizedDescription
+            commentFetchNote = .attention(error.localizedDescription)
             return
         }
         guard !queue.isEmpty else {
@@ -946,9 +946,9 @@ final class LibraryModel {
         }
         if commentFetchRetries > 0 {
             let noun = commentFetchRetries == 1 ? "video" : "videos"
-            commentFetchNote = "Comments saved. \(commentFetchRetries) \(noun) will be tried again next time."
+            commentFetchNote = .attention("Comments saved. \(commentFetchRetries) \(noun) will be tried again next time.")
         } else if savedChange {
-            commentFetchNote = "Comments saved."
+            commentFetchNote = .done("Comments saved.")
         } else {
             commentFetchNote = nil
         }
@@ -1054,7 +1054,7 @@ final class LibraryModel {
             }
         }
         guard TagFetcher.executable() != nil else {
-            tagFetchNote = "yt-dlp is not available, so YouTube tags were not fetched."
+            tagFetchNote = .attention("yt-dlp is not available, so YouTube tags were not fetched.")
             return
         }
         await performTagPass(token: token, announce: true)
@@ -1068,7 +1068,7 @@ final class LibraryModel {
         do {
             queue = try await tagWorklist(store: store, includeFresh: announce)
         } catch {
-            if announce { tagFetchNote = error.localizedDescription }
+            if announce { tagFetchNote = .attention(error.localizedDescription) }
             return
         }
         guard !queue.isEmpty else {
@@ -1142,13 +1142,15 @@ final class LibraryModel {
         }
         if announce {
             if tagFetchRetries > 0 {
-                tagFetchNote = "YouTube tags saved. \(tagFetchRetries) \(tagFetchRetries == 1 ? "video" : "videos") will be tried again next time."
+                tagFetchNote = .attention("YouTube tags saved. \(tagFetchRetries) \(tagFetchRetries == 1 ? "video" : "videos") will be tried again next time.")
             } else if savedChange {
-                tagFetchNote = "YouTube tags saved."
+                tagFetchNote = .done("YouTube tags saved.")
             } else {
                 tagFetchNote = nil
             }
             if savedChange || tagFetchRetries > 0 { scheduleReload() }
+            // The server groups these videos as their tags arrive. Without this the sidebar keeps saying they are waiting.
+            if savedChange { startSubjectGrouping() }
         }
     }
 
@@ -1233,7 +1235,7 @@ final class LibraryModel {
             }
         }
         guard TagFetcher.executable() != nil else {
-            thumbnailFetchNote = "yt-dlp is not available, so thumbnails were not fetched."
+            thumbnailFetchNote = .attention("yt-dlp is not available, so thumbnails were not fetched.")
             return
         }
         await performThumbnailPass(token: token, announce: true)
@@ -1250,7 +1252,7 @@ final class LibraryModel {
             queue = work.targets
             adopted = work.adopted
         } catch {
-            if announce { thumbnailFetchNote = error.localizedDescription }
+            if announce { thumbnailFetchNote = .attention(error.localizedDescription) }
             return
         }
         for item in adopted {
@@ -1334,9 +1336,9 @@ final class LibraryModel {
         if announce {
             if thumbnailFetchRetries > 0 {
                 let noun = thumbnailFetchRetries == 1 ? "video" : "videos"
-                thumbnailFetchNote = "Thumbnails saved. \(thumbnailFetchRetries) \(noun) will be tried again next time."
+                thumbnailFetchNote = .attention("Thumbnails saved. \(thumbnailFetchRetries) \(noun) will be tried again next time.")
             } else if savedChange {
-                thumbnailFetchNote = "Thumbnails saved."
+                thumbnailFetchNote = .done("Thumbnails saved.")
             } else {
                 thumbnailFetchNote = nil
             }
@@ -1429,7 +1431,7 @@ final class LibraryModel {
                 frameCompleted = status.completed
                 frameTotal = status.total
                 frameRunning = status.running
-                frameNote = status.idleCaption
+                frameNote = status.idleCaption.map { JobNote(text: $0, needsAttention: status.hasProblem) }
                 let soundOnly = Set(status.soundOnly ?? [])
                 if soundOnlyVideos != soundOnly { soundOnlyVideos = soundOnly }
                 frameUnsaved += showServerFrames(status.ready)
@@ -1534,7 +1536,9 @@ final class LibraryModel {
                 groupingRunning = status.running
                 groupingCompleted = status.assigned
                 groupingTotal = status.total
-                groupingNote = status.note
+                groupingNote = status.note.map {
+                    JobNote(text: $0, needsAttention: !SubjectGrouping.isComplete(note: $0))
+                }
                 groupingDetail = status.detail
                 serverKeyConfigured = status.keyConfigured
                 if status.assigned != lastAssigned {
@@ -1548,7 +1552,7 @@ final class LibraryModel {
             }
         } catch {
             guard token == groupingToken else { return }
-            groupingNote = error.localizedDescription
+            groupingNote = .attention(error.localizedDescription)
             groupingDetail = nil
         }
     }
