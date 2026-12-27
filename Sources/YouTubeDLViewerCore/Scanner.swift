@@ -382,7 +382,8 @@ public enum LibraryScanner {
             viewCount: parsed?.viewCount,
             thumbnailPath: sidecars.thumbnailURL.flatMap { indexPath($0.path) },
             hasInfoJSON: parsed != nil,
-            metadataVersion: ContainerTags.metadataVersion
+            metadataVersion: ContainerTags.metadataVersion,
+            downloadedAt: parsed?.fetchedAt
         )
     }
 

@@ -5,8 +5,8 @@ import Foundation
 /// container's own length (Matroska Info or MP4 movie header). Only the file header is
 /// examined. Cluster and mdat payloads are skipped, not read.
 enum ContainerTags {
-    /// Bump this when header parsing changes so the next rescan rereads files already indexed.
-    static let metadataVersion = 2
+    /// Bump this when header or .info.json parsing changes so the next rescan rereads files already indexed.
+    static let metadataVersion = 3
 
     struct Value: Equatable, Sendable {
         var title: String?
