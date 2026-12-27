@@ -9,6 +9,10 @@ public struct StoreError: LocalizedError, Sendable {
     public var message: String
     public var errorDescription: String? { message }
 
+    public init(message: String) {
+        self.message = message
+    }
+
     /// The index server could not be reached at all, as opposed to refusing one request.
     static let serverUnavailable = StoreError(message: "The index server isn't available.")
     public var isServerUnavailable: Bool { message == Self.serverUnavailable.message }
