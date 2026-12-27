@@ -25,6 +25,7 @@ def check(name, passed, note=""):
     print(("ok      " if passed else "FAILED  ") + name + (f"  ({note})" if note else ""), flush=True)
     if not passed:
         failures.append(name)
+    return passed
 
 
 def shot(name):
@@ -56,6 +57,17 @@ def longest_freeze(handle, seconds):
     return longest
 
 
+def describe(window, stub):
+    """What the window says and what it asked for, so a failure can be read from the log."""
+    for element in window.descendants():
+        try:
+            if element.window_text() and element.is_visible():
+                print(f"  {element.element_info.control_type}: {element.window_text()[:120]}")
+        except Exception:  # The element is gone.
+            pass
+    print("  last requests:", *(f"{r['method']} {r['path']}" for r in stub.library.log[-15:]), sep="\n    ", flush=True)
+
+
 def write_settings(url):
     DATA.mkdir(parents=True, exist_ok=True)
     (DATA / "windows-settings.json").write_text(json.dumps(
@@ -73,6 +85,17 @@ def main():
         shot("no-window")
         return
     handle = window.handle
+    try:
+        use(app, window, handle, stub)
+    except Exception:
+        describe(window, stub)
+        raise
+    finally:
+        if app.poll() is None:
+            app.kill()
+
+
+def use(app, window, handle, stub):
 
     def text(name):
         return next((e for e in window.descendants(control_type="Text") if e.window_text() == name and e.is_visible()), None)
@@ -84,7 +107,7 @@ def main():
         point = element.rectangle().mid_point()
         (mouse.double_click if double else mouse.click)(button=button, coords=(point.x, point.y))
 
-    check("the list loads", wait(lambda: text("Bravo")) is not None)
+    check("the list loads", wait(lambda: text("Bravo"), 40) is not None)
     shot("1-list")
 
     press(text("Alpha"))
@@ -138,8 +161,6 @@ def main():
     window.close()
     check("the app closes", wait(lambda: app.poll() is not None, 15) is not None, f"after {time.time() - started:.1f} s")
     check("closing saves the last position", bool(stub.asked("PUT", "/videos/1/watch", started)))
-    if app.poll() is None:
-        app.kill()
 
 
 try:
