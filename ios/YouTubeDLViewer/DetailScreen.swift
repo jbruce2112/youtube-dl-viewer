@@ -98,9 +98,7 @@ struct DetailScreen: View {
         } else {
             ZStack {
                 VideoThumbnail(model: model, videoID: detail.id, path: detail.thumbnailPath, width: 860)
-                    .aspectRatio(16 / 9, contentMode: .fill)
-                    .frame(maxWidth: .infinity)
-                    .clipped()
+                    .wide()
                 if model.playingVideoID == detail.id, model.playerExpanded {
                     Text("Playing full screen")
                         .font(.callout.weight(.semibold))
