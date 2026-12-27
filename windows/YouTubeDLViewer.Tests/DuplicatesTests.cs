@@ -118,6 +118,32 @@ public class DuplicatesTests
     }
 
     [Fact]
+    public async Task DismissedGroupsAreKeptApart()
+    {
+        const string body = """
+            {"comparing":3,"groups":[
+              {"kind":"sameVideo","suggestionReason":"","noneStays":false,"copies":[{"id":1},{"id":2}]},
+              {"kind":"likely","match":"soundOnly","suggestionReason":"","noneStays":false,"copies":[{"id":3},{"id":4}]},
+              {"kind":"likely","match":"waiting","suggestionReason":"","noneStays":false,"copies":[{"id":5},{"id":6}]}],
+             "dismissed":[{"kind":"likely","dismissed":true,"suggestionReason":"","noneStays":false,"copies":[{"id":5},{"id":7}]}]}
+            """;
+        var (report, asked) = await Ask(body, index => index.DismissDuplicates([7], [5, 7], dismissed: true));
+        Assert.Equal("""PUT /v1/libraries/a.sqlite/duplicates/different {"ids":[7],"others":[5,7],"dismissed":true}""", asked);
+        Assert.Equal(3, report.Comparing);
+        Assert.Equal(
+            ["Same YouTube video: sameVideo 1", "Likely the same video: likely 5", "Same sound, different picture: likely 3", "Not duplicates: dismissed 5"],
+            report.Sections().Select(section => section.Title + ": " + string.Join(", ", section.Groups.Select(group => group.Key))));
+
+        var (older, _) = await Ask(Report, index => index.Duplicates());
+        Assert.Null(older.Dismissed);
+        Assert.Equal(0, older.Comparing);
+        Assert.Equal(["Same YouTube video", "Likely the same video"], older.Sections().Select(section => section.Title));
+        Assert.False(older.IsEmpty);
+        Assert.False(new DuplicateReport { Dismissed = report.Dismissed }.IsEmpty);
+        Assert.True(new DuplicateReport { Dismissed = [] }.IsEmpty);
+    }
+
+    [Fact]
     public async Task AnOlderServerIsNamed()
     {
         var error = await Assert.ThrowsAsync<StoreError>(

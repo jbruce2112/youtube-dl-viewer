@@ -19,7 +19,7 @@ public sealed partial class DuplicatesView : UserControl
     private readonly LibrarySession _session;
     private readonly Action<long> _showInLibrary;
     private readonly SemaphoreSlim _oneAtATime = new(1, 1);
-    private readonly List<CheckBox> _marks = [];
+    private readonly List<Control> _actions = [];
     private (RemoteIndex? Server, DateTime? Scan) _source;
     private DuplicateReport? _report;
     private List<DuplicateRow> _rows = [];
@@ -29,6 +29,7 @@ public sealed partial class DuplicatesView : UserControl
     private bool _binding;
     private bool _listingFiles;
     private CancellationTokenSource _following = new();
+    private CancellationTokenSource? _comparing;
 
     public DuplicatesView(LibrarySession session, Action<long> showInLibrary)
     {
@@ -41,7 +42,7 @@ public sealed partial class DuplicatesView : UserControl
     }
 
     private DuplicateGroup? Selected =>
-        GroupList.SelectedItem is DuplicateRow { Key: { } key } ? _report?.Groups.FirstOrDefault(group => group.Key == key) : null;
+        GroupList.SelectedItem is DuplicateRow { Key: { } key } ? _report?.Groups.Concat(_report.Dismissed ?? []).FirstOrDefault(group => group.Key == key) : null;
 
     /// <summary>The window closed.</summary>
     public void Close()
@@ -103,6 +104,7 @@ public sealed partial class DuplicatesView : UserControl
                 if (status.MediaPending == 0)
                 {
                     ReadingBar.Visibility = Visibility.Collapsed;
+                    Show();
                     if (wasReading)
                     {
                         await Reload();
@@ -114,6 +116,7 @@ public sealed partial class DuplicatesView : UserControl
                 wasReading = true;
                 pause = status.MediaReading ? 5 : 30;
                 ReadingBar.Visibility = Visibility.Visible;
+                ComparingBar.Visibility = Visibility.Collapsed;
                 ReadingProgress.Visibility = status.MediaReaderInstalled ? Visibility.Visible : Visibility.Collapsed;
                 ReadingProgress.Maximum = Math.Max(status.Videos, 1);
                 ReadingProgress.Value = status.Videos - status.MediaPending;
@@ -134,6 +137,69 @@ public sealed partial class DuplicatesView : UserControl
             }
         }
     }
+
+    /// <summary>Counts down while the server compares likely matches, then shows what it found.</summary>
+    private async Task FollowComparing()
+    {
+        var turn = _following;
+        if (_comparing == turn)
+        {
+            return;
+        }
+
+        _comparing = turn;
+        try
+        {
+            while (_report is { Comparing: > 0 })
+            {
+                await Task.Delay(TimeSpan.FromSeconds(5), turn.Token);
+
+                // The groups are asked for again anyway once the server has read every file.
+                if (_waiting > 0 || ReadingBar.Visibility == Visibility.Visible || _session.Server is not { } server)
+                {
+                    continue;
+                }
+
+                int left;
+                try
+                {
+                    left = (await server.Duplicates()).Comparing;
+                }
+                catch (StoreError)
+                {
+                    continue;
+                }
+
+                if (turn.IsCancellationRequested)
+                {
+                    return;
+                }
+
+                if (left == 0)
+                {
+                    await Reload();
+                }
+                else if (_report is { } report)
+                {
+                    report.Comparing = left;
+                    Show();
+                }
+            }
+        }
+        catch (OperationCanceledException)
+        {
+        }
+        finally
+        {
+            if (_comparing == turn)
+            {
+                _comparing = null;
+            }
+        }
+    }
+
+    private void Dismiss(IReadOnlyList<long> ids, IReadOnlyList<long> others, bool dismissed) =>
+        _ = Update(server => server.DismissDuplicates(ids, others, dismissed));
 
     private void Mark(IReadOnlyList<long> ids, bool marked) => _ = Update(server => server.MarkDuplicates(ids, marked));
 
@@ -176,16 +242,21 @@ public sealed partial class DuplicatesView : UserControl
         BindGroups();
         Show();
         ShowComparison();
+        _ = FollowComparing();
     }
 
     private void Show()
     {
-        var groups = _report?.Groups;
-        Review.Visibility = groups is { Count: > 0 } ? Visibility.Visible : Visibility.Collapsed;
-        Message.Visibility = groups is { Count: > 0 } ? Visibility.Collapsed : Visibility.Visible;
-        Loading.Visibility = groups == null && _problem == null ? Visibility.Visible : Visibility.Collapsed;
-        MessageTitle.Text = groups != null ? "No Duplicates" : _problem != null ? "Duplicates" : "";
-        MessageDetail.Text = groups != null ? "No two files look like the same video." : _problem ?? "";
+        Review.Visibility = _report is { IsEmpty: false } ? Visibility.Visible : Visibility.Collapsed;
+        Message.Visibility = _report is { IsEmpty: false } ? Visibility.Collapsed : Visibility.Visible;
+        Loading.Visibility = _report == null && _problem == null ? Visibility.Visible : Visibility.Collapsed;
+        MessageTitle.Text = _report != null ? "No Duplicates" : _problem != null ? "Duplicates" : "";
+        MessageDetail.Text = _report != null ? "No two files look like the same video." : _problem ?? "";
+
+        var comparing = _report?.Comparing ?? 0;
+        ComparingBar.Visibility = comparing > 0 && ReadingBar.Visibility != Visibility.Visible ? Visibility.Visible : Visibility.Collapsed;
+        ComparingText.Text = "The server is comparing the picture and sound of likely matches · "
+            + $"{comparing} {(comparing == 1 ? "video" : "videos")} left";
 
         var marked = _report?.MarkedCopies() ?? [];
         var extras = _report?.SuggestedExtras() ?? [];
@@ -198,20 +269,24 @@ public sealed partial class DuplicatesView : UserControl
         ClearButton.IsEnabled = idle && marked.Count > 0;
         FilesButton.IsEnabled = idle && marked.Count > 0;
         RefreshButton.IsEnabled = idle;
-        foreach (var mark in _marks)
+        foreach (var action in _actions)
         {
-            mark.IsEnabled = idle;
+            action.IsEnabled = idle;
         }
     }
 
     /// <summary>Rows that are still there stay the same objects, so marking a copy does not move the list.</summary>
     private void BindGroups()
     {
-        var groups = _report?.Groups ?? [];
         var rows = new List<DuplicateRow>();
-        AddSection("Same YouTube video", groups.Where(group => group.IsSameVideo).ToList());
-        AddSection("Likely the same video", groups.Where(group => !group.IsSameVideo).ToList());
+        foreach (var (title, section) in _report?.Sections() ?? [])
+        {
+            rows.Add(new DuplicateRow { Title = $"{title} ({section.Count})" });
+            rows.AddRange(section.Select(group => new DuplicateRow(group)));
+        }
+
         var wanted = (GroupList.SelectedItem as DuplicateRow)?.Key;
+        var place = Math.Max(Duplicates().FindIndex(row => row.Key == wanted), 0);
         _binding = true;
         if (_rows.Select(row => (row.Key, row.Title)).SequenceEqual(rows.Select(row => (row.Key, row.Title))))
         {
@@ -226,7 +301,10 @@ public sealed partial class DuplicatesView : UserControl
             GroupList.ItemsSource = rows;
         }
 
-        var selected = _rows.FirstOrDefault(row => row.Key != null && row.Key == wanted) ?? _rows.FirstOrDefault(row => row.Key != null);
+        // The next one takes the place of a group that left the list.
+        var selected = _rows.FirstOrDefault(row => row.Key != null && row.Key == wanted)
+            ?? Duplicates().ElementAtOrDefault(place)
+            ?? Duplicates().LastOrDefault();
         if (!ReferenceEquals(GroupList.SelectedItem, selected))
         {
             GroupList.SelectedItem = selected;
@@ -238,11 +316,7 @@ public sealed partial class DuplicatesView : UserControl
 
         _binding = false;
 
-        void AddSection(string title, List<DuplicateGroup> section)
-        {
-            rows.Add(new DuplicateRow { Title = $"{title} ({section.Count})" });
-            rows.AddRange(section.Select(group => new DuplicateRow(group)));
-        }
+        List<DuplicateRow> Duplicates() => _rows.Where(row => row is { Key: not null, Dismissed: false }).ToList();
     }
 
     private void GroupList_ContainerContentChanging(ListViewBase sender, ContainerContentChangingEventArgs args) =>
@@ -259,11 +333,11 @@ public sealed partial class DuplicatesView : UserControl
     // One column for each copy. Rows where the copies differ stand out.
     private void ShowComparison()
     {
-        _marks.Clear();
+        _actions.Clear();
         if (Selected is not { } group)
         {
             _shownGroup = null;
-            Comparison.Content = null;
+            Comparison.Content = new TextBlock { Text = "Select a video to compare its copies.", Opacity = 0.7 };
             return;
         }
 
@@ -276,6 +350,23 @@ public sealed partial class DuplicatesView : UserControl
         if (group.Caution is { } caution)
         {
             panel.Children.Add(Note(caution, "\uE7B3", "TextFillColorSecondaryBrush"));
+        }
+
+        var ids = group.Copies.Select(copy => copy.Id).ToList();
+        if (group.Dismissed)
+        {
+            panel.Children.Add(Note("You said these are different videos.", "\uE73E", "TextFillColorSecondaryBrush"));
+            panel.Children.Add(Action(
+                new Button { Content = "Compare Them Again" },
+                "Forgets your choice, so these can be listed as duplicates again",
+                () => Dismiss(ids, ids, false)));
+        }
+        else if (CanDismiss(group))
+        {
+            panel.Children.Add(Action(
+                new Button { Content = "Not Duplicates" },
+                "Remembers that these are different videos. You can undo this from the list.",
+                () => Dismiss(ids, ids, true)));
         }
 
         var table = new Grid { ColumnSpacing = 18, RowSpacing = 8 };
@@ -346,6 +437,23 @@ public sealed partial class DuplicatesView : UserControl
         }
     }
 
+    /// <summary>An older server can't remember it.</summary>
+    private bool CanDismiss(DuplicateGroup group) => _report?.Dismissed != null && !group.Dismissed && !group.IsSameVideo;
+
+    /// <summary>A button that waits while a request is running.</summary>
+    private T Action<T>(T button, string? hint, Action click) where T : Microsoft.UI.Xaml.Controls.Primitives.ButtonBase
+    {
+        button.IsEnabled = _waiting == 0;
+        button.Click += (_, _) => click();
+        if (hint != null)
+        {
+            ToolTipService.SetToolTip(button, hint);
+        }
+
+        _actions.Add(button);
+        return button;
+    }
+
     private static StackPanel Note(string text, string glyph, string brush)
     {
         var color = (Brush)Application.Current.Resources[brush];
@@ -398,31 +506,34 @@ public sealed partial class DuplicatesView : UserControl
             Height = 40,
         };
         ToolTipService.SetToolTip(title, copy.Title);
-        var mark = new CheckBox { Content = "Delete this copy", IsChecked = copy.IsMarked, IsEnabled = _waiting == 0 };
-        AutomationProperties.SetHelpText(mark, copy.Path);
-        mark.Click += (_, _) => Mark([copy.Id], mark.IsChecked == true);
-        _marks.Add(mark);
+        var heading = new StackPanel { Spacing = 8, Children = { picture, title } };
+        if (!group.Dismissed)
+        {
+            var mark = new CheckBox { Content = "Delete this copy", IsChecked = copy.IsMarked };
+            AutomationProperties.SetHelpText(mark, copy.Path);
+            heading.Children.Add(Action(mark, null, () => Mark([copy.Id], mark.IsChecked == true)));
+            heading.Children.Add(new TextBlock
+            {
+                Text = copy == group.Copies[0] ? "Suggested to keep: " + group.SuggestionReason : "",
+                FontSize = 12,
+                Height = 34,
+                TextWrapping = TextWrapping.Wrap,
+                Foreground = (Brush)Application.Current.Resources["SystemFillColorSuccessBrush"],
+            });
+        }
+
+        if (CanDismiss(group) && group.Copies.Count > 2)
+        {
+            heading.Children.Add(Action(
+                new HyperlinkButton { Content = "Not the Same as the Others", FontSize = 12, Padding = new Thickness(0) },
+                null,
+                () => Dismiss([copy.Id], group.Copies.Select(other => other.Id).ToList(), true)));
+        }
+
         var show = new HyperlinkButton { Content = "Show in Library", FontSize = 12, Padding = new Thickness(0) };
         show.Click += (_, _) => _showInLibrary(copy.Id);
-        return new StackPanel
-        {
-            Spacing = 8,
-            Children =
-            {
-                picture,
-                title,
-                mark,
-                new TextBlock
-                {
-                    Text = copy == group.Copies[0] ? "Suggested to keep: " + group.SuggestionReason : "",
-                    FontSize = 12,
-                    Height = 34,
-                    TextWrapping = TextWrapping.Wrap,
-                    Foreground = (Brush)Application.Current.Resources["SystemFillColorSuccessBrush"],
-                },
-                show,
-            },
-        };
+        heading.Children.Add(show);
+        return heading;
     }
 
     private void Refresh_Click(object sender, RoutedEventArgs e) => _ = Reload();
@@ -462,6 +573,7 @@ public sealed class DuplicateRow : INotifyPropertyChanged
     public DuplicateRow(DuplicateGroup group)
     {
         Key = group.Key;
+        Dismissed = group.Dismissed;
         Title = group.Copies[0].Title;
         Detail = $"{group.Copies.Count} copies · {Format.Bytes(group.Copies.Sum(copy => copy.FileSize))}";
         NoneStays = group.NoneStays;
@@ -472,6 +584,7 @@ public sealed class DuplicateRow : INotifyPropertyChanged
     public event PropertyChangedEventHandler? PropertyChanged;
 
     public string? Key { get; }
+    public bool Dismissed { get; }
     public string Title { get; init; } = "";
     public string Detail { get; private set; } = "";
     public string Marked { get; private set; } = "";

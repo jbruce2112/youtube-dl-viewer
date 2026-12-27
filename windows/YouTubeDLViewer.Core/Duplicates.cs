@@ -121,15 +121,55 @@ public sealed class DuplicateGroup
     /// <summary>Every copy is marked, and no other file has the YouTube id of one of them.</summary>
     public bool NoneStays { get; set; }
 
+    /// <summary>
+    /// What the server found in the picture and sound of likely copies, such as <c>soundOnly</c>.
+    /// Null for the same YouTube video, and from an older server.
+    /// </summary>
+    public string? Match { get; set; }
+
+    /// <summary>The user said that these are different videos.</summary>
+    public bool Dismissed { get; set; }
+
     public bool IsSameVideo => Kind == "sameVideo";
 
+    public bool IsSoundOnly => Match == "soundOnly";
+
     /// <summary>Stays the same when the suggestion changes.</summary>
-    public string Key => Kind + " " + Copies.Select(copy => copy.Id).DefaultIfEmpty().Min().ToString(CultureInfo.InvariantCulture);
+    public string Key => (Dismissed ? "dismissed" : Kind) + " " + Copies.Select(copy => copy.Id).DefaultIfEmpty().Min().ToString(CultureInfo.InvariantCulture);
 }
 
 public sealed class DuplicateReport
 {
     public List<DuplicateGroup> Groups { get; set; } = [];
+
+    /// <summary>Videos the user said are different, which are left out of <see cref="Groups"/>. Null from an older server.</summary>
+    public List<DuplicateGroup>? Dismissed { get; set; }
+
+    /// <summary>Videos whose picture and sound the server has yet to compare.</summary>
+    public int Comparing { get; set; }
+
+    public bool IsEmpty => Groups.Count == 0 && Dismissed is not { Count: > 0 };
+
+    /// <summary>The list, in order. The last two sections are only there when they hold something.</summary>
+    public IReadOnlyList<(string Title, IReadOnlyList<DuplicateGroup> Groups)> Sections()
+    {
+        var sections = new List<(string, IReadOnlyList<DuplicateGroup>)>
+        {
+            ("Same YouTube video", Groups.Where(group => group.IsSameVideo).ToList()),
+            ("Likely the same video", Groups.Where(group => !group.IsSameVideo && !group.IsSoundOnly).ToList()),
+        };
+        if (Groups.Where(group => !group.IsSameVideo && group.IsSoundOnly).ToList() is { Count: > 0 } soundOnly)
+        {
+            sections.Add(("Same sound, different picture", soundOnly));
+        }
+
+        if (Dismissed is { Count: > 0 } dismissed)
+        {
+            sections.Add(("Not duplicates", dismissed));
+        }
+
+        return sections;
+    }
 
     /// <summary>A copy can be in two groups and still counts once.</summary>
     public IReadOnlyList<DuplicateCopy> MarkedCopies() =>

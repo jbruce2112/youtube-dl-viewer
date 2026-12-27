@@ -184,13 +184,32 @@ def review_duplicates(app, window, stub):
     if not check("the duplicates window opens", review is not None):
         return
     check("the copies are compared", wait(lambda: find("Text", "2160p (3840")) is not None and find("Text", "H.264") is not None)
+    check("the server's comparison is followed", wait(lambda: find("Text", " left")) is not None
+          and wait(lambda: find("Text", "Filler 004") is not None and find("Text", " left") is None) is not None)
+
+    wait(lambda: find("Text", "Filler 004")).click_input()
+    wait(lambda: find("Button", "Not Duplicates").is_enabled())
+    shot("2a-same-sound")
+    find("Button", "Not Duplicates").invoke()
+    check("a wrong match moves to its own section", wait(lambda: find("Text", "Not duplicates (1)")) is not None
+          and find("Text", "Same sound, different picture") is None)
+    asked = stub.asked("PUT", "/duplicates/different")
+    check("the server remembers it", bool(asked)
+          and json.loads(asked[0]["body"]) == {"ids": [4, 5], "others": [4, 5], "dismissed": True})
+    find("Text", "Filler 004").click_input()
+    check("it can't be marked there", wait(lambda: find("Button", "Compare Them Again")) is not None
+          and find("CheckBox", "Delete this copy") is None)
+    shot("2b-not-duplicates")
+    find("Button", "Compare Them Again").invoke()
+    check("it can be compared again", wait(lambda: find("Text", "Same sound, different picture (1)")) is not None)
+
     wait(lambda: find("Button", "Mark Suggested (1)").is_enabled())
     find("Button", "Mark Suggested (1)").invoke()
     check("the extra copy is marked", wait(lambda: find("Text", "1 marked · ")) is not None)
     marks = stub.asked("PUT", "/duplicates/marks")
     check("only the extra copy is marked", bool(marks) and json.loads(marks[0]["body"]) == {"ids": [3], "marked": True})
     time.sleep(1)
-    shot("2a-duplicates")
+    shot("2c-duplicates")
 
     wait(lambda: find("Button", "List Files to Delete").is_enabled())
     find("Button", "List Files to Delete").invoke()
@@ -204,7 +223,7 @@ def review_duplicates(app, window, stub):
     check("the commands are copied", wait(lambda: find("Text", "Commands copied")) is not None)
     copied = subprocess.run(["powershell", "-NoProfile", "-Command", "Get-Clipboard -Raw"], capture_output=True, text=True).stdout
     check("the clipboard has the commands", copied.strip() == "rm -v -- '/srv/videos/Bravo/bravo.mp4'", ascii(copied))
-    shot("2b-files-to-delete")
+    shot("2d-files-to-delete")
     find("Button", "Done").invoke()
     wait(lambda: find("Button", "Copy rm Commands") is None)
 

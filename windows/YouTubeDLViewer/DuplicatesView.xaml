@@ -28,6 +28,11 @@
                 <Button x:Name="RefreshButton" Grid.Column="2" Content="Refresh" Click="Refresh_Click"
                         ToolTipService.ToolTip="Compares the copies again with what the server has read so far" />
             </Grid>
+            <StackPanel x:Name="ComparingBar" Orientation="Horizontal" Padding="12,8" Spacing="8" Visibility="Collapsed"
+                        BorderBrush="{ThemeResource DividerStrokeColorDefaultBrush}" BorderThickness="0,0,0,1">
+                <ProgressRing Width="16" Height="16" MinWidth="16" MinHeight="16" IsActive="True" />
+                <TextBlock x:Name="ComparingText" VerticalAlignment="Center" />
+            </StackPanel>
             <Grid Grid.Row="1">
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="320" />

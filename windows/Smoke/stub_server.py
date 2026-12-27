@@ -35,6 +35,13 @@ class Library:
             self.copy(2, "Bravo", "bravo.webm", 3840, 2160, "vp9", "opus"),
             self.copy(3, "Bravo", "bravo.mp4", 1280, 720, "h264", "aac"),
         ]
+        # Two uploads with the same sound, and whether the user said that they are different videos.
+        self.uploads = [
+            self.copy(4, "Filler 004", "alpha.mp4", 1280, 720, "h264", "aac"),
+            self.copy(5, "Filler 005", "alpha.mp4", 1280, 720, "h264", "aac"),
+        ]
+        self.dismissed = False
+        self.comparing = 2
         self.archive_folder = None
         self.stamp = 0
         self.delay = 0
@@ -59,8 +66,19 @@ class Library:
         }
 
     def duplicates(self):
-        return {"groups": [{"kind": "sameVideo", "copies": self.copies, "suggestionReason": "Higher resolution",
-                            "noneStays": all(copy["isMarked"] for copy in self.copies)}]}
+        same = {"kind": "sameVideo", "copies": self.copies, "suggestionReason": "Higher resolution",
+                "noneStays": all(copy["isMarked"] for copy in self.copies)}
+        likely = {"kind": "likely", "copies": self.uploads, "suggestionReason": "Uploaded earlier", "noneStays": False}
+        report = {"groups": [same], "dismissed": []}
+        if self.dismissed:
+            report["dismissed"].append(likely | {"dismissed": True})
+        else:
+            report["groups"].append(likely | {"match": "soundOnly", "caution": "The sound is the same and the picture is different."})
+        # One video is compared each time this is asked for.
+        if self.comparing:
+            report["comparing"] = self.comparing
+            self.comparing -= 1
+        return report
 
     def duplicate_files(self):
         paths = [(self.archive_folder or "") + copy["path"].removeprefix("/archive") for copy in self.copies if copy["isMarked"]]
@@ -157,7 +175,9 @@ def handler(library):
                         copy["isMarked"] = asked["marked"]
             if path == "duplicates/folder":
                 library.archive_folder = json.loads(body)["folder"] or None
-            if path in ("duplicates", "duplicates/marks"):
+            if path == "duplicates/different":
+                library.dismissed = json.loads(body)["dismissed"]
+            if path in ("duplicates", "duplicates/marks", "duplicates/different"):
                 return self.reply(library.duplicates())
             if path in ("duplicates/files", "duplicates/folder"):
                 return self.reply(library.duplicate_files())

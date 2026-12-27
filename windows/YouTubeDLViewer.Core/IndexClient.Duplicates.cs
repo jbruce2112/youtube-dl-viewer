@@ -18,6 +18,12 @@ public sealed partial class RemoteIndex
     public Task<DuplicateReport> MarkDuplicates(IReadOnlyList<long> ids, bool marked) =>
         Send<DuplicateReport>(HttpMethod.Put, "duplicates/marks", new DuplicateMarks(ids, marked));
 
+    /// <summary>
+    /// Remembers on the server that each of <paramref name="ids"/> is a different video than each of <paramref name="others"/>, or forgets it.
+    /// </summary>
+    public Task<DuplicateReport> DismissDuplicates(IReadOnlyList<long> ids, IReadOnlyList<long> others, bool dismissed) =>
+        Send<DuplicateReport>(HttpMethod.Put, "duplicates/different", new DuplicateDismissal(ids, others, dismissed));
+
     /// <summary>The files of every marked copy.</summary>
     public Task<DuplicateFileList> DuplicateFiles() => Get<DuplicateFileList>("duplicates/files");
 
@@ -29,5 +35,7 @@ public sealed partial class RemoteIndex
 }
 
 file sealed record DuplicateMarks(IReadOnlyList<long> Ids, bool Marked);
+
+file sealed record DuplicateDismissal(IReadOnlyList<long> Ids, IReadOnlyList<long> Others, bool Dismissed);
 
 file sealed record DuplicateFolder(string Folder);
