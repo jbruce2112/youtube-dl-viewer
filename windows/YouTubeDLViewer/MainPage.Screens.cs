@@ -19,27 +19,35 @@ public sealed partial class MainPage
     {
         StatusButton.IsEnabled = _session.CanUseIndex;
         LibraryButton.Visibility = _session.ServerLibraries.Count > 1 ? Visibility.Visible : Visibility.Collapsed;
-        var shown = _session.DatabaseName + "\n" + string.Join("\n", _session.ServerLibraries.Select(entry => entry.Database));
-        if (shown == _librariesShown)
+        var shown = string.Join("\n", _session.ServerLibraries.Select(entry => entry.Database));
+        if (shown != _librariesShown)
         {
-            return;
-        }
-
-        _librariesShown = shown;
-        var menu = new MenuFlyout();
-        foreach (var entry in _session.ServerLibraries)
-        {
-            var item = new RadioMenuFlyoutItem
+            _librariesShown = shown;
+            var menu = new MenuFlyout();
+            foreach (var entry in _session.ServerLibraries)
             {
-                Text = LibrarySession.LibraryTitle(entry),
-                GroupName = "library",
-                IsChecked = entry.Database == _session.DatabaseName,
-            };
-            item.Click += (_, _) => _session.OpenLibrary(entry.Database);
-            menu.Items.Add(item);
+                var item = new RadioMenuFlyoutItem
+                {
+                    Text = LibrarySession.LibraryTitle(entry),
+                    GroupName = "library",
+                    Tag = entry.Database,
+                };
+                item.Click += (_, _) => _session.OpenLibrary(entry.Database);
+                menu.Items.Add(item);
+            }
+
+            LibraryButton.Flyout = menu;
         }
 
-        LibraryButton.Flyout = menu;
+        // Another library opens while this menu is still closing, so the menu stays and only its mark moves.
+        foreach (var item in (LibraryButton.Flyout as MenuFlyout)?.Items.OfType<RadioMenuFlyoutItem>() ?? [])
+        {
+            var open = (string)item.Tag == _session.DatabaseName;
+            if (item.IsChecked != open)
+            {
+                item.IsChecked = open;
+            }
+        }
     }
 
     private void Status_Click(object sender, RoutedEventArgs e) => ShowStatus();
