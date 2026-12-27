@@ -9,7 +9,7 @@ dotnet test windows/YouTubeDLViewer.sln
 dotnet run --project windows/YouTubeDLViewer/YouTubeDLViewer.csproj -p:Platform=x64
 ```
 
-The first window asks for the index server address and token. Videos and thumbnails come from the server. A video folder is optional. It is only for File Explorer, external players and Copy File Path, when the same files can be opened from this PC. Rescan and Group subjects ask the server to do that work. Tag download and comment download stay on the Mac.
+The first window asks for the index server address and token. Videos and thumbnails come from the server. A video folder is optional. It is only for File Explorer, external players and Copy File Path, when the same files can be opened from this PC. Rescan and Group subjects ask the server to do that work. Review duplicates compares copies of the same video and gives a list of files to delete, to run on the server. The app deletes nothing. Tag download and comment download stay on the Mac.
 
 The app looks for changes on the server when you switch to it and every 5 minutes, and reads the list again when there are any. When the server is away at launch, it shows the last list and connects by itself once the server is back. If a rescan finds many videos missing, it asks whether to remove them from the library. The server does the removing, and the files are not touched.
 

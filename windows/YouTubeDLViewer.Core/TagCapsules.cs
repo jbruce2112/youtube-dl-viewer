@@ -20,7 +20,7 @@ public sealed record TagCapsule(string Title, string? CollectionTag)
 
         foreach (var name in detail.Tags)
         {
-            var key = TopicTags.Normalize(name)?.Key ?? name.ToLowerInvariant();
+            var key = string.Join(' ', name.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries)).ToLowerInvariant();
             if (seen.Add(key))
             {
                 capsules.Add(new TagCapsule(name, collections.FirstOrDefault(item => item.Tag == key || SameName(item.Name, name))?.Tag));

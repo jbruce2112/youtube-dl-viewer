@@ -1,5 +1,24 @@
 namespace YouTubeDLViewer;
 
+public sealed record VideoListRow(
+    long Id,
+    string Path,
+    string Filename,
+    string Title,
+    string Uploader,
+    string Channel,
+    string? UploadDate,
+    double FileMTime,
+    double? Duration,
+    long FileSize,
+    string? VideoId,
+    string? WebpageUrl,
+    WatchStatus WatchStatus,
+    double WatchPosition,
+    bool IsFavorite,
+    string? ThumbnailPath,
+    double ViewedAt);
+
 public sealed record ScanProgress(
     int SeenEntries,
     int VideosFound,
@@ -30,7 +49,7 @@ public sealed record ScanSummary(
 
 public sealed record ScanInfo(string? RootPath, DateTime? FinishedAt);
 
-/// <summary>One cheap read of the shared index. Startup compares it with the snapshot and skips the full list when nothing changed.</summary>
+/// <summary>One cheap read of the library on the server. Startup compares it with the snapshot and skips the full list when nothing changed.</summary>
 public sealed record IndexRevision(
     int VideoCount,
     int FavoriteCount,
@@ -75,17 +94,6 @@ public sealed record IndexRevision(
 }
 
 public sealed record SavedComment(string Id, string Author, string Text, int LikeCount, double? PublishedAt);
-
-public sealed record CommentArchiveEntry(string Id, string Title, string Channel, string WebpageUrl, int CommentCount);
-
-public sealed class ScanSession
-{
-    private int _cancelled;
-
-    public void Cancel() => Interlocked.Exchange(ref _cancelled, 1);
-
-    public bool IsCancelled => Volatile.Read(ref _cancelled) != 0;
-}
 
 public sealed record DetailSubject(string Tag, string Name);
 
@@ -192,68 +200,4 @@ public sealed record VideoDetail
 public sealed record VideoCollection(string Tag, string Name, int Count)
 {
     public string Id => Tag;
-}
-
-public sealed record TagFetchTarget(long Id, string VideoId, string WebpageUrl);
-
-public sealed record SubjectCandidate(long Id, string Title, IReadOnlyList<string> Tags, string Fingerprint);
-
-public sealed record SubjectAssignment(long Id, IReadOnlyList<string> Subjects);
-
-public sealed record SubjectProgress(int Assigned, int Total);
-
-internal sealed record FileFingerprint(
-    long FileSize,
-    double FileMTime,
-    double InfoMTime,
-    long InfoSize,
-    int MetadataVersion);
-
-internal sealed class IndexedFile
-{
-    public string Path { get; set; } = "";
-
-    public string Filename { get; set; } = "";
-
-    public string RelativeDirectory { get; set; } = "";
-
-    public string Title { get; set; } = "";
-
-    public string Ext { get; set; } = "";
-
-    public long FileSize { get; set; }
-
-    public double FileMTime { get; set; }
-
-    public double InfoMTime { get; set; }
-
-    public long InfoSize { get; set; }
-
-    public double? Duration { get; set; }
-
-    public string Uploader { get; set; } = "";
-
-    public string Channel { get; set; } = "";
-
-    public string? UploadDate { get; set; }
-
-    public string VideoDescription { get; set; } = "";
-
-    public string? VideoId { get; set; }
-
-    public string? WebpageUrl { get; set; }
-
-    public string? Extractor { get; set; }
-
-    public List<string> Tags { get; set; } = [];
-
-    public string Playlist { get; set; } = "";
-
-    public long? ViewCount { get; set; }
-
-    public string? ThumbnailPath { get; set; }
-
-    public bool HasInfoJson { get; set; }
-
-    public int MetadataVersion { get; set; }
 }

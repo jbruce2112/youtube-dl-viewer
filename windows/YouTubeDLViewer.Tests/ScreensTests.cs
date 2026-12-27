@@ -54,7 +54,7 @@ public class ScreensTests
     [Fact]
     public void TagsOpenTheirCollectionAndDoNotRepeatASubject()
     {
-        var key = TopicTags.Normalize("Woodworking")!.Key;
+        const string key = "woodworking";
         var capsules = TagCapsule.For(
             Detail([new DetailSubject(key, "Woodworking")], ["woodworking", "Café", "Other"]),
             [new VideoCollection(key, "Woodworking", 3), new VideoCollection("subject-cafe", "cafe", 2)]);
