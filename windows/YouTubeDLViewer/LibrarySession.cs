@@ -1270,7 +1270,7 @@ public sealed partial class LibrarySession : INotifyPropertyChanged
         if (_store == null
             || (_lastNoted.TryGetValue(id, out var previous)
                 && previous.Status == progress.Status
-                && Math.Abs(previous.Position - progress.Position) < 5))
+                && Math.Abs(previous.Position - progress.Position) < (_closed ? 1 : 5)))
         {
             return;
         }

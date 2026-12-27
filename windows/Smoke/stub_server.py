@@ -6,6 +6,8 @@ It can also be told to answer slowly, or be stopped, the way a real server is du
 
 import json
 import re
+import socket
+import sys
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -176,6 +178,37 @@ def handler(library):
     return Handler
 
 
+class Listener(ThreadingHTTPServer):
+    """Stopping it also ends the connections that are open, as when the real server's process ends."""
+
+    daemon_threads = True
+
+    def __init__(self, *args):
+        self.open = set()
+        super().__init__(*args)
+
+    def process_request(self, request, client_address):
+        self.open.add(request)
+        super().process_request(request, client_address)
+
+    def shutdown_request(self, request):
+        self.open.discard(request)
+        super().shutdown_request(request)
+
+    def handle_error(self, request, client_address):
+        if not isinstance(sys.exception(), OSError):
+            super().handle_error(request, client_address)
+
+    def stop(self):
+        self.shutdown()
+        self.server_close()
+        for request in list(self.open):
+            try:
+                request.shutdown(socket.SHUT_RDWR)
+            except OSError:  # The app closed it first.
+                pass
+
+
 class StubServer:
     def __init__(self, port=8799):
         self.port = port
@@ -183,13 +216,11 @@ class StubServer:
         self.server = None
 
     def start(self):
-        self.server = ThreadingHTTPServer(("127.0.0.1", self.port), handler(self.library))
-        self.server.daemon_threads = True
+        self.server = Listener(("127.0.0.1", self.port), handler(self.library))
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
 
     def stop(self):
-        self.server.shutdown()
-        self.server.server_close()
+        self.server.stop()
 
     def asked(self, method, pattern, since=0):
         return [r for r in self.library.log if r["at"] >= since and r["method"] == method and re.search(pattern, r["path"])]
