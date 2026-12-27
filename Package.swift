@@ -66,9 +66,11 @@ let package = Package(
             dependencies: ["YouTubeDLViewerCore"]
         ),
     ] + appTargets + [
+        // Blocks real files and servers as soon as the tests load. Every test target needs it.
+        .target(name: "TestGuard", path: "Tests/TestGuard"),
         .testTarget(
             name: "YouTubeDLViewerCoreTests",
-            dependencies: ["YouTubeDLViewerCore"]
+            dependencies: ["YouTubeDLViewerCore", "TestGuard"]
         ),
     ]
 )
