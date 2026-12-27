@@ -512,6 +512,9 @@ private actor IndexService {
     private var frameNotes: [String: String] = [:]
     private var mediaTasks: [String: Task<Void, Never>] = [:]
     private var mediaRequests: Set<String> = []
+    private var compareTasks: [String: Task<Void, Never>] = [:]
+    /// Files that were out of reach or took too long. They are tried again after a rescan.
+    private var compareFailures: [String: Set<Int64>] = [:]
 
     init(options: IndexServerOptions) {
         dataRoot = options.dataRoot
@@ -534,6 +537,9 @@ private actor IndexService {
             task.cancel()
         }
         for task in mediaTasks.values {
+            task.cancel()
+        }
+        for task in compareTasks.values {
             task.cancel()
         }
         for store in stores.values {
@@ -583,7 +589,6 @@ private actor IndexService {
             do {
                 let store = try libraryStore(entry.database)
                 let finished = try await store.scanInfo().finishedAt
-                let subfolders = try await store.scansSubfolders()
                 guard !Task.isCancelled else { return }
                 guard RescanSchedule.isDue(
                     lastStart: scanStarts[entry.database], lastFinish: finished, interval: interval, now: Date()
@@ -591,7 +596,7 @@ private actor IndexService {
                 // Nobody is there to agree to removals, so many missing videos stay, as they do without an answer.
                 beginScan(
                     entry.database, archivePath: entry.archivePath, store: store,
-                    includeSubfolders: subfolders, confirmedRemovals: 0, scheduled: true
+                    confirmedRemovals: 0, scheduled: true
                 )
             } catch {
                 IndexLog.error(category: "rescan", "The scheduled rescan didn't start. \(error.localizedDescription)")
@@ -677,6 +682,8 @@ private actor IndexService {
             return await catching { try await self.duplicates(database) }
         case ("PUT", "duplicates", ["marks"]):
             return await catching { try await self.markDuplicates(database, body: body) }
+        case ("PUT", "duplicates", ["different"]):
+            return await catching { try await self.dismissDuplicates(database, body: body) }
         case ("GET", "duplicates", ["files"]):
             return await catching { try await self.duplicateFiles(database) }
         case ("PUT", "duplicates", ["folder"]):
@@ -729,6 +736,9 @@ private actor IndexService {
             return await groupStatus(database)
         case ("POST", "rescan", []):
             return await startRescan(database, body: body)
+        case ("PUT", "rescan", ["settings"]):
+            // An older app can still change whether rescans look in subfolders. They always do.
+            return .json(IndexAck(ok: true))
         case ("POST", "rescan", ["stop"]):
             return await stopRescan(database)
         case ("GET", "rescan", []):
@@ -1105,6 +1115,37 @@ private actor IndexService {
                 }
             }
         }
+        compareFailures[database] = nil
+        beginComparing(database)
+    }
+
+    private func beginComparing(_ database: String) {
+        guard compareTasks[database] == nil, let ffmpeg = FrameSnapshot.executable() else { return }
+        compareTasks[database] = Task { await self.runComparing(database, ffmpeg: ffmpeg) }
+    }
+
+    /// Records the picture and sound of videos that may be duplicates, one at a time. The queue is read again
+    /// after each one, because a rescan or the user can change it.
+    private func runComparing(_ database: String, ffmpeg: URL) async {
+        defer { compareTasks[database] = nil }
+        while !Task.isCancelled {
+            guard let store = try? libraryStore(database),
+                  let queue = try? await store.contentPrintQueue(),
+                  let copy = queue.first(where: { compareFailures[database]?.contains($0.id) != true }) else { return }
+            let print = await ContentPrint.read(ffmpeg: ffmpeg, path: copy.path, duration: copy.duration)
+            if Task.isCancelled { return }
+            guard let print else {
+                compareFailures[database, default: []].insert(copy.id)
+                IndexLog.error(category: "duplicates", "Video \(copy.id) could not be compared.")
+                continue
+            }
+            do {
+                try await store.saveContentPrint(print, for: copy)
+            } catch {
+                compareFailures[database, default: []].insert(copy.id)
+                IndexLog.error(category: "duplicates", "A comparison was not saved. \(error.localizedDescription)")
+            }
+        }
     }
 
     private func stats(_ database: String) async throws -> LibraryStats {
@@ -1126,7 +1167,22 @@ private actor IndexService {
     }
 
     private func duplicates(_ database: String) async throws -> DuplicateReport {
-        DuplicateReport(groups: DuplicateFinder.groups(try await libraryStore(database).duplicateCandidates()))
+        let store = try libraryStore(database)
+        // The queue is read first, so an app that sees nothing left also has the final groups.
+        let failures = compareFailures[database] ?? []
+        let left = try await store.contentPrintQueue().count { !failures.contains($0.id) }
+        var report = try await store.duplicateReport()
+        if left > 0, FrameSnapshot.executable() != nil {
+            report.comparing = left
+            beginComparing(database)
+        }
+        return report
+    }
+
+    private func dismissDuplicates(_ database: String, body: Data) async throws -> DuplicateReport {
+        let request = try decode(DuplicateDismissal.self, from: body)
+        try await libraryStore(database).setDismissed(request.ids, from: request.others, dismissed: request.dismissed)
+        return try await duplicates(database)
     }
 
     private func markDuplicates(_ database: String, body: Data) async throws -> DuplicateReport {
@@ -1177,11 +1233,8 @@ private actor IndexService {
             let request = try decode(IndexRescanBody.self, from: body)
             let store = try libraryStore(database)
             let record = try catalogEntry(database)
-            // A scheduled rescan looks in the same places as the last one asked for.
-            try await store.setScansSubfolders(request.includeSubfolders)
             beginScan(
                 database, archivePath: record.archivePath, store: store,
-                includeSubfolders: request.includeSubfolders,
                 confirmedRemovals: request.confirmedRemovals ?? 0
             )
             return scanResult(database)
@@ -1197,7 +1250,6 @@ private actor IndexService {
         _ database: String,
         archivePath: String,
         store: LibraryStore,
-        includeSubfolders: Bool,
         confirmedRemovals: Int,
         scheduled: Bool = false
     ) {
@@ -1212,7 +1264,6 @@ private actor IndexService {
             do {
                 summary = try await LibraryScanner.scan(
                     root: root,
-                    includeSubfolders: includeSubfolders,
                     confirmedRemovals: confirmedRemovals,
                     store: store,
                     session: session,
@@ -1257,6 +1308,7 @@ private actor IndexService {
         guard scans[database]?.session === session else { return }
         if let store = stores[database] {
             try? await store.refreshLocalTags()
+            if summary?.pruned == true { await removeOrphanedThumbnails(database, store: store) }
         }
         scans[database]?.running = false
         scans[database]?.summary = summary
@@ -1267,6 +1319,18 @@ private actor IndexService {
             if summary.withheld == nil { beginFrames(database) }
             beginMedia(database)
             beginGrouping(database)
+        }
+    }
+
+    /// Deletes the stored images of videos that a rescan removed. Files beside the videos are never touched.
+    private func removeOrphanedThumbnails(_ database: String, store: LibraryStore) async {
+        // The folder is read before the ids, so an image stored in between can't look like it has no video.
+        guard let directory = try? thumbnailDirectory(database),
+              let files = try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil),
+              let ids = try? await store.videoIDs() else { return }
+        for file in files {
+            guard let id = ThumbnailFile.videoID(ofStoredFile: file.lastPathComponent), !ids.contains(id) else { continue }
+            try? FileManager.default.removeItem(at: file)
         }
     }
 

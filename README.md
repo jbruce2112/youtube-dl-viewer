@@ -17,11 +17,11 @@ Play shows the video in this window, using the VLC engine, so you can keep brows
 - Drag the edge under the video to make the picture taller or shorter
 - Keep the catalog and watch state on the index server, shared by the Mac, the iPhone, and the Windows app
 - Browse collections of subjects chosen for each video
-- Read the top comments for a video, including after the video file itself is removed
+- Read the top comments for a video
 
 Collections group videos that share a subject. The index server asks the xAI API to read the title and the YouTube tags and name one to three subjects. YouTube tags are fetched with yt-dlp on the Mac when a video has none, then sent to the server. A video is sent once unless its title or tags change. The API key stays on the index server and is not part of the database. A subject has to match at least three videos, and not most of the library, before it is listed.
 
-The index is one SQLite file per archive, opened only by the index server. The file name comes from the archive's path. Launching an app does not walk the archive. The server walks it by itself once the last rescan is 6 hours old, and Rescan asks for one right away. Watch state, favorites, and recently viewed videos stay in that index and are kept when a file is rescanned. Recent keeps the newest 100 plays. This Mac also fetches up to 30 top-level comments per video with yt-dlp and sends them to the server, stored by YouTube id. A rescan can drop the video row and leave the comments. The phone does not fetch or show comments.
+The index is one SQLite file per archive, opened only by the index server. The file name comes from the archive's path. Launching an app does not walk the archive. The server walks it by itself once the last rescan is 6 hours old, and Rescan asks for one right away. Watch state, favorites, and recently viewed videos stay in that index and are kept when a file is rescanned. Recent keeps the newest 100 plays. This Mac also fetches up to 30 top-level comments per video with yt-dlp and sends them to the server, stored by YouTube id. When a rescan drops the last copy of a video, its comments and stored thumbnail go too. The phone does not fetch or show comments.
 
 Play records the position from the player in this window. Open in External Player still asks the VLC app for the playhead. The first time, macOS may ask for permission to control VLC. Other players open the file without reporting a position; use Mark as Watched for those. A video counts as watched at 95% or in the last 15 seconds, whichever is later. Quitting in the first few seconds leaves the saved state alone.
 
@@ -55,7 +55,13 @@ The iOS app is in `ios/`. It needs iOS 27. Open `ios/YouTubeDLViewer.xcodeproj`,
 ./scripts/build-ios.sh
 ```
 
-The first screen asks for the index server address and token. When that server has more than one library, the next screen asks which one to open. A video folder is optional, and only for files that are already on the iPhone. Playback uses the same VLC engine, with a full-width player, a mini player, and full screen. The phone plays each video from the playback address stored with the library. Add the share username and password in Settings when that server asks for them. YouTube tag downloads and comment downloads stay on the Mac. The phone does not fetch or show comments. Subject grouping runs on the index server.
+The first screen asks for the index server address and token. When that server has more than one library, the next screen asks which one to open. Videos and thumbnails come from that server. Playback uses the same VLC engine, with a full-width player, a mini player, and full screen. If the server restarts during a video, Play continues from the same place. YouTube tag downloads and comment downloads stay on the Mac. The phone does not fetch or show comments. Subject grouping runs on the index server.
+
+To run the app's tests in the simulator, against a server and a sample archive made for the test (needs ffmpeg):
+
+```bash
+./scripts/test-ios.sh
+```
 
 To make a small archive for the server:
 
@@ -78,7 +84,7 @@ How to build and run it is in [windows/README.md](windows/README.md).
 
 ## Index server
 
-The Mac app, the Windows app, and the iPhone app talk to one server. That process is the only one that opens the database. The archive folder is set on the server, and the catalog stores that path. The Mac and Windows apps ask for each video by id and the server sends the bytes. The iPhone app still opens a file path; it will play from the server in a later change.
+The Mac app, the Windows app, and the iPhone app talk to one server. That process is the only one that opens the database. The archive folder is set on the server, and the catalog stores that path. Every app asks for each video by id and the server sends the bytes.
 
 The server has no library until `archives` names a folder. It does not open the index that already lives on the share. Leave that copy where it is until you decide to retire it. An old app that can still open the share file can replace it.
 
@@ -180,6 +186,6 @@ To run the server from the source in the repo directory instead, use `docker com
 
 Each app saves the server URL and the token in its own settings. On the Mac that is Settings. On the iPhone it is the first screen. On Windows it is the first window. Leave the token blank when a token is already saved. Use the Ubuntu machine's address on the local network, such as `http://192.168.1.20:8765`. The Mac and iPhone apps allow that local HTTP connection.
 
-The Mac opens the library the server already has. When that library is empty, the Mac asks the server to rescan. Rescan walks the archive on the server. The Mac looks for changes when you switch to it and every 5 minutes, and reads the list again when there are any. Play streams the video. The iPhone and the Windows app open a library that already exists.
+The Mac opens the library the server already has. When that library is empty, the Mac asks the server to rescan. Rescan walks the archive on the server. The Mac and the iPhone look for changes when you switch to the app and every 5 minutes while it is open, and read the list again when there are any. Play streams the video. The iPhone and the Windows app open a library that already exists.
 
 To move a server that is already running on the Mac, copy its `server-data` directory into `/var/lib/youtube-dl-viewer/data` in the volume, point the apps at the new URL, and set `INDEX_ARCHIVES` to the folder inside the container. `user_version` stays 6. Away from the server, an app shows the startup snapshot it already keeps and does not write watch progress for that session.

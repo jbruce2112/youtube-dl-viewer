@@ -74,7 +74,6 @@ struct LibraryCommands: Commands {
 struct SettingsView: View {
     var model: LibraryModel
     @AppStorage(Players.preferredKey) private var preferredPlayerID = "system"
-    @AppStorage("includeSubfolders") private var includeSubfolders = true
     @State private var serverURLDraft = ""
     @State private var serverTokenDraft = ""
 
@@ -89,11 +88,6 @@ struct SettingsView: View {
                 model.chooseDefaultApp()
             }
             Text("Play streams the video from the index server. Open in External Player uses the app chosen here when the file is on this Mac.")
-                .font(.callout)
-                .foregroundStyle(.secondary)
-
-            Toggle("Include subfolders", isOn: $includeSubfolders)
-            Text("Applies the next time you rescan.")
                 .font(.callout)
                 .foregroundStyle(.secondary)
 

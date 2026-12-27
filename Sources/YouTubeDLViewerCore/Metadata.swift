@@ -14,6 +14,8 @@ public struct ParsedMetadata: Sendable, Equatable {
     public var tags: [String]
     public var viewCount: Int64?
     public var playlist: String
+    /// When yt-dlp fetched the details, which it does just before the download. youtube-dl never saved this.
+    public var fetchedAt: TimeInterval?
 }
 
 public enum Metadata {
@@ -54,7 +56,8 @@ public enum Metadata {
             extractor: cappedOptional(string(object["extractor_key"]) ?? string(object["extractor"]), limit: 80),
             tags: tags,
             viewCount: nonNegativeInt(object["view_count"]),
-            playlist: playlist
+            playlist: playlist,
+            fetchedAt: fetchTime(object["epoch"])
         )
     }
 
@@ -134,6 +137,14 @@ public enum Metadata {
         }
         guard let number, number.isFinite, number >= 0 else { return nil }
         return number
+    }
+
+    /// Nil for a time before YouTube existed or in the future.
+    private static func fetchTime(_ value: Any?) -> TimeInterval? {
+        guard let time = finiteNonNegative(value), time >= 1_108_339_200,
+              time <= Date().timeIntervalSince1970 + 24 * 60 * 60
+        else { return nil }
+        return time
     }
 
     private static func nonNegativeInt(_ value: Any?) -> Int64? {
