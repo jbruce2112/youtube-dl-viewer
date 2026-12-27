@@ -275,6 +275,58 @@ final class LibraryFlowUITests: XCTestCase {
     }
 
     @MainActor
+    func testCommentsTagsAndLibraryStatus() throws {
+        let app = try launch()
+        let rick = app.buttons["Never Gonna Give You Up"]
+        let radio = app.buttons["Radio Hour"]
+        XCTAssertTrue(rick.waitForExistence(timeout: 20), app.debugDescription)
+        XCTAssertTrue(radio.exists, app.debugDescription)
+        attach(app, name: "10-grid-with-sound-only")
+
+        rick.tap()
+        XCTAssertTrue(app.staticTexts["360p (640×360)"].waitForExistence(timeout: 5), app.debugDescription)
+        XCTAssertTrue(app.staticTexts["H.264"].exists, app.debugDescription)
+        let comment = app.staticTexts["A made-up comment for the test."]
+        XCTAssertTrue(comment.waitForExistence(timeout: 5), app.debugDescription)
+        attach(app, name: "11-detail")
+        app.swipeUp()
+        attach(app, name: "12-comments")
+        app.swipeDown()
+
+        app.buttons["Test Footage"].tap()
+        XCTAssertTrue(radio.waitForNonExistence(timeout: 5), app.debugDescription)
+        XCTAssertTrue(rick.waitForExistence(timeout: 5), app.debugDescription)
+        attach(app, name: "13-collection")
+
+        app.buttons["Collections"].tap()
+        let all = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "All Videos")).firstMatch
+        XCTAssertTrue(all.waitForExistence(timeout: 5), app.debugDescription)
+        attach(app, name: "14-collections")
+        all.tap()
+        XCTAssertTrue(radio.waitForExistence(timeout: 5), app.debugDescription)
+
+        app.buttons["Library Options"].tap()
+        app.buttons["Library Status"].tap()
+        XCTAssertTrue(app.staticTexts["Running time"].waitForExistence(timeout: 5)
+            || app.otherElements.matching(NSPredicate(format: "label BEGINSWITH %@", "Running time")).firstMatch.exists,
+            app.debugDescription)
+        attach(app, name: "16-status-top")
+        let unread = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Files the server couldn't read")).firstMatch
+        for page in 0..<8 where !unread.isHittable {
+            app.swipeUp()
+            attach(app, name: "17-status-\(page)")
+        }
+        unread.tap()
+        app.swipeUp()
+        attach(app, name: "18-status-cleanup")
+        // The grid behind the sheet has a button with this name too.
+        app.collectionViews.buttons["Broken File"].firstMatch.tap()
+        XCTAssertTrue(app.staticTexts["Broken File.mp4"].waitForExistence(timeout: 5), app.debugDescription)
+        XCTAssertTrue(app.staticTexts["Couldn't be read"].exists, app.debugDescription)
+        attach(app, name: "19-opened-from-status")
+    }
+
+    @MainActor
     private func launch() throws -> XCUIApplication {
         let environment = ProcessInfo.processInfo.environment
         guard let url = environment["INDEX_URL"], let token = environment["INDEX_TOKEN"] else {
