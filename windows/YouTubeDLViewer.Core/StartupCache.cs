@@ -68,18 +68,6 @@ public static class StartupCache
 
     public static string CacheRoot() => Path.Combine(AppDataStore.DefaultRoot(), "startup");
 
-    public static long? ByteSize(string path)
-    {
-        try
-        {
-            return File.Exists(path) ? new FileInfo(path).Length : null;
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-        {
-            return null;
-        }
-    }
-
     public static StartupSnapshot? Load(string databasePath, string? root = null)
     {
         try
@@ -138,27 +126,6 @@ public static class StartupCache
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
         {
-        }
-    }
-
-    /// <summary>The parent of the database file exists, is a directory, and can be read.</summary>
-    public static bool DirectoryIsReachable(string databasePath)
-    {
-        var parent = Path.GetDirectoryName(databasePath);
-        if (string.IsNullOrEmpty(parent) || !Directory.Exists(parent))
-        {
-            return false;
-        }
-
-        try
-        {
-            using var entries = Directory.EnumerateFileSystemEntries(parent).GetEnumerator();
-            _ = entries.MoveNext();
-            return true;
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-        {
-            return false;
         }
     }
 
