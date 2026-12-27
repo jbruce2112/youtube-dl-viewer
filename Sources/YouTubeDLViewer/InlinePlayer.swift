@@ -44,6 +44,9 @@ final class InlineViewer {
     private var lastLength: TimeInterval?
     /// True after the stream broke off before the end, such as when the server restarts.
     private var interrupted = false
+    /// Readings in a row that said the player stopped without reaching the end. Reset by `play`.
+    private var stoppedReadings = 0
+    private var hasPlayed = false
     private var lastRecord = Date.distantPast
     private var loop: Task<Void, Never>?
     var playbackError: String?
@@ -66,6 +69,8 @@ final class InlineViewer {
         lastPosition = resume ?? 0
         lastLength = nil
         interrupted = false
+        stoppedReadings = 0
+        hasPlayed = false
         playbackError = nil
         lastRecord = .distantPast
         guard surfaceReady else { return }
@@ -135,7 +140,8 @@ final class InlineViewer {
         } else {
             // A finished video is already stored as watched.
             guard !player.didReachEnd else { return nil }
-            position = Self.seconds(player.currentTime)
+            // A stopped player reads zero.
+            position = player.state == .stopped ? lastPosition : Self.seconds(player.currentTime)
             length = player.duration.map(Self.seconds)
         }
         guard let progress = WatchRules.record(position: position, duration: length) else { return nil }
@@ -195,6 +201,7 @@ final class InlineViewer {
             didSeek = true
             try? player.seek(to: .seconds(resume))
         }
+        if canSeek { hasPlayed = true }
         if canSeek, didSeek {
             let position = Self.seconds(player.currentTime)
             if position > 0 { lastPosition = position }
@@ -219,7 +226,13 @@ final class InlineViewer {
             return
         }
         markedEnded = false
-        guard !interrupted else { return }
+        // When the server goes away, libVLC plays what it has buffered and then stops without an error or an end.
+        // The second reading rules out the moment between two videos. `stop()` ends this loop, so it is not seen here.
+        stoppedReadings = player.state == .stopped && hasPlayed ? stoppedReadings + 1 : 0
+        if stoppedReadings >= 2, !interrupted {
+            await noteInterruption(path)
+        }
+        guard !interrupted, stoppedReadings == 0 else { return }
         guard Date().timeIntervalSince(lastRecord) >= 2 else { return }
         lastRecord = Date()
         let position = Self.seconds(player.currentTime)
