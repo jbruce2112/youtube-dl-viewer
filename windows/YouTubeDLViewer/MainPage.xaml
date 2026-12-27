@@ -60,7 +60,7 @@
                             <TextBlock Text="Stop" VerticalAlignment="Center" />
                         </StackPanel>
                     </Button>
-                    <DropDownButton x:Name="LibraryButton" VerticalAlignment="Center" Visibility="Collapsed"
+                    <DropDownButton x:Name="LibraryButton" Click="Library_Click" VerticalAlignment="Center" Visibility="Collapsed"
                                     AutomationProperties.Name="Library" ToolTipService.ToolTip="Choose a library">
                         <FontIcon Glyph="&#xE8F1;" FontSize="16" />
                     </DropDownButton>

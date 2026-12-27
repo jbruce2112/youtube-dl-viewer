@@ -13,41 +13,32 @@ public sealed partial class MainPage
     private const VirtualKey Comma = (VirtualKey)188;
 
     private LibraryStatusWindow? _status;
-    private string _librariesShown = "";
 
     private void RefreshScreens()
     {
         StatusButton.IsEnabled = _session.CanUseIndex;
         LibraryButton.Visibility = _session.ServerLibraries.Count > 1 ? Visibility.Visible : Visibility.Collapsed;
-        var shown = string.Join("\n", _session.ServerLibraries.Select(entry => entry.Database));
-        if (shown != _librariesShown)
-        {
-            _librariesShown = shown;
-            var menu = new MenuFlyout();
-            foreach (var entry in _session.ServerLibraries)
-            {
-                var item = new RadioMenuFlyoutItem
-                {
-                    Text = LibrarySession.LibraryTitle(entry),
-                    GroupName = "library",
-                    Tag = entry.Database,
-                };
-                item.Click += (_, _) => _session.OpenLibrary(entry.Database);
-                menu.Items.Add(item);
-            }
+    }
 
-            LibraryButton.Flyout = menu;
+    /// <summary>
+    /// A new menu for each click. Another library opens while the menu that chose it is still closing, so that one is left alone.
+    /// </summary>
+    private void Library_Click(object sender, RoutedEventArgs e)
+    {
+        var menu = new MenuFlyout { Placement = Microsoft.UI.Xaml.Controls.Primitives.FlyoutPlacementMode.BottomEdgeAlignedLeft };
+        foreach (var entry in _session.ServerLibraries)
+        {
+            var item = new RadioMenuFlyoutItem
+            {
+                Text = LibrarySession.LibraryTitle(entry),
+                GroupName = "library",
+                IsChecked = entry.Database == _session.DatabaseName,
+            };
+            item.Click += (_, _) => _session.OpenLibrary(entry.Database);
+            menu.Items.Add(item);
         }
 
-        // Another library opens while this menu is still closing, so the menu stays and only its mark moves.
-        foreach (var item in (LibraryButton.Flyout as MenuFlyout)?.Items.OfType<RadioMenuFlyoutItem>() ?? [])
-        {
-            var open = (string)item.Tag == _session.DatabaseName;
-            if (item.IsChecked != open)
-            {
-                item.IsChecked = open;
-            }
-        }
+        menu.ShowAt(LibraryButton);
     }
 
     private void Status_Click(object sender, RoutedEventArgs e) => ShowStatus();

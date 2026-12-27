@@ -234,6 +234,7 @@ def screens(app, window, stub, text, said, press):
         press(menu)
         item = wait(lambda: next((e for w in Desktop(backend="uia").windows(process=app.pid)
                                   for e in w.descendants(control_type="MenuItem") if e.window_text() == name), None))
+        time.sleep(0.3)  # The menu is still sliding open.
         if (item is not None) if quiet else check(f"the library menu lists {name}", item is not None):
             press(item)
 
