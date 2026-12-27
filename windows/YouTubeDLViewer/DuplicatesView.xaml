@@ -1,0 +1,83 @@
+<?xml version="1.0" encoding="utf-8" ?>
+<UserControl
+    x:Class="YouTubeDLViewer.DuplicatesView"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+    <Grid Background="{ThemeResource SolidBackgroundFillColorBaseBrush}">
+        <StackPanel x:Name="Message" VerticalAlignment="Center" HorizontalAlignment="Center" MaxWidth="420" Spacing="8">
+            <ProgressRing x:Name="Loading" IsActive="True" />
+            <TextBlock x:Name="MessageTitle" FontSize="20" FontWeight="SemiBold" HorizontalAlignment="Center" />
+            <TextBlock x:Name="MessageDetail" TextWrapping="Wrap" TextAlignment="Center" />
+        </StackPanel>
+
+        <Grid x:Name="Review" Visibility="Collapsed">
+            <Grid.RowDefinitions>
+                <RowDefinition Height="Auto" />
+                <RowDefinition Height="*" />
+                <RowDefinition Height="Auto" />
+            </Grid.RowDefinitions>
+            <Grid x:Name="ReadingBar" Padding="12,8" ColumnSpacing="12" Visibility="Collapsed"
+                  BorderBrush="{ThemeResource DividerStrokeColorDefaultBrush}" BorderThickness="0,0,0,1">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
+                <ProgressBar x:Name="ReadingProgress" Width="180" VerticalAlignment="Center" />
+                <TextBlock x:Name="ReadingText" Grid.Column="1" VerticalAlignment="Center" TextWrapping="Wrap" />
+                <Button x:Name="RefreshButton" Grid.Column="2" Content="Refresh" Click="Refresh_Click"
+                        ToolTipService.ToolTip="Compares the copies again with what the server has read so far" />
+            </Grid>
+            <Grid Grid.Row="1">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="320" />
+                    <ColumnDefinition Width="*" />
+                </Grid.ColumnDefinitions>
+                <ListView x:Name="GroupList" SelectionChanged="GroupList_SelectionChanged" ContainerContentChanging="GroupList_ContainerContentChanging"
+                          BorderBrush="{ThemeResource DividerStrokeColorDefaultBrush}" BorderThickness="0,0,1,0">
+                    <ListView.ItemContainerStyle>
+                        <Style TargetType="ListViewItem" BasedOn="{StaticResource DefaultListViewItemStyle}">
+                            <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+                        </Style>
+                    </ListView.ItemContainerStyle>
+                    <ListView.ItemTemplate>
+                        <DataTemplate>
+                            <Grid ColumnSpacing="8" Padding="0,6" ToolTipService.ToolTip="{Binding Title}">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="Auto" />
+                                </Grid.ColumnDefinitions>
+                                <StackPanel>
+                                    <TextBlock Text="{Binding Title}" FontWeight="{Binding TitleWeight}" TextTrimming="CharacterEllipsis" />
+                                    <TextBlock Text="{Binding Detail}" FontSize="12" Opacity="0.7" Visibility="{Binding DetailVisibility}" />
+                                </StackPanel>
+                                <TextBlock Grid.Column="1" Text="{Binding Marked}" FontSize="12" Opacity="0.7" VerticalAlignment="Center" />
+                                <FontIcon Grid.Column="1" Glyph="&#xE7BA;" FontSize="16" Visibility="{Binding WarningVisibility}"
+                                          Foreground="{ThemeResource SystemFillColorCautionBrush}"
+                                          AutomationProperties.Name="Every copy is marked" ToolTipService.ToolTip="Every copy is marked" />
+                            </Grid>
+                        </DataTemplate>
+                    </ListView.ItemTemplate>
+                </ListView>
+                <ScrollViewer x:Name="Comparison" Grid.Column="1" Padding="18" HorizontalScrollMode="Auto" HorizontalScrollBarVisibility="Auto" />
+            </Grid>
+            <Grid Grid.Row="2" Padding="12" ColumnSpacing="12"
+                  BorderBrush="{ThemeResource DividerStrokeColorDefaultBrush}" BorderThickness="0,1,0,0">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
+                <StackPanel VerticalAlignment="Center">
+                    <TextBlock x:Name="MarkedText" />
+                    <TextBlock x:Name="ProblemText" FontSize="12" TextWrapping="Wrap" Foreground="{ThemeResource SystemFillColorCriticalBrush}" />
+                </StackPanel>
+                <Button x:Name="SuggestedButton" Grid.Column="1" Click="Suggested_Click"
+                        ToolTipService.ToolTip="Marks every extra copy of the same YouTube video, except where a copy needs a closer look" />
+                <Button x:Name="ClearButton" Grid.Column="2" Content="Clear Marks" Click="Clear_Click" />
+                <Button x:Name="FilesButton" Grid.Column="3" Content="List Files to Delete…" Click="Files_Click" Style="{ThemeResource AccentButtonStyle}" />
+            </Grid>
+        </Grid>
+    </Grid>
+</UserControl>

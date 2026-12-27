@@ -126,6 +126,12 @@
                     <StackPanel Grid.Row="1" Spacing="6" Margin="12">
                         <TextBlock x:Name="GroupingText" TextWrapping="Wrap" Opacity="0.8" />
                         <Button x:Name="GroupButton" Content="Group subjects" Click="Group_Click" HorizontalAlignment="Stretch" />
+                        <Button x:Name="DuplicatesButton" Content="Review duplicates" Click="Duplicates_Click" HorizontalAlignment="Stretch"
+                                ToolTipService.ToolTip="Compare copies of the same video (Ctrl+Shift+D)">
+                            <Button.KeyboardAccelerators>
+                                <KeyboardAccelerator Key="D" Modifiers="Control,Shift" Invoked="Duplicates_Invoked" />
+                            </Button.KeyboardAccelerators>
+                        </Button>
                     </StackPanel>
                 </Grid>
                 <Border x:Name="SidebarSplitter" Grid.Column="1" Background="Transparent"

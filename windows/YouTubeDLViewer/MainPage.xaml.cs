@@ -117,6 +117,7 @@ public sealed partial class MainPage : Page
     private void Shutdown()
     {
         _session.Shutdown();
+        CloseDuplicates();
         ClosePlayerWindow();
     }
 
