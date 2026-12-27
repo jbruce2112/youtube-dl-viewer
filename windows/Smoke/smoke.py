@@ -165,6 +165,10 @@ def use(app, window, handle, stub):
     next(e for e in window.descendants(control_type="Button") if e.window_text() == "Review duplicates").invoke()
     check("the duplicates window opens again", wait(lambda: any(
         w.window_text() == "Duplicates" for w in Desktop(backend="uia").windows(process=app.pid))) is not None)
+    # The app does not save again within a second of the last save, and it saves every 5 seconds.
+    saved = len(stub.asked("PUT", "/videos/1/watch"))
+    wait(lambda: len(stub.asked("PUT", "/videos/1/watch")) > saved, 10)
+    time.sleep(2)
     started = time.time()
     window.close()
     check("the app closes", wait(lambda: app.poll() is not None, 15) is not None, f"after {time.time() - started:.1f} s")
