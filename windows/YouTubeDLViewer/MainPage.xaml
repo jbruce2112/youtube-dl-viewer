@@ -60,6 +60,14 @@
                             <TextBlock Text="Stop" VerticalAlignment="Center" />
                         </StackPanel>
                     </Button>
+                    <DropDownButton x:Name="LibraryButton" VerticalAlignment="Center" Visibility="Collapsed"
+                                    AutomationProperties.Name="Library" ToolTipService.ToolTip="Choose a library">
+                        <FontIcon Glyph="&#xE8F1;" FontSize="16" />
+                    </DropDownButton>
+                    <Button x:Name="StatusButton" Click="Status_Click" VerticalAlignment="Center" AutomationProperties.Name="Library Status"
+                            ToolTipService.ToolTip="Library Status: size, formats, and what the library is missing (Ctrl+Shift+I)">
+                        <FontIcon Glyph="&#xE9D2;" FontSize="16" />
+                    </Button>
                     <Button x:Name="FavoritesButton" Click="Favorites_Click" VerticalAlignment="Center">
                         <StackPanel Orientation="Horizontal" Spacing="6">
                             <SymbolIcon Symbol="OutlineStar" VerticalAlignment="Center" />
@@ -81,7 +89,7 @@
                         <Button x:Name="ListLayoutButton" Content="List" Click="ListLayout_Click" MinWidth="64" MinHeight="32" VerticalAlignment="Center" />
                         <Button x:Name="GridLayoutButton" Content="Grid" Click="GridLayout_Click" MinWidth="64" MinHeight="32" VerticalAlignment="Center" />
                     </StackPanel>
-                    <AutoSuggestBox x:Name="SearchBox" PlaceholderText="Search videos" QueryIcon="Find" Width="240" VerticalAlignment="Center" TextChanged="Search_TextChanged" />
+                    <AutoSuggestBox x:Name="SearchBox" PlaceholderText="Search videos" QueryIcon="Find" Width="200" VerticalAlignment="Center" TextChanged="Search_TextChanged" />
                     <ComboBox x:Name="ScopeBox" Width="132" Margin="4,0" VerticalAlignment="Center" SelectionChanged="Scope_Changed">
                         <ComboBoxItem Content="All" />
                         <ComboBoxItem Content="Filename" />
@@ -203,6 +211,7 @@
                                         <local:AspectBox>
                                             <Border Background="Black" CornerRadius="8">
                                                 <Grid>
+                                                    <FontIcon Glyph="{Binding Glyph}" FontSize="32" Foreground="Gray" />
                                                     <local:Poster Thumbnail="{Binding Thumbnail}" />
                                                     <TextBlock Text="♥" Margin="8" HorizontalAlignment="Left" VerticalAlignment="Top"
                                                                Foreground="IndianRed" FontSize="18" Visibility="{Binding HeartVisibility}" />

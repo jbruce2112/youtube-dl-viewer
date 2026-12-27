@@ -43,6 +43,7 @@ public sealed partial class LibrarySession
                 return;
             }
 
+            ServerLibraries = catalog.Libraries;
             if (ChooseLibrary(catalog, database, video, out var choices) is not { } entry)
             {
                 Connecting = false;
@@ -136,6 +137,7 @@ public sealed partial class LibrarySession
             _archivedComment = null;
             _archived.Clear();
             _unsavedWatch.Clear();
+            _soundOnly = [];
             Collections = [];
             Selection.Clear();
             Rows.Show([]);
@@ -169,6 +171,7 @@ public sealed partial class LibrarySession
         }
 
         ThumbnailImages.Reset(remote.Thumbnail);
+        Attempt(LoadSoundOnly);
         LoadDetail();
         if (_snapshot == null)
         {

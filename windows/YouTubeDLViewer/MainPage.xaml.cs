@@ -44,6 +44,7 @@ public sealed partial class MainPage : Page
     private bool _trackingMainWindow;
     private string _catalogSignature = "";
     private TextBlock? _progressLine;
+    private bool _settingsOpen;
     private bool _sidebarDragging;
     private bool _detailDragging;
     private bool _columnDragging;
@@ -116,6 +117,7 @@ public sealed partial class MainPage : Page
 
     private void Shutdown()
     {
+        _status?.Close();
         _session.Shutdown();
         ClosePlayerWindow();
     }
@@ -223,6 +225,7 @@ public sealed partial class MainPage : Page
         EmptyTitle.Text = _session.EmptyTitle;
         EmptyDetail.Text = _session.EmptyDetail;
         EmptyAction.Content = _session.HasLibrary ? (_session.IsScanning ? "Stop" : "Show all videos") : "Connect to a server…";
+        RefreshScreens();
         RenderDetail();
         PlacePlayer();
         UpdatePlayerChrome();
@@ -481,7 +484,7 @@ public sealed partial class MainPage : Page
 
         _progressLine = new TextBlock { Text = ProgressWords(detail), Opacity = 0.75 };
         DetailBody.Children.Add(_progressLine);
-        var actions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
+        var actions = new WrapRow { Spacing = 8 };
         actions.Children.Add(MakeButton(detail.ResumePosition > 0 ? "Resume" : "Play", () => _ = PlaySelection([detail.Id], false)));
         if (detail.ResumePosition > 0)
         {
@@ -497,38 +500,9 @@ public sealed partial class MainPage : Page
         actions.Children.Add(MakeButton(detail.WatchStatus == WatchStatus.Watched ? "Mark as unwatched" : "Mark as watched", () => _session.Mark([detail.Id], detail.WatchStatus != WatchStatus.Watched)));
         actions.Children.Add(MakeButton(detail.IsFavorite ? "Unfavorite" : "Favorite", () => _session.SetFavorite([detail.Id], !detail.IsFavorite)));
         actions.Children.Add(MakeButton("Copy link", () => _session.CopyLink([detail.Id])));
-        DetailBody.Children.Add(new ScrollViewer { HorizontalScrollBarVisibility = ScrollBarVisibility.Auto, VerticalScrollBarVisibility = ScrollBarVisibility.Disabled, Content = actions });
+        DetailBody.Children.Add(actions);
 
-        var capsules = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };
-        foreach (var subject in detail.Subjects)
-        {
-            var listed = _session.Collections.Any(item => item.Tag == subject.Tag);
-            var button = new Button { Content = subject.Name };
-            if (listed)
-            {
-                var tag = subject.Tag;
-                button.Click += (_, _) => _session.ShowCollection(tag);
-            }
-
-            capsules.Children.Add(button);
-        }
-
-        foreach (var tag in detail.Tags)
-        {
-            capsules.Children.Add(new Border
-            {
-                Padding = new Thickness(8, 4, 8, 4),
-                CornerRadius = new CornerRadius(12),
-                Background = (Brush)Application.Current.Resources["SubtleFillColorSecondaryBrush"],
-                Child = new TextBlock { Text = tag },
-            });
-        }
-
-        if (capsules.Children.Count > 0)
-        {
-            DetailBody.Children.Add(capsules);
-        }
-
+        AddCapsules(detail);
         AddFact("Channel", string.IsNullOrEmpty(detail.Channel) ? detail.Uploader : detail.Channel);
         if (!string.IsNullOrEmpty(detail.Uploader) && detail.Uploader != detail.Channel && !string.IsNullOrEmpty(detail.Channel))
         {
@@ -545,6 +519,9 @@ public sealed partial class MainPage : Page
             AddFact("Duration", DisplayFormat.Duration(detail.Duration));
         }
 
+        AddFact("Size", detail.Ext.ToUpperInvariant() + " · " + DisplayFormat.Bytes(detail.FileSize));
+        AddFact("Resolution", detail.ResolutionLabel);
+        AddFact("Codec", detail.CodecLabel);
         if (detail.ViewCount is long views)
         {
             AddFact("Views", views.ToString("N0"));
@@ -561,7 +538,6 @@ public sealed partial class MainPage : Page
         AddComments(detail.VideoId);
         DetailBody.Children.Add(new TextBlock { Text = detail.Path, Opacity = 0.7, TextWrapping = TextWrapping.Wrap, IsTextSelectionEnabled = true });
         AddFact("File", detail.Filename);
-        AddFact("Size", DisplayFormat.Bytes(detail.FileSize));
         AddFact("Modified", detail.FileModified.ToLocalTime().ToString("g"));
         AddFact("Folder", detail.RelativeDirectory);
     }
@@ -1030,9 +1006,9 @@ public sealed partial class MainPage : Page
             AddMenu("Play from Start", () => _ = PlaySelection(ids, true));
         }
 
-        AddMenu("Open in External Player", () => OpenOrPlay(_session.OpenExternal(ids), ids));
-        AddMenu("Open with Default App", () => OpenOrPlay(_session.OpenDefault(ids), ids));
-        AddMenu("Open with", () => OpenOrPlay(_session.OpenWith(WindowHandle, ids), ids));
+        AddMenu("Open in External Player", () => OpenOrPlay(_session.OpenIn(_session.PreferredPlayer, ids), ids));
+        AddMenu("Open with Default App", () => OpenOrPlay(_session.OpenIn(ExternalPlayer.SystemId, ids), ids));
+        AddOpenWithMenu(ids);
         AddMenu("Mark as Watched", () => _session.Mark(ids, true));
         AddMenu("Mark as Unwatched", () => _session.Mark(ids, false));
         var favorite = ids.All(id => _session.Rows.FirstOrDefault(row => row.Id == id)?.IsFavorite == true);
@@ -1230,12 +1206,20 @@ public sealed partial class MainPage : Page
 
     private async void Settings_Click(object sender, RoutedEventArgs e)
     {
+        // The shortcut works from the player window too, and only one dialog can be open.
+        if (_settingsOpen)
+        {
+            return;
+        }
+
+        _settingsOpen = true;
         var include = new ToggleSwitch { Header = "Include subfolders", IsOn = _session.IncludeSubfolders };
         var server = new TextBox { Header = "Index server", Text = _session.PendingServerURL ?? "", PlaceholderText = "http://server:8765" };
         var token = new PasswordBox { Header = "Access token", PlaceholderText = "Leave blank to keep the saved token" };
         var after = 0;
         ContentDialog? dialog = null;
         var panel = new StackPanel { Spacing = 12, Width = 420 };
+        AddPlayerSetting(panel);
         panel.Children.Add(new TextBlock { Text = "Video folder", FontWeight = Microsoft.UI.Text.FontWeights.SemiBold });
         panel.Children.Add(new TextBlock { Text = _session.VideoFolder ?? "Not chosen", TextWrapping = TextWrapping.Wrap });
         panel.Children.Add(MakeButton("Choose video folder…", () =>
@@ -1262,12 +1246,13 @@ public sealed partial class MainPage : Page
         dialog = new ContentDialog
         {
             Title = "Settings",
-            Content = panel,
+            Content = new ScrollViewer { Content = panel },
             PrimaryButtonText = "Save",
             CloseButtonText = "Close",
             XamlRoot = XamlRoot,
         };
         var result = await dialog.ShowAsync();
+        _settingsOpen = false;
         _session.IncludeSubfolders = include.IsOn;
         _session.SaveIncludeSubfolders();
         if (result == ContentDialogResult.Primary)
@@ -1292,6 +1277,11 @@ public sealed partial class MainPage : Page
 
     private void HandlePlaybackKey(KeyRoutedEventArgs e, XamlRoot? root)
     {
+        if (HandleShortcut(e))
+        {
+            return;
+        }
+
         if (e.Key == Windows.System.VirtualKey.Escape && _fullScreen && !_inPip)
         {
             _fullScreen = false;
