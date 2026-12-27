@@ -192,6 +192,28 @@ final class LibraryFlowUITests: XCTestCase {
         }
     }
 
+    /// The mini player stays below the buttons that act on the selection.
+    @MainActor
+    func testSelectWhileAVideoPlays() throws {
+        let app = try launch()
+        let rick = app.buttons["Never Gonna Give You Up"]
+        XCTAssertTrue(rick.waitForExistence(timeout: 20), app.debugDescription)
+        rick.tap()
+        let play = app.buttons["Play"]
+        if play.waitForExistence(timeout: 4) { play.tap() } else { app.buttons["Resume"].tap() }
+        XCTAssertTrue(app.buttons["Pause"].waitForExistence(timeout: 8), app.debugDescription)
+        app.navigationBars.buttons["BackButton"].tap()
+        let close = app.buttons["Close the player"]
+        XCTAssertTrue(close.waitForExistence(timeout: 4), app.debugDescription)
+
+        startSelecting(app)
+        let watched = app.buttons["chosen-watched"]
+        XCTAssertTrue(watched.waitForExistence(timeout: 4), app.debugDescription)
+        XCTAssertLessThanOrEqual(watched.frame.maxY, close.frame.minY)
+        app.buttons["Done"].tap()
+        close.tap()
+    }
+
     @MainActor
     private func startSelecting(_ app: XCUIApplication) {
         app.buttons["Library Options"].tap()

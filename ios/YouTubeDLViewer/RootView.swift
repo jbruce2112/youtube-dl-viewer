@@ -55,13 +55,14 @@ struct PhoneShell: View {
     @Bindable var model: LibraryModel
 
     var body: some View {
-        NavigationStack {
-            LibraryScreen(model: model, showsCollectionsButton: true)
-                .navigationDestination(item: $model.selectedID) { id in
-                    DetailScreen(model: model, videoID: id)
-                }
-        }
-        .safeAreaInset(edge: .bottom, spacing: 0) {
+        // Below the stack, not over it: the screens inside it don't see an inset from out here, and would go under it.
+        VStack(spacing: 0) {
+            NavigationStack {
+                LibraryScreen(model: model, showsCollectionsButton: true)
+                    .navigationDestination(item: $model.selectedID) { id in
+                        DetailScreen(model: model, videoID: id)
+                    }
+            }
             BottomChrome(model: model)
         }
         .fullScreenCover(isPresented: $model.playerExpanded) {
@@ -85,23 +86,23 @@ struct PadShell: View {
     @Bindable var model: LibraryModel
 
     var body: some View {
-        NavigationSplitView {
-            CollectionsScreen(model: model)
-        } content: {
-            LibraryScreen(model: model, showsCollectionsButton: false)
-        } detail: {
-            if let id = model.selectedID {
-                DetailScreen(model: model, videoID: id)
-            } else {
-                ContentUnavailableView(
-                    "No Video Selected",
-                    systemImage: "play.rectangle",
-                    description: Text("Choose a video. It plays on this screen, and you can keep browsing.")
-                )
+        VStack(spacing: 0) {
+            NavigationSplitView {
+                CollectionsScreen(model: model)
+            } content: {
+                LibraryScreen(model: model, showsCollectionsButton: false)
+            } detail: {
+                if let id = model.selectedID {
+                    DetailScreen(model: model, videoID: id)
+                } else {
+                    ContentUnavailableView(
+                        "No Video Selected",
+                        systemImage: "play.rectangle",
+                        description: Text("Choose a video. It plays on this screen, and you can keep browsing.")
+                    )
+                }
             }
-        }
-        .navigationSplitViewStyle(.balanced)
-        .safeAreaInset(edge: .bottom, spacing: 0) {
+            .navigationSplitViewStyle(.balanced)
             BottomChrome(model: model)
         }
         .fullScreenCover(isPresented: $model.playerExpanded) {
