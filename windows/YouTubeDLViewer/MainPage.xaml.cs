@@ -57,6 +57,7 @@ public sealed partial class MainPage : Page
         InitializeComponent();
         _session = new LibrarySession(DispatcherQueue);
         _session.Changed += Refresh;
+        _session.Changed += AskAboutMissingVideos;
         _session.Player.Clock += UpdatePlayerChrome;
         _session.ProgressNoted += UpdateProgressLine;
         SizeChanged += (_, _) =>
@@ -87,6 +88,7 @@ public sealed partial class MainPage : Page
             if (App.Window != null)
             {
                 App.Window.Closed += (_, _) => Shutdown();
+                App.Window.Activated += Window_Activated;
             }
 
             DispatcherQueue.TryEnqueue(DispatcherQueuePriority.Low, () =>
@@ -1258,7 +1260,7 @@ public sealed partial class MainPage : Page
             Opacity = 0.75,
         });
         panel.Children.Add(include);
-        panel.Children.Add(new TextBlock { Text = "Applies the next time you rescan.", Opacity = 0.7 });
+        panel.Children.Add(new TextBlock { Text = SubfolderNote, Opacity = 0.7 });
         dialog = new ContentDialog
         {
             Title = "Settings",
@@ -1268,8 +1270,7 @@ public sealed partial class MainPage : Page
             XamlRoot = XamlRoot,
         };
         var result = await dialog.ShowAsync();
-        _session.IncludeSubfolders = include.IsOn;
-        _session.SaveIncludeSubfolders();
+        _session.SetIncludeSubfolders(include.IsOn);
         if (result == ContentDialogResult.Primary)
         {
             if (_session.ServerChanged(server.Text, token.Password))

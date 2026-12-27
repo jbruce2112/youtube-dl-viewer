@@ -112,8 +112,14 @@ public sealed class RemoteIndex
 
     public Task<IndexGroupStatus> GroupingStatus() => Get<IndexGroupStatus>("group");
 
-    public Task<IndexScanStatus> StartRescan(bool includeSubfolders) =>
-        Send<IndexScanStatus>(HttpMethod.Post, "rescan", new IndexRescanBody(includeSubfolders));
+    /// <summary>Whether every rescan of this library looks in subfolders, including the ones the server starts itself.</summary>
+    public Task SetIncludeSubfolders(bool included) =>
+        Send<IndexAck>(HttpMethod.Put, "rescan/settings", new IndexScanSettings(included));
+
+    /// <param name="includeSubfolders">Only for a server that does not keep that setting itself.</param>
+    /// <param name="confirmedRemovals">The number of missing videos someone agreed to remove, from <see cref="ScanSummary.Withheld"/>.</param>
+    public Task<IndexScanStatus> StartRescan(bool? includeSubfolders, int? confirmedRemovals = null) =>
+        Send<IndexScanStatus>(HttpMethod.Post, "rescan", new IndexRescanBody(includeSubfolders, confirmedRemovals));
 
     public Task<IndexScanStatus> StopRescan() => Send<IndexScanStatus>(HttpMethod.Post, "rescan/stop", null);
 
@@ -175,7 +181,8 @@ public sealed record IndexLibraryInfo(
     string? PlaybackURL,
     IndexRevision Revision,
     ScanInfo Scan,
-    bool KeyConfigured);
+    bool KeyConfigured,
+    bool? IncludeSubfolders = null);
 
 public sealed record IndexGroupStatus(
     bool Running,
@@ -199,7 +206,11 @@ file sealed record IndexViewBody(double ViewedAt);
 
 file sealed record IndexWatchBody(string Status, double Position, double? UpdatedAt);
 
-file sealed record IndexRescanBody(bool IncludeSubfolders);
+file sealed record IndexScanSettings(bool IncludeSubfolders);
+
+file sealed record IndexRescanBody(
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] bool? IncludeSubfolders,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] int? ConfirmedRemovals);
 
 file sealed class IndexCommentPage
 {
