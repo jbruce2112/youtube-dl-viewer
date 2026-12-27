@@ -102,7 +102,7 @@ In the Mac app's Settings, set the server to `http://127.0.0.1:8765` and paste t
 
 ### On Ubuntu
 
-The same program runs in Docker, from an Ubuntu 24.04 image. Install Docker Engine and the Compose plugin, copy this repo onto the Ubuntu machine, and build there so the image matches that machine.
+The same program runs in Docker, from an Ubuntu 24.04 image. GitHub Actions builds the image for Intel/AMD and ARM machines and publishes it as `ghcr.io/jbruce2112/youtube-dl-index`. Install Docker Engine and the Compose plugin, and clone this repo onto the Ubuntu machine for its `compose.yaml`. The image is public, so Docker needs no login.
 
 `compose.yaml` already sets `INDEX_ARCHIVES` to `/videos`. Before the first start, uncomment the archive volume and set the left side to the folder on the Ubuntu machine:
 
@@ -138,10 +138,10 @@ Leave `INDEX_TOKEN` unset and the first start writes a random token into the con
 From the repo directory:
 
 ```bash
-docker compose up -d --build
+docker compose up -d
 ```
 
-The first build downloads the Swift image and compiles the server. Later starts reuse the image. The container listens on port `8765` and comes back when the machine reboots.
+The first start downloads the image. The container listens on port `8765` and comes back when the machine reboots.
 
 Check it from the Ubuntu machine. Health needs no token:
 
@@ -160,6 +160,21 @@ docker compose exec index cat /var/lib/youtube-dl-viewer/index-server.json
 Copy `token` into each app. Leave `xAIKey` in the file when it has a value.
 
 `docker compose logs index` shows the listen address and the data directory. `docker compose down` stops the container and leaves the `index-data` volume in place. Removing that volume deletes the config and the databases.
+
+#### Updating
+
+A push to `main` that changes the server publishes a new image after a few minutes. From the repo directory:
+
+```bash
+docker compose pull
+docker compose up -d
+```
+
+`pull` downloads the new image, and `up -d` restarts the server on it. The `index-data` volume stays in place.
+
+When `compose.yaml` itself changes in this repo, run `git pull --rebase --autostash` first. That keeps your uncommitted edits, such as the archive mount.
+
+To run the server from the source in the repo directory instead, use `docker compose up -d --build`. That compiles it on the Ubuntu machine.
 
 ### In the apps
 
