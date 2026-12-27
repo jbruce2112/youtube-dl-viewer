@@ -1164,9 +1164,10 @@ final class LibraryModel {
                 tagFetchNote = nil
             }
             if savedChange || tagFetchRetries > 0 { scheduleReload() }
-            // The server groups these videos as their tags arrive. Without this the sidebar keeps saying they are waiting.
-            if savedChange { startSubjectGrouping() }
         }
+        // The server groups these videos as their tags arrive. Without this the sidebar keeps saying they are waiting.
+        // A quiet retry counts too: a video that turns out to be gone is grouped by its title.
+        if savedChange { startSubjectGrouping() }
     }
 
     /// Fresh videos, plus parked videos whose wait has elapsed. Videos still inside their wait are left out.

@@ -5,6 +5,48 @@ import FoundationNetworking
 @testable import YouTubeDLViewerCore
 
 final class IndexServerTests: XCTestCase {
+    /// The one video is still waiting for its tags, so the pass has nothing to send and never calls xAI.
+    func testGroupingStatusSaysHowManyVideosWaitForTags() async throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("ytv-index-\(UUID().uuidString)", isDirectory: true)
+        let archive = root.appendingPathComponent("archive", isDirectory: true)
+        try FileManager.default.createDirectory(at: archive, withIntermediateDirectories: true)
+        try Data("video".utf8).write(to: archive.appendingPathComponent("Talk [dQw4w9WgXcQ].mkv"))
+        let server = try IndexServer(options: IndexServerOptions(
+            dataRoot: root.appendingPathComponent("data", isDirectory: true),
+            token: "test-token",
+            listenHost: "127.0.0.1",
+            listenPort: 0,
+            xaiKey: "not-a-real-key",
+            archives: [archive.path]
+        ))
+        server.start()
+        defer {
+            server.stop()
+            try? FileManager.default.removeItem(at: root)
+        }
+        let base = try XCTUnwrap(URL(string: "http://127.0.0.1:\(server.port)"))
+        let catalog = try await IndexDirectory.catalog(baseURL: base, token: "test-token")
+        let library = try XCTUnwrap(catalog.libraries.first)
+        let client = RemoteIndex(baseURL: base, token: "test-token", database: library.database)
+        _ = try await client.startRescan(includeSubfolders: true)
+        for _ in 0..<50 {
+            let scan = try await client.rescanStatus()
+            if !scan.running { break }
+            try await Task.sleep(nanoseconds: 100_000_000)
+        }
+        _ = try await client.startGrouping()
+        var status = try await client.groupingStatus()
+        for _ in 0..<50 where status.running {
+            try await Task.sleep(nanoseconds: 100_000_000)
+            status = try await client.groupingStatus()
+        }
+        XCTAssertFalse(status.running)
+        XCTAssertEqual(status.total, 1)
+        XCTAssertEqual(status.assigned, 0)
+        XCTAssertEqual(status.note, "Subjects saved. 1 video is waiting for YouTube tags.")
+    }
+
     func testLibraryRoundTripStaysOnTheServer() async throws {
         let root = FileManager.default.temporaryDirectory
             .appendingPathComponent("ytv-index-\(UUID().uuidString)", isDirectory: true)

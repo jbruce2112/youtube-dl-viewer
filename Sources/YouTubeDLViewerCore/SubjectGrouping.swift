@@ -40,6 +40,30 @@ public struct SubjectProgress: Equatable, Sendable {
     }
 }
 
+/// Videos left out of grouping because nobody has recorded whether they have tags.
+public struct TagWait: Equatable, Sendable {
+    public static let youTube = "YouTube"
+
+    public var count: Int
+    /// Where the videos came from, without repeats, in alphabetical order.
+    public var sites: [String]
+
+    public init(count: Int = 0, sites: [String] = []) {
+        self.count = count
+        self.sites = sites
+    }
+
+    /// A video with an id and no page is from YouTube.
+    static func site(webpageURL: String) -> String {
+        let page = webpageURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !page.isEmpty else { return youTube }
+        guard var host = URLComponents(string: page)?.host?.lowercased(), !host.isEmpty else { return "an unknown site" }
+        if host.hasPrefix("www.") { host.removeFirst(4) }
+        let isYouTube = ["youtube.com", "youtu.be"].contains { host == $0 || host.hasSuffix("." + $0) }
+        return isYouTube ? youTube : host
+    }
+}
+
 /// One batch of videos for the xAI Responses API. A video is sent with its title and YouTube tags.
 public enum SubjectGrouping {
     public static let model = "grok-4.3"
@@ -118,31 +142,36 @@ public enum SubjectGrouping {
         return assignmentRows(in: String(cleaned[start...end])) ?? []
     }
 
-    /// Note shown when a grouping pass ends. A few unreadable replies do not discard the videos already saved.
-    public static func finishedNote(assigned: Int, total: Int, deferred: Int) -> String? {
-        let retry: String
-        if deferred <= 0 {
-            retry = ""
-        } else if deferred == 1 {
-            retry = " 1 video could not be grouped and will be tried again next time."
-        } else {
-            retry = " \(deferred) videos could not be grouped and will be tried again next time."
+    /// Note shown when a grouping pass ends. It names what is left over, so a finished library never claims to be waiting.
+    /// `deferred` counts videos xAI gave no readable answer for, including ones set aside by an earlier pass.
+    public static func finishedNote(total: Int, waiting: TagWait, deferred: Int) -> String? {
+        guard total > 0 else { return nil }
+        var parts = ["Subjects saved."]
+        if waiting.count > 0 {
+            parts.append("\(videos(waiting.count)) waiting for \(tagSource(waiting.sites)).")
         }
-        if total == 0 {
-            return deferred <= 0 ? nil : String(retry.drop { $0 == " " })
+        if deferred > 0 {
+            parts.append("\(deferred) \(deferred == 1 ? "video" : "videos") could not be grouped and will be tried again within a week.")
         }
-        if assigned >= total {
-            return deferred <= 0 ? "Subjects saved." : "Subjects saved.\(retry)"
+        return parts.joined(separator: " ")
+    }
+
+    private static func videos(_ count: Int) -> String {
+        count == 1 ? "1 video is" : "\(count) videos are"
+    }
+
+    private static func tagSource(_ sites: [String]) -> String {
+        switch sites.count {
+        case 1 where sites[0] == TagWait.youTube: return "YouTube tags"
+        case 1: return "tags from \(sites[0])"
+        case 2, 3: return "tags from \(sites.dropLast().joined(separator: ", ")) and \(sites[sites.count - 1])"
+        default: return "tags"
         }
-        if deferred <= 0 {
-            return "Subjects saved for videos whose YouTube tags are in. The rest are grouped after their tags arrive."
-        }
-        return "Subjects saved for videos whose YouTube tags are in.\(retry) The rest are grouped after their tags arrive."
     }
 
     /// Whether a note from the server says every video has subjects. Any wording this build does not know counts as unfinished.
     public static func isComplete(note: String) -> Bool {
-        note == finishedNote(assigned: 1, total: 1, deferred: 0)
+        note == finishedNote(total: 1, waiting: TagWait(), deferred: 0)
     }
 
     private static func userPrompt(videos: [SubjectCandidate], existingSubjects: [String]) -> String {

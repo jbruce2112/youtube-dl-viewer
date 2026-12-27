@@ -1037,6 +1037,27 @@ public actor LibraryStore {
         return found.map { ThumbnailReady(id: $0.0, thumbnailPath: $0.1) }
     }
 
+    /// Tags were fetched, came with the file, or have no page to be fetched from.
+    private static let tagsAreKnown = """
+        (EXISTS (SELECT 1 FROM tag_fetch f WHERE f.video_id = v.id)
+         OR length(trim(COALESCE(v.tags, ''))) > 0
+         OR (length(trim(COALESCE(v.webpage_url, ''))) = 0 AND length(trim(COALESCE(v.video_id, ''))) = 0))
+        """
+
+    /// The videos `subjectQueue` leaves out until a client reports their tags.
+    public func videosWaitingForTags() throws -> TagWait {
+        let statement = try connection.prepare(
+            "SELECT COALESCE(v.webpage_url, '') FROM videos v WHERE NOT \(Self.tagsAreKnown)"
+        )
+        var count = 0
+        var sites: Set<String> = []
+        while try statement.step() {
+            count += 1
+            sites.insert(TagWait.site(webpageURL: statement.columnString(0) ?? ""))
+        }
+        return TagWait(count: count, sites: sites.sorted())
+    }
+
     /// Videos whose YouTube tags are already known, and whose title or tags have not been grouped yet.
     /// A video still waiting on yt-dlp stays out, so it is sent once with its tags rather than twice.
     public func subjectQueue(limit: Int) throws -> [SubjectCandidate] {
@@ -1046,12 +1067,7 @@ public actor LibraryStore {
             SELECT v.id, v.title, COALESCE(a.fingerprint, '')
             FROM videos v
             LEFT JOIN model_assignment a ON a.video_id = v.id
-            WHERE EXISTS (SELECT 1 FROM tag_fetch f WHERE f.video_id = v.id)
-               OR length(trim(COALESCE(v.tags, ''))) > 0
-               OR (
-                    length(trim(COALESCE(v.webpage_url, ''))) = 0
-                    AND length(trim(COALESCE(v.video_id, ''))) = 0
-                  )
+            WHERE \(Self.tagsAreKnown)
             ORDER BY v.id
             """
         )

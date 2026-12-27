@@ -1380,13 +1380,27 @@ private actor IndexService {
         }
         guard groups[database]?.token == token else { return }
         let progress = try? await store.subjectProgress()
+        let waiting: TagWait
+        let deferred: [SubjectCandidate]
+        do {
+            waiting = try await store.videosWaitingForTags()
+            // Videos set aside by an earlier pass are still without subjects, so they count too.
+            deferred = try await store.subjectQueue(limit: 4_096).filter {
+                run.deferred.contains($0.id) || retries.isWaiting(String($0.id))
+            }
+        } catch {
+            guard groups[database]?.token == token else { return }
+            groups[database]?.note = error.localizedDescription
+            return
+        }
+        guard groups[database]?.token == token else { return }
         groups[database]?.assigned = progress?.assigned ?? 0
         groups[database]?.total = progress?.total ?? 0
         groups[database]?.detail = nil
         groups[database]?.note = SubjectGrouping.finishedNote(
-            assigned: progress?.assigned ?? 0,
             total: progress?.total ?? 0,
-            deferred: run.deferred.count
+            waiting: waiting,
+            deferred: deferred.count
         )
         scheduleGroupingWake(database: database, retries: retries)
     }

@@ -1350,23 +1350,44 @@ final class SubjectGroupingTests: XCTestCase {
         XCTAssertEqual(run.deferred, [8])
         XCTAssertEqual(run.record(batchIDs: [8], matched: 1, busy: false), .advance)
         XCTAssertEqual(run.limit, 32)
+    }
 
+    func testFinishedNoteSaysHowManyVideosAreWaitingAndWhy() {
+        func note(_ count: Int, _ sites: [String], deferred: Int = 0) -> String? {
+            SubjectGrouping.finishedNote(total: 40, waiting: TagWait(count: count, sites: sites), deferred: deferred)
+        }
+        XCTAssertEqual(note(0, []), "Subjects saved.")
+        XCTAssertEqual(note(1, ["YouTube"]), "Subjects saved. 1 video is waiting for YouTube tags.")
         XCTAssertEqual(
-            SubjectGrouping.finishedNote(assigned: 10, total: 40, deferred: 1),
-            "Subjects saved for videos whose YouTube tags are in. 1 video could not be grouped and will be tried again next time. The rest are grouped after their tags arrive."
+            note(2, ["tubitv.com", "vimeo.com"]),
+            "Subjects saved. 2 videos are waiting for tags from tubitv.com and vimeo.com."
         )
-        XCTAssertEqual(SubjectGrouping.finishedNote(assigned: 40, total: 40, deferred: 0), "Subjects saved.")
+        XCTAssertEqual(note(9, ["a.com", "b.com", "c.com", "d.com"]), "Subjects saved. 9 videos are waiting for tags.")
+        XCTAssertEqual(
+            note(0, [], deferred: 1),
+            "Subjects saved. 1 video could not be grouped and will be tried again within a week."
+        )
+        XCTAssertNil(SubjectGrouping.finishedNote(total: 0, waiting: TagWait(), deferred: 0))
     }
 
     func testOnlyAFullyGroupedLibraryCountsAsComplete() throws {
-        func isComplete(assigned: Int, deferred: Int) throws -> Bool {
-            let note = try XCTUnwrap(SubjectGrouping.finishedNote(assigned: assigned, total: 40, deferred: deferred))
+        func isComplete(waiting: Int, deferred: Int) throws -> Bool {
+            let wait = TagWait(count: waiting, sites: waiting > 0 ? ["YouTube"] : [])
+            let note = try XCTUnwrap(SubjectGrouping.finishedNote(total: 40, waiting: wait, deferred: deferred))
             return SubjectGrouping.isComplete(note: note)
         }
-        XCTAssertTrue(try isComplete(assigned: 40, deferred: 0))
-        XCTAssertFalse(try isComplete(assigned: 40, deferred: 1))
-        XCTAssertFalse(try isComplete(assigned: 10, deferred: 0))
+        XCTAssertTrue(try isComplete(waiting: 0, deferred: 0))
+        XCTAssertFalse(try isComplete(waiting: 0, deferred: 1))
+        XCTAssertFalse(try isComplete(waiting: 2, deferred: 0))
         XCTAssertFalse(SubjectGrouping.isComplete(note: "The xAI API key was rejected. Check it on the index server."))
+    }
+
+    func testTagWaitNamesTheSite() {
+        XCTAssertEqual(TagWait.site(webpageURL: ""), "YouTube")
+        XCTAssertEqual(TagWait.site(webpageURL: "https://www.youtube.com/watch?v=aaaaaaaaaaa"), "YouTube")
+        XCTAssertEqual(TagWait.site(webpageURL: "https://youtu.be/aaaaaaaaaaa"), "YouTube")
+        XCTAssertEqual(TagWait.site(webpageURL: "https://vimeo.com/1"), "vimeo.com")
+        XCTAssertEqual(TagWait.site(webpageURL: "https://notyoutube.com/1"), "notyoutube.com")
     }
 
     func testServerThumbnailCaptionReportsProblems() {
@@ -1393,6 +1414,15 @@ final class SubjectGroupingTests: XCTestCase {
         let rows = try await harness.rows(matching: "", scope: .all)
         let tonight = try XCTUnwrap(rows.first { $0.filename.contains("Tonight") })
         XCTAssertFalse(queue.contains { $0.id == tonight.id })
+
+        var waiting = try await harness.store.videosWaitingForTags()
+        XCTAssertEqual(waiting, TagWait(count: 1, sites: ["YouTube"]))
+        // A video that is gone is saved with no tags, which ends the wait and leaves only its title to go on.
+        try await harness.store.saveFetchedTags(videoID: tonight.id, tags: [])
+        waiting = try await harness.store.videosWaitingForTags()
+        XCTAssertEqual(waiting, TagWait())
+        queue = try await harness.store.subjectQueue(limit: 10)
+        XCTAssertTrue(queue.contains { $0.id == tonight.id })
 
         try await harness.store.saveFetchedTags(videoID: tonight.id, tags: ["Smashing Pumpkins", "music"])
         queue = try await harness.store.subjectQueue(limit: 10)
