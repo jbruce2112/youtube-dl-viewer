@@ -6,6 +6,7 @@ struct DetailScreen: View {
     @Bindable var model: LibraryModel
     var videoID: Int64
     @Environment(\.openURL) private var openURL
+    @Environment(\.horizontalSizeClass) private var sizeClass
 
     var body: some View {
         ScrollView {
@@ -51,17 +52,12 @@ struct DetailScreen: View {
 
             facts(detail)
 
-            if !detail.tags.isEmpty {
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 8) {
-                        ForEach(Array(detail.tags.enumerated()), id: \.offset) { _, tag in
-                            Text(tag)
-                                .font(.caption)
-                                .padding(.horizontal, 10)
-                                .padding(.vertical, 6)
-                                .background(.fill.tertiary, in: Capsule())
-                        }
-                    }
+            let capsules = detail.tagCapsules(in: model.collections)
+            if !capsules.isEmpty {
+                TagRow(capsules: capsules) { tag in
+                    model.openCollection(tag)
+                    // On a phone this page covers the list.
+                    if sizeClass == .compact { model.selectedID = nil }
                 }
             }
 
@@ -72,6 +68,10 @@ struct DetailScreen: View {
                     .textSelection(.enabled)
                     .lineSpacing(2)
                     .frame(maxWidth: .infinity, alignment: .leading)
+            }
+
+            if let youtubeID = detail.videoID?.trimmingCharacters(in: .whitespacesAndNewlines), !youtubeID.isEmpty {
+                CommentsSection(model: model, youtubeID: youtubeID)
             }
 
             fileFacts(detail)
@@ -188,6 +188,13 @@ struct DetailScreen: View {
             if detail.duration != nil {
                 LabeledRow(label: "Duration", value: Format.duration(detail.duration))
             }
+            LabeledRow(label: "Size", value: "\(detail.ext.uppercased()) · \(Format.bytes(detail.fileSize))")
+            if let resolution = detail.resolutionLabel {
+                LabeledRow(label: "Resolution", value: resolution)
+            }
+            if let codec = detail.codecLabel {
+                LabeledRow(label: "Codec", value: codec)
+            }
             if let views = detail.viewCount {
                 LabeledRow(label: "Views", value: Format.decimal(views))
             }
@@ -208,7 +215,6 @@ struct DetailScreen: View {
         VStack(alignment: .leading, spacing: 6) {
             Divider()
             LabeledRow(label: "File", value: detail.filename)
-            LabeledRow(label: "Size", value: "\(detail.ext.uppercased()) · \(Format.bytes(detail.fileSize))")
             LabeledRow(label: "Modified", value: Format.fileTimestamp(detail.fileModified))
             if !detail.relativeDirectory.isEmpty {
                 LabeledRow(label: "Folder", value: detail.relativeDirectory)

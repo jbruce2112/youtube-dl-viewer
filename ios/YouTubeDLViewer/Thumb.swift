@@ -20,7 +20,7 @@ struct VideoThumbnail: View {
                     .resizable()
                     .scaledToFill()
             } else {
-                Image(systemName: "film")
+                Image(systemName: model.soundOnlyVideos.contains(videoID) ? "music.note" : "film")
                     .font(.title3)
                     .foregroundStyle(.white.opacity(0.35))
             }
