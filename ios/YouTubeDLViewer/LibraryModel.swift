@@ -67,6 +67,8 @@ final class LibraryModel {
     var lastScan: Date?
     var statusBanner: String?
     var errorMessage: String?
+    /// Videos the last rescan kept although their files are gone, waiting for an answer.
+    var missingVideos: Int?
     /// The server's setting. Nil until the app connects, and with a server that does not keep it yet.
     private(set) var includeSubfolders: Bool?
     var indexServerURL = ""
@@ -257,7 +259,9 @@ final class LibraryModel {
         await openRemote(entry)
     }
 
-    func rescan() {
+    /// `confirmedRemovals` is how many missing videos the user agreed to remove. The server removes them from the
+    /// library. No file is touched.
+    func rescan(confirmedRemovals: Int? = nil) {
         guard store != nil, !isScanning else { return }
         stopWatchingGrouping()
         scanGeneration += 1
@@ -269,7 +273,7 @@ final class LibraryModel {
         statusBanner = nil
         let started = Date()
         Task {
-            await self.performScan(generation: generation, started: started)
+            await self.performScan(generation: generation, started: started, confirmedRemovals: confirmedRemovals)
         }
     }
 
@@ -670,7 +674,7 @@ final class LibraryModel {
         return UserDefaults.standard.object(forKey: "includeSubfolders") as? Bool ?? true
     }
 
-    private func performScan(generation: Int, started: Date) async {
+    private func performScan(generation: Int, started: Date, confirmedRemovals: Int?) async {
         defer {
             if self.scanGeneration == generation {
                 self.isScanning = false
@@ -681,7 +685,10 @@ final class LibraryModel {
         guard let store else { return }
         await subfolderSave?.value
         do {
-            _ = try await store.startRescan(includeSubfolders: subfoldersForOlderServer)
+            _ = try await store.startRescan(
+                includeSubfolders: subfoldersForOlderServer,
+                confirmedRemovals: confirmedRemovals
+            )
             while scanGeneration == generation {
                 let status = try await store.rescanStatus()
                 guard scanGeneration == generation else { return }
@@ -689,7 +696,9 @@ final class LibraryModel {
                     consume(progress, generation: generation)
                 }
                 if !status.running {
-                    if let message = status.error, !message.isEmpty {
+                    if let summary = status.summary, summary.canConfirmRemoval {
+                        statusBanner = Self.banner(for: summary, started: started)
+                    } else if let message = status.error, !message.isEmpty {
                         errorMessage = message
                     } else if let summary = status.summary {
                         statusBanner = Self.banner(for: summary, started: started)
@@ -701,6 +710,10 @@ final class LibraryModel {
                     await captureStartupSnapshot()
                     if let selectedID {
                         await loadDetail(id: selectedID)
+                    }
+                    // Asked last, because the answer can start another rescan.
+                    if scanGeneration == generation, let summary = status.summary, summary.canConfirmRemoval {
+                        missingVideos = summary.withheld
                     }
                     return
                 }
@@ -735,6 +748,7 @@ final class LibraryModel {
         playerExpanded = false
         lastNoted = [:]
         includeSubfolders = nil
+        missingVideos = nil
         rows = []
         selectedID = nil
         detail = nil
@@ -1052,6 +1066,9 @@ final class LibraryModel {
         let elapsed = Format.elapsed(Date().timeIntervalSince(started))
         if summary.ioErrors > 0 {
             return "Scan finished in \(elapsed) with errors · \(updated) updated. Missing files were left in the index."
+        }
+        if let withheld = summary.withheld {
+            return "Scan finished in \(elapsed) · \(updated) updated · \(Format.decimal(Int64(withheld))) missing videos were kept"
         }
         let removed = Format.decimal(Int64(summary.removed))
         return "Scan finished in \(elapsed) · \(updated) updated · \(removed) removed"

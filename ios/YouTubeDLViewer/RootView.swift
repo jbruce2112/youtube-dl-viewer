@@ -1,4 +1,5 @@
 import SwiftUI
+import YouTubeDLViewerCore
 
 struct RootView: View {
     @Bindable var model: LibraryModel
@@ -28,18 +29,9 @@ struct RootView: View {
                         }
                     }
             }
+            .modelAlerts(model, inFront: model.showSettings)
         }
-        .alert(
-            "Couldn't Complete That",
-            isPresented: Binding(
-                get: { model.errorMessage != nil },
-                set: { if !$0 { model.errorMessage = nil } }
-            )
-        ) {
-            Button("OK", role: .cancel) {}
-        } message: {
-            Text(model.errorMessage ?? "")
-        }
+        .modelAlerts(model, inFront: !model.showSettings && !model.showCollections && !model.playerExpanded)
         .onChange(of: scenePhase) { _, phase in
             if phase != .active {
                 model.checkpointPlayback()
@@ -48,6 +40,50 @@ struct RootView: View {
         .task {
             await model.startup()
         }
+    }
+}
+
+/// An alert can't open from a view that a sheet covers, so each sheet that can lead to one shows it itself.
+private struct ModelAlerts: ViewModifier {
+    @Bindable var model: LibraryModel
+    var inFront: Bool
+
+    func body(content: Content) -> some View {
+        content
+            .alert(
+                "Couldn't Complete That",
+                isPresented: Binding(
+                    get: { inFront && model.errorMessage != nil },
+                    set: { if !$0, inFront { model.errorMessage = nil } }
+                )
+            ) {
+                Button("OK", role: .cancel) {}
+            } message: {
+                Text(model.errorMessage ?? "")
+            }
+            .alert(
+                "\(Format.decimal(Int64(model.missingVideos ?? 0))) Videos Are Missing",
+                isPresented: Binding(
+                    get: { inFront && model.missingVideos != nil },
+                    set: { if !$0, inFront { model.missingVideos = nil } }
+                ),
+                presenting: model.missingVideos
+            ) { count in
+                Button("Keep Them", role: .cancel) {}
+                Button("Remove from Library", role: .destructive) { model.rescan(confirmedRemovals: count) }
+            } message: { _ in
+                Text(
+                    "Their files are not in the archive folder, so the library kept them. If a drive isn't mounted on "
+                        + "the server, keep them, mount it, and rescan. Removing them also removes their watch progress "
+                        + "and favorites."
+                )
+            }
+    }
+}
+
+private extension View {
+    func modelAlerts(_ model: LibraryModel, inFront: Bool) -> some View {
+        modifier(ModelAlerts(model: model, inFront: inFront))
     }
 }
 
