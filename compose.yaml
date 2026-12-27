@@ -1,7 +1,7 @@
 services:
   index:
     build: .
-    image: youtube-dl-index
+    image: ghcr.io/jbruce2112/youtube-dl-index:latest
     restart: unless-stopped
     ports:
       - "8765:8765"
