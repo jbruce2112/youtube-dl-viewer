@@ -135,6 +135,29 @@ public sealed record VideoDetail
 
     public bool IsFavorite { get; set; }
 
+    /// <summary>False when the server could not read the file. Null when it has not read this version of it yet.</summary>
+    public bool? Readable { get; init; }
+
+    public string? VideoCodec { get; init; }
+
+    public string? AudioCodec { get; init; }
+
+    public int? Width { get; init; }
+
+    public int? Height { get; init; }
+
+    /// <summary>Null until the server has read the file, and for a file with no picture.</summary>
+    public string? ResolutionLabel => Readable == true && VideoCodec != null ? MediaLabels.Picture(Width, Height) : null;
+
+    /// <summary>The picture's codec, or the sound's when there is no picture. Null until the server has read the file.</summary>
+    public string? CodecLabel => Readable switch
+    {
+        null => null,
+        false => "Couldn't be read",
+        _ when VideoCodec == null && AudioCodec != null => MediaLabels.Audio(AudioCodec) + " (sound only)",
+        _ => MediaLabels.Video(VideoCodec),
+    };
+
     public double ResumePosition => new WatchProgress(WatchStatus, WatchPosition, null).ResumePosition;
 
     public double? ProgressFraction => WatchStatus switch
