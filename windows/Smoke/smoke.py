@@ -165,11 +165,16 @@ def use(app, window, handle, stub):
     check("closing saves the last position", bool(stub.asked("PUT", "/videos/1/watch", started)))
 
 
-try:
-    main()
-finally:
-    crash = Path(os.environ["TEMP"]) / "ytv-crash.txt"
-    if crash.exists():
-        print(crash.read_text(errors="replace"))
-        failures.append("the app did not crash")
-sys.exit(1 if failures else 0)
+def run(steps):
+    try:
+        steps()
+    finally:
+        crash = Path(os.environ["TEMP"]) / "ytv-crash.txt"
+        if crash.exists():
+            print(crash.read_text(errors="replace"))
+            failures.append("the app did not crash")
+    sys.exit(1 if failures else 0)
+
+
+if __name__ == "__main__":
+    run(main)
