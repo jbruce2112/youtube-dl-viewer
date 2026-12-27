@@ -45,3 +45,15 @@ struct VideoThumbnail: View {
         return ThumbnailKey(videoID: videoID, path: path, epoch: model.thumbnailEpoch, scale: displayScale, width: width)
     }
 }
+
+extension VideoThumbnail {
+    /// Fills the width it is given at 16:9. The picture is an overlay so that its own shape, or a missing picture, can't
+    /// change the size.
+    func wide() -> some View {
+        Color.clear
+            .aspectRatio(16 / 9, contentMode: .fit)
+            .frame(maxWidth: .infinity)
+            .overlay { self }
+            .clipped()
+    }
+}

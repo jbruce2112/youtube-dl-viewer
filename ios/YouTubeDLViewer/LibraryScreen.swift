@@ -247,9 +247,7 @@ private struct VideoCard: View {
             VStack(alignment: .leading, spacing: 8) {
                 ZStack(alignment: .bottomLeading) {
                     VideoThumbnail(model: model, videoID: row.id, path: row.thumbnailPath)
-                        .aspectRatio(16 / 9, contentMode: .fill)
-                        .frame(maxWidth: .infinity)
-                        .clipped()
+                        .wide()
                     if let fraction = row.progressFraction, row.watchStatus == .inProgress {
                         ProgressView(value: fraction)
                             .tint(.white)
