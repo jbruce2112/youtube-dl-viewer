@@ -88,8 +88,7 @@ public struct DuplicateCopy: Codable, Sendable, Equatable, Identifiable {
     public var audioLabel: String { readable == true ? MediaProbe.audioLabel(audioCodec) : unreadLabel }
     public var resolutionLabel: String {
         guard readable == true else { return unreadLabel }
-        guard let width, let height else { return "Unknown" }
-        return "\(MediaProbe.resolutionLabel(width: width, height: height)) (\(width)×\(height))"
+        return MediaProbe.pictureLabel(width: width, height: height)
     }
 
     private var unreadLabel: String { readable == false ? "Couldn't be read" : "Not read yet" }

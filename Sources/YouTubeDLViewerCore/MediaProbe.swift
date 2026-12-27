@@ -93,6 +93,12 @@ enum MediaProbe {
         return "Below 144p"
     }
 
+    /// The name and the exact size, such as "1080p (1920×1080)".
+    static func pictureLabel(width: Int?, height: Int?) -> String {
+        guard let width, let height else { return "Unknown" }
+        return "\(resolutionLabel(width: width, height: height)) (\(width)×\(height))"
+    }
+
     static let resolutionSteps = [4320, 2160, 1440, 1080, 720, 480, 360, 240, 144]
 
     #if os(macOS) || os(Linux)

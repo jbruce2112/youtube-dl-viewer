@@ -130,6 +130,44 @@ final class LibraryStatsTests: XCTestCase {
         check.close()
     }
 
+    func testDetailsSayTheResolutionAndCodecOfTheCurrentFile() async throws {
+        let (store, root) = try store()
+        defer { try? FileManager.default.removeItem(at: root) }
+        func detail(_ name: String) async throws -> VideoDetail {
+            let id = try await store.videoID(forPath: "/videos/\(name)")
+            let found = try await store.detail(id: XCTUnwrap(id))
+            // What a client gets back from the server.
+            return try IndexJSON.value(VideoDetail.self, from: IndexJSON.data(XCTUnwrap(found)))
+        }
+        try await store.upsert(["video", "sound", "damaged"].map { file($0, size: 1, modified: 5) })
+        let unread = try await detail("video")
+        XCTAssertNil(unread.resolutionLabel)
+        XCTAssertNil(unread.codecLabel)
+
+        for target in try await store.mediaProbeQueue() {
+            let info: MediaInfo? = switch (target.path as NSString).lastPathComponent {
+            case "video": MediaInfo(videoCodec: "vp9", audioCodec: "opus", width: 1920, height: 1080)
+            case "sound": MediaInfo(audioCodec: "opus")
+            default: nil
+            }
+            try await store.saveMediaInfo(info, for: target)
+        }
+        let video = try await detail("video")
+        XCTAssertEqual(video.resolutionLabel, "1080p (1920×1080)")
+        XCTAssertEqual(video.codecLabel, "VP9")
+        let sound = try await detail("sound")
+        XCTAssertNil(sound.resolutionLabel)
+        XCTAssertEqual(sound.codecLabel, "Opus (sound only)")
+        let damaged = try await detail("damaged")
+        XCTAssertNil(damaged.resolutionLabel)
+        XCTAssertEqual(damaged.codecLabel, "Couldn't be read")
+
+        // The old answer does not describe a file that has been replaced.
+        try await store.upsert([file("video", size: 2, modified: 6)])
+        let replaced = try await detail("video")
+        XCTAssertNil(replaced.codecLabel)
+    }
+
     func testASoundOnlyFileIsNotMissingAThumbnail() async throws {
         let (store, root) = try store()
         defer { try? FileManager.default.removeItem(at: root) }

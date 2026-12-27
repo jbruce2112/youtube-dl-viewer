@@ -190,6 +190,29 @@ public struct VideoDetail: Identifiable, Sendable, Codable {
     public var watchStatus: WatchStatus
     public var watchPosition: TimeInterval
     public var isFavorite: Bool
+    /// False when the server could not read the file. Nil when it has not read this version of it yet,
+    /// or the server is too old to say.
+    public var readable: Bool? = nil
+    public var videoCodec: String? = nil
+    public var audioCodec: String? = nil
+    public var width: Int? = nil
+    public var height: Int? = nil
+
+    /// Nil until the server has read the file, and for a file with no picture.
+    public var resolutionLabel: String? {
+        guard readable == true, videoCodec != nil else { return nil }
+        return MediaProbe.pictureLabel(width: width, height: height)
+    }
+
+    /// The picture's codec, or the sound's when there is no picture. Nil until the server has read the file.
+    public var codecLabel: String? {
+        guard let readable else { return nil }
+        guard readable else { return "Couldn't be read" }
+        if videoCodec == nil, audioCodec != nil {
+            return "\(MediaProbe.audioLabel(audioCodec)) (sound only)"
+        }
+        return MediaProbe.videoLabel(videoCodec)
+    }
 
     public var resumePosition: TimeInterval {
         WatchProgress(status: watchStatus, position: watchPosition, updatedAt: nil).resumePosition

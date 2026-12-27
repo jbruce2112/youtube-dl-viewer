@@ -204,6 +204,13 @@ struct DetailView: View {
                     if detail.duration != nil {
                         LabeledRow(label: "Duration", value: Format.duration(detail.duration))
                     }
+                    LabeledRow(label: "Size", value: "\(detail.ext.uppercased()) · \(Format.bytes(detail.fileSize))")
+                    if let resolution = detail.resolutionLabel {
+                        LabeledRow(label: "Resolution", value: resolution)
+                    }
+                    if let codec = detail.codecLabel {
+                        LabeledRow(label: "Codec", value: codec)
+                    }
                     if let views = detail.viewCount {
                         LabeledRow(label: "Views", value: Format.decimal(views))
                     }
@@ -242,7 +249,6 @@ struct DetailView: View {
 
                 VStack(alignment: .leading, spacing: 6) {
                     LabeledRow(label: "File", value: detail.filename)
-                    LabeledRow(label: "Size", value: "\(detail.ext.uppercased()) · \(Format.bytes(detail.fileSize))")
                     LabeledRow(label: "Modified", value: Format.fileTimestamp(detail.fileModified))
                     if !detail.relativeDirectory.isEmpty {
                         LabeledRow(label: "Folder", value: detail.relativeDirectory)

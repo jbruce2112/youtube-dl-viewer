@@ -122,10 +122,13 @@ public actor LibraryStore {
                    videos.webpage_url, videos.extractor, videos.tags, videos.playlist, videos.view_count,
                    videos.thumbnail_path, videos.has_info_json,
                    COALESCE(w.status, 'unwatched'), COALESCE(w.position, 0),
-                   CASE WHEN f.video_id IS NULL THEN 0 ELSE 1 END
+                   CASE WHEN f.video_id IS NULL THEN 0 ELSE 1 END,
+                   m.readable, m.video_codec, m.audio_codec, m.width, m.height
             FROM videos
             LEFT JOIN watch w ON w.video_id = videos.id
             LEFT JOIN favorite f ON f.video_id = videos.id
+            LEFT JOIN media_info m ON m.video_id = videos.id
+                AND m.file_size = videos.file_size AND m.file_mtime = videos.file_mtime
             WHERE videos.id = ?
             """
         )
@@ -161,7 +164,12 @@ public actor LibraryStore {
             hasInfoJSON: (statement.columnInt(20) ?? 0) != 0,
             watchStatus: WatchStatus(rawValue: statement.columnString(21) ?? "") ?? .unwatched,
             watchPosition: statement.columnDouble(22) ?? 0,
-            isFavorite: (statement.columnInt(23) ?? 0) != 0
+            isFavorite: (statement.columnInt(23) ?? 0) != 0,
+            readable: statement.columnInt(24).map { $0 != 0 },
+            videoCodec: statement.columnString(25),
+            audioCodec: statement.columnString(26),
+            width: statement.columnInt(27).map(Int.init),
+            height: statement.columnInt(28).map(Int.init)
         )
     }
 
