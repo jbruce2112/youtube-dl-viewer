@@ -135,6 +135,15 @@ public actor RemoteIndex {
         )
     }
 
+    /// Remembers on the server that each of `ids` is a different video than each of `others`, or forgets it.
+    public func dismissDuplicates(_ ids: [Int64], from others: [Int64], dismissed: Bool) async throws -> DuplicateReport {
+        try await send(
+            "PUT",
+            library("duplicates/different"),
+            body: try IndexJSON.data(DuplicateDismissal(ids: ids, others: others, dismissed: dismissed))
+        )
+    }
+
     /// The files of every marked copy.
     public func duplicateFiles() async throws -> DuplicateFileList {
         try await get(library("duplicates/files"))

@@ -512,6 +512,9 @@ private actor IndexService {
     private var frameNotes: [String: String] = [:]
     private var mediaTasks: [String: Task<Void, Never>] = [:]
     private var mediaRequests: Set<String> = []
+    private var compareTasks: [String: Task<Void, Never>] = [:]
+    /// Files that were out of reach or took too long. They are tried again after a rescan.
+    private var compareFailures: [String: Set<Int64>] = [:]
 
     init(options: IndexServerOptions) {
         dataRoot = options.dataRoot
@@ -534,6 +537,9 @@ private actor IndexService {
             task.cancel()
         }
         for task in mediaTasks.values {
+            task.cancel()
+        }
+        for task in compareTasks.values {
             task.cancel()
         }
         for store in stores.values {
@@ -676,6 +682,8 @@ private actor IndexService {
             return await catching { try await self.duplicates(database) }
         case ("PUT", "duplicates", ["marks"]):
             return await catching { try await self.markDuplicates(database, body: body) }
+        case ("PUT", "duplicates", ["different"]):
+            return await catching { try await self.dismissDuplicates(database, body: body) }
         case ("GET", "duplicates", ["files"]):
             return await catching { try await self.duplicateFiles(database) }
         case ("PUT", "duplicates", ["folder"]):
@@ -1107,6 +1115,37 @@ private actor IndexService {
                 }
             }
         }
+        compareFailures[database] = nil
+        beginComparing(database)
+    }
+
+    private func beginComparing(_ database: String) {
+        guard compareTasks[database] == nil, let ffmpeg = FrameSnapshot.executable() else { return }
+        compareTasks[database] = Task { await self.runComparing(database, ffmpeg: ffmpeg) }
+    }
+
+    /// Records the picture and sound of videos that may be duplicates, one at a time. The queue is read again
+    /// after each one, because a rescan or the user can change it.
+    private func runComparing(_ database: String, ffmpeg: URL) async {
+        defer { compareTasks[database] = nil }
+        while !Task.isCancelled {
+            guard let store = try? libraryStore(database),
+                  let queue = try? await store.contentPrintQueue(),
+                  let copy = queue.first(where: { compareFailures[database]?.contains($0.id) != true }) else { return }
+            let print = await ContentPrint.read(ffmpeg: ffmpeg, path: copy.path, duration: copy.duration)
+            if Task.isCancelled { return }
+            guard let print else {
+                compareFailures[database, default: []].insert(copy.id)
+                IndexLog.error(category: "duplicates", "Video \(copy.id) could not be compared.")
+                continue
+            }
+            do {
+                try await store.saveContentPrint(print, for: copy)
+            } catch {
+                compareFailures[database, default: []].insert(copy.id)
+                IndexLog.error(category: "duplicates", "A comparison was not saved. \(error.localizedDescription)")
+            }
+        }
     }
 
     private func stats(_ database: String) async throws -> LibraryStats {
@@ -1128,7 +1167,22 @@ private actor IndexService {
     }
 
     private func duplicates(_ database: String) async throws -> DuplicateReport {
-        DuplicateReport(groups: DuplicateFinder.groups(try await libraryStore(database).duplicateCandidates()))
+        let store = try libraryStore(database)
+        // The queue is read first, so an app that sees nothing left also has the final groups.
+        let failures = compareFailures[database] ?? []
+        let left = try await store.contentPrintQueue().count { !failures.contains($0.id) }
+        var report = try await store.duplicateReport()
+        if left > 0, FrameSnapshot.executable() != nil {
+            report.comparing = left
+            beginComparing(database)
+        }
+        return report
+    }
+
+    private func dismissDuplicates(_ database: String, body: Data) async throws -> DuplicateReport {
+        let request = try decode(DuplicateDismissal.self, from: body)
+        try await libraryStore(database).setDismissed(request.ids, from: request.others, dismissed: request.dismissed)
+        return try await duplicates(database)
     }
 
     private func markDuplicates(_ database: String, body: Data) async throws -> DuplicateReport {
