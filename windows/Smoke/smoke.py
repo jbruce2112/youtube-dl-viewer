@@ -59,10 +59,13 @@ def longest_freeze(handle, seconds):
 
 def describe(window, stub):
     """What the window says and what it asked for, so a failure can be read from the log."""
+    print(f"  window: {window.rectangle()}")
+    shown = 0
     for element in window.descendants():
         try:
-            if element.window_text() and element.is_visible():
-                print(f"  {element.element_info.control_type}: {element.window_text()[:120]}")
+            if element.window_text() and element.is_visible() and shown < 80:
+                shown += 1
+                print(f"  {element.element_info.control_type}: {ascii(element.window_text()[:120])} {element.rectangle()}")
         except Exception:  # The element is gone.
             pass
     print("  last requests:", *(f"{r['method']} {r['path']}" for r in stub.library.log[-15:]), sep="\n    ", flush=True)
@@ -96,7 +99,6 @@ def main():
 
 
 def use(app, window, handle, stub):
-
     def text(name):
         return next((e for e in window.descendants(control_type="Text") if e.window_text() == name and e.is_visible()), None)
 
