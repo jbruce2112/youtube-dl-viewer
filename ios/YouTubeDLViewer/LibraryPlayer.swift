@@ -1,6 +1,7 @@
 import Foundation
 import Observation
 import SwiftVLC
+import VideoToolbox
 import YouTubeDLViewerCore
 
 /// libVLC playback of a video the index server streams. Watch position is sampled from this player and stored by video id.
@@ -8,9 +9,11 @@ import YouTubeDLViewerCore
 @Observable
 final class LibraryPlayer {
     /// avcodec's VideoToolbox path. The separate videotoolbox module drops AV1 and a lot of Matroska back to software.
+    /// avcodec shows a black picture for AV1 on a device without an AV1 hardware decoder, so dav1d goes first there.
     private static let engine: VLCInstance = {
+        let codecs = VTIsHardwareDecodeSupported(kCMVideoCodecType_AV1) ? "avcodec" : "dav1d,avcodec"
         let arguments = VLCInstance.defaultArguments + [
-            "--codec=avcodec",
+            "--codec=\(codecs)",
             "--avcodec-hw=videotoolbox",
             // A late read would otherwise slow the picture down to match the clock.
             "--clock-synchro=0",
