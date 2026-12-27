@@ -95,12 +95,14 @@ final class TagFetchBox: @unchecked Sendable {
         // Warnings stay on because that is where yt-dlp says a video was removed.
         let gone = YouTubeTagLine.isGone(stderr: stderr, finished: process.terminationStatus == 0)
         if let parsed = stdout.split(whereSeparator: \.isNewline).compactMap({ YouTubeTagLine.parse(String($0)) }).first {
+            // During a block yt-dlp still finishes, with nothing in the line. Saving that would lose the tags.
+            if parsed.tags.isEmpty, YouTubeTagLine.isBlocked(stderr) { return .retry }
             return .tags(parsed.tags, gone: gone)
         }
         if YouTubeTagLine.isPermanentFailure(YouTubeTagLine.errors(in: stderr)) {
             return .unavailable(gone: gone)
         }
-        if process.terminationStatus == 0 {
+        if process.terminationStatus == 0, !YouTubeTagLine.isBlocked(stderr) {
             return .tags([], gone: gone)
         }
         return .retry
@@ -163,6 +165,7 @@ final class TagFetchBox: @unchecked Sendable {
         let stderr = (try? String(contentsOf: errorURL, encoding: .utf8)) ?? ""
         let gone = YouTubeTagLine.isGone(stderr: stderr, finished: process.terminationStatus == 0)
         if let comments = YouTubeComments.parse(data: stdout) {
+            if comments.isEmpty, YouTubeTagLine.isBlocked(stderr) { return .retry }
             return .comments(comments, gone: gone)
         }
         if YouTubeTagLine.isPermanentFailure(YouTubeTagLine.errors(in: stderr)) {
@@ -190,7 +193,6 @@ final class TagFetchBox: @unchecked Sendable {
             "--skip-download",
             "--write-thumbnail",
             "--ignore-no-formats-error",
-            "--no-warnings",
             "--no-playlist",
             "--ignore-errors",
             "--no-progress",
@@ -228,7 +230,9 @@ final class TagFetchBox: @unchecked Sendable {
             return .image(data)
         }
         let stderr = (try? String(contentsOf: errorURL, encoding: .utf8)) ?? ""
-        if YouTubeTagLine.isPermanentFailure(stderr) {
+        // Warnings stay on because that is where yt-dlp says that YouTube is blocking this Mac.
+        if YouTubeTagLine.isBlocked(stderr) { return .retry }
+        if YouTubeTagLine.isPermanentFailure(YouTubeTagLine.errors(in: stderr)) {
             return .unavailable
         }
         if process.terminationStatus == 0 {

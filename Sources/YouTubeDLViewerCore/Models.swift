@@ -38,7 +38,7 @@ public struct VideoListRow: Identifiable, Equatable, Sendable {
     public var isFavorite: Bool
     public let thumbnailPath: String?
     /// Unix time the video was last played. Zero when this row is not a recent view.
-    public let viewedSort: Double
+    public var viewedSort: Double
     public let titleSort: FinderString
     public let channelSort: FinderString
 

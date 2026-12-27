@@ -321,7 +321,18 @@ private enum IndexSocket {
         return (fd, UInt16(bigEndian: address.sin_port))
     }
 
+    /// A player that disconnects early must fail the write. By default it ends the whole process with SIGPIPE.
+    #if canImport(Darwin)
+    private static let sendFlags: Int32 = 0
+    #else
+    private static let sendFlags = Int32(MSG_NOSIGNAL)
+    #endif
+
     static func configure(_ fd: Int32) {
+        #if canImport(Darwin)
+        var quiet: Int32 = 1
+        _ = setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &quiet, socklen_t(MemoryLayout<Int32>.size))
+        #endif
         var timeout = timeval()
         timeout.tv_sec = 120
         timeout.tv_usec = 0
@@ -452,7 +463,7 @@ private enum IndexSocket {
         return data.withUnsafeBytes { raw in
             guard let base = raw.baseAddress else { return total == 0 }
             while offset < total {
-                let sent = POSIX.send(fd, base.advanced(by: offset), total - offset, 0)
+                let sent = POSIX.send(fd, base.advanced(by: offset), total - offset, sendFlags)
                 if sent <= 0 { return false }
                 offset += sent
             }

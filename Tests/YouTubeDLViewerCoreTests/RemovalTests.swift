@@ -195,6 +195,90 @@ final class RemovalTests: XCTestCase {
         XCTAssertEqual(other?.isFavorite, false)
     }
 
+    func testARenamedVideoKeepsItsDownloads() async throws {
+        let library = try Library()
+        defer { library.destroy() }
+        try library.write("Talk [aaaaaaaaaaa].mp4")
+        try library.write("Silent [bbbbbbbbbbb].mp4", bytes: 6)
+        try library.write("Zebra [ccccccccccc].mp4", bytes: 7)
+        try await library.scan()
+        let store = library.store
+        let images = library.root.appendingPathComponent("thumbnails", isDirectory: true)
+        try FileManager.default.createDirectory(at: images, withIntermediateDirectories: true)
+        func place(_ name: String, _ file: (Int64) -> String) async throws -> (Int64, String) {
+            let found = try await library.detail(name)
+            let id = try XCTUnwrap(found?.id)
+            let path = images.appendingPathComponent(file(id)).path
+            try Data(name.utf8).write(to: URL(fileURLWithPath: path))
+            return (id, path)
+        }
+        let (talk, talkImage) = try await place("Talk [aaaaaaaaaaa].mp4") { "\($0).jpg" }
+        try await store.saveFetchedTags(videoID: talk, tags: ["Sailing"])
+        try await store.assignFetchedThumbnail(videoID: talk, path: talkImage)
+        let (silent, frame) = try await place("Silent [bbbbbbbbbbb].mp4") { FrameSnapshot.fileName(videoID: $0) }
+        _ = try await store.recordThumbnailMiss(videoID: silent)
+        let framed = try await store.assignFrameSnapshot(videoID: silent, path: frame)
+        XCTAssertTrue(framed)
+        let candidates = try await store.subjectQueue(limit: 10)
+        try await store.saveSubjectAssignments(
+            [SubjectAssignment(id: talk, subjects: ["Boats"])], candidates: candidates
+        )
+
+        try library.move("Talk [aaaaaaaaaaa].mp4", to: "Sub/Better [aaaaaaaaaaa].mp4")
+        try library.move("Silent [bbbbbbbbbbb].mp4", to: "Quiet [bbbbbbbbbbb].mp4")
+        try await library.scan()
+
+        let found = try await library.detail("Sub/Better [aaaaaaaaaaa].mp4")
+        let moved = try XCTUnwrap(found)
+        XCTAssertNotEqual(moved.id, talk)
+        XCTAssertTrue(moved.tags.contains("Sailing"), "\(moved.tags)")
+        XCTAssertEqual(moved.subjects.map(\.name), ["Boats"])
+        let known = try await store.tagFetchExists(videoID: moved.id)
+        XCTAssertTrue(known)
+        // The old id can be given to another video, so the file goes by the new one.
+        let image = try XCTUnwrap(moved.thumbnailPath)
+        XCTAssertEqual((image as NSString).lastPathComponent, "\(moved.id).jpg")
+        XCTAssertEqual(FileManager.default.contents(atPath: image), Data("Talk [aaaaaaaaaaa].mp4".utf8))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: talkImage))
+        let quiet = try await library.detail("Quiet [bbbbbbbbbbb].mp4")
+        let frames = try await store.frameSnapshots(after: 0)
+        XCTAssertEqual(frames.ready.map(\.id), [quiet?.id])
+        XCTAssertEqual(frames.ready.first?.thumbnailPath, quiet?.thumbnailPath)
+        let queue = try await store.thumbnailFetchQueue()
+        XCTAssertEqual(queue.pending.map(\.videoID), ["ccccccccccc"])
+    }
+
+    func testAnotherCopyKeepsItsOwnTags() async throws {
+        let library = try Library()
+        defer { library.destroy() }
+        try library.write("Talk [aaaaaaaaaaa].mp4")
+        try library.write("Talk [aaaaaaaaaaa].mkv", bytes: 9)
+        try await library.scan()
+        for (name, tag) in [("Talk [aaaaaaaaaaa].mp4", "Older"), ("Talk [aaaaaaaaaaa].mkv", "Newer")] {
+            let found = try await library.detail(name)
+            try await library.store.saveFetchedTags(videoID: try XCTUnwrap(found?.id), tags: [tag])
+        }
+        try library.remove("Talk [aaaaaaaaaaa].mp4")
+        try await library.scan()
+        let kept = try await library.detail("Talk [aaaaaaaaaaa].mkv")
+        XCTAssertEqual(kept?.tags, ["Newer"])
+    }
+
+    func testUnfinishedDownloadsAreLeftOut() async throws {
+        let library = try Library()
+        defer { library.destroy() }
+        let kept = ["Talk [aaaaaaaaaaa].mkv", "Lens f1.8.mp4", "Temp.mp4", "Part.f1.mp4"]
+        for name in kept + [
+            "New [bbbbbbbbbbb].f137.mp4", "New [bbbbbbbbbbb].f251-drc.webm", "New [bbbbbbbbbbb].temp.mkv",
+        ] { try library.write(name) }
+        let summary = try await library.scan()
+        XCTAssertEqual(summary.videosFound, kept.count)
+        for name in kept {
+            let found = try await library.detail(name)
+            XCTAssertNotNil(found, name)
+        }
+    }
+
     func testReorganizingTheWholeArchiveNeedsNoAgreement() async throws {
         let library = try Library()
         defer { library.destroy() }

@@ -1145,6 +1145,16 @@ final class AppDataStoreTests: XCTestCase {
         XCTAssertTrue(YouTubeTagLine.isPermanentFailure("ERROR: [vimeo] 1: HTTP Error 404: Not Found"))
         XCTAssertTrue(YouTubeTagLine.isPermanentFailure("This content is currently unavailable"))
         XCTAssertFalse(YouTubeTagLine.isPermanentFailure("Requested format is not available"))
+        // A block says nothing about the video, so it is not filed as one that YouTube refused.
+        for text in [
+            "ERROR: [youtube] abc: Sign in to confirm you\u{2019}re not a bot. Use --cookies",
+            "ERROR: [youtube] abc: Video unavailable. This content isn't available, try again later.",
+            "ERROR: [youtube] abc: Unable to download webpage: HTTP Error 429: Too Many Requests",
+        ] {
+            XCTAssertTrue(YouTubeTagLine.isBlocked(text), text)
+            XCTAssertFalse(YouTubeTagLine.isPermanentFailure(text), text)
+        }
+        XCTAssertFalse(YouTubeTagLine.isBlocked("ERROR: [youtube] abc: Video unavailable"))
         XCTAssertFalse(YouTubeTagLine.isPermanentFailure("ERROR: unable to download webpage"))
         XCTAssertEqual(YouTubeTagLine.retryKey(videoID: "abc", webpageURL: "https://youtu.be/abc"), "id:abc")
         XCTAssertEqual(
@@ -1592,6 +1602,94 @@ final class StartupCacheTests: XCTestCase {
         let favorites = loaded.displayedRows(watch: .all, favoritesOnly: true, recentOnly: false, searching: false, collection: nil)
         XCTAssertEqual(favorites?.count, 0)
         await store.close()
+    }
+}
+
+final class LibraryChangeTests: XCTestCase {
+    private func row(_ id: Int64, viewed: Double = 0) -> VideoListRow {
+        VideoListRow.make(
+            id: id, path: "/a/\(id).mp4", filename: "\(id).mp4", title: "\(id)", uploader: "", channel: "",
+            uploadDate: nil, fileMTime: 0, duration: 100, fileSize: 1, videoID: nil, webpageURL: nil,
+            watchStatus: .unwatched, watchPosition: 0, isFavorite: false, thumbnailPath: nil, viewedAt: viewed
+        )
+    }
+
+    private func snapshot(_ rows: [VideoListRow]) -> StartupSnapshot {
+        let revision = IndexRevision(
+            videoCount: rows.count, favoriteCount: 0, recentCount: rows.count { $0.viewedSort > 0 },
+            newestIndexedAt: 1, newestWatchUpdate: 50, newestFavoriteUpdate: 0,
+            newestRecentView: rows.map(\.viewedSort).max() ?? 0, newestAssignment: 0, newestTagFetch: 0
+        )
+        return StartupSnapshot(
+            revision: revision, databaseSize: revision.stamp, rows: rows, collections: [],
+            scan: ScanInfo(rootPath: "/a", finishedAt: nil)
+        )
+    }
+
+    func testAChangeIsAppliedWithoutReadingTheListAgain() throws {
+        let start = snapshot([row(1), row(2)])
+        var after = start.revision
+        after.newestWatchUpdate = 60
+        let watched = WatchProgress(status: .watched, position: 0, updatedAt: Date(timeIntervalSince1970: 60))
+        let marked = try XCTUnwrap(start.applying(.watch(watched), to: [2], before: start.revision, after: after))
+        XCTAssertEqual(marked.rows.map(\.watchStatus), [.unwatched, .watched])
+        XCTAssertTrue(marked.matches(revision: after, databaseSize: after.stamp))
+
+        var favorite = after
+        favorite.favoriteCount = 1
+        favorite.newestFavoriteUpdate = 61
+        let liked = try XCTUnwrap(marked.applying(.favorite(true), to: [1], before: after, after: favorite))
+        XCTAssertEqual(liked.rows.map(\.isFavorite), [true, false])
+    }
+
+    func testAChangeFromAnotherDeviceReadsTheListAgain() {
+        let start = snapshot([row(1), row(2)])
+        let date = Date(timeIntervalSince1970: 60)
+        let watched = WatchProgress(status: .watched, position: 0, updatedAt: date)
+        var earlier = start.revision
+        earlier.newestWatchUpdate = 55
+        var after = start.revision
+        after.newestWatchUpdate = 60
+        XCTAssertNil(start.applying(.watch(watched), to: [1], before: earlier, after: after))
+        after.newestWatchUpdate = 62
+        XCTAssertNil(start.applying(.watch(watched), to: [1], before: start.revision, after: after))
+        after.newestWatchUpdate = 60
+        after.videoCount = 3
+        XCTAssertNil(start.applying(.watch(watched), to: [1], before: start.revision, after: after))
+        after = start.revision
+        after.favoriteCount = 2
+        XCTAssertNil(start.applying(.favorite(true), to: [1], before: start.revision, after: after))
+        XCTAssertNil(start.applying(.favorite(true), to: [9], before: start.revision, after: after))
+    }
+
+    func testTheOldestViewMakesRoomForANewOne() throws {
+        let start = snapshot([row(1, viewed: 10), row(2, viewed: 20), row(3)])
+        var after = start.revision
+        after.newestRecentView = 30
+        let seen = try XCTUnwrap(start.applying(
+            .viewed(Date(timeIntervalSince1970: 30)), to: [3], before: start.revision, after: after
+        ))
+        XCTAssertEqual(seen.rows.map(\.viewedSort), [0, 20, 30])
+    }
+
+    func testAnEarlyEndIsNotTheEndOfTheVideo() {
+        XCTAssertFalse(WatchRules.reachedEnd(position: 45, duration: 600))
+        XCTAssertFalse(WatchRules.reachedEnd(position: 3000, duration: 3600))
+        XCTAssertFalse(WatchRules.reachedEnd(position: 0, duration: nil))
+        XCTAssertTrue(WatchRules.reachedEnd(position: 598, duration: 600))
+        XCTAssertTrue(WatchRules.reachedEnd(position: 56, duration: 60))
+        XCTAssertTrue(WatchRules.reachedEnd(position: 0, duration: 3))
+        XCTAssertTrue(WatchRules.reachedEnd(position: 90, duration: nil))
+    }
+
+    func testDownloadsStopAfterFiveWithoutAnAnswer() {
+        var run = UnansweredRun()
+        for index in 0..<4 { run.unanswered("\(index)") }
+        XCTAssertFalse(run.shouldStop)
+        run.answered()
+        for index in 0..<5 { run.unanswered("\(index)") }
+        XCTAssertTrue(run.shouldStop)
+        XCTAssertEqual(run.keys.count, 5)
     }
 }
 

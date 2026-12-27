@@ -8,6 +8,10 @@ import SQLite3
 public struct StoreError: LocalizedError, Sendable {
     public var message: String
     public var errorDescription: String? { message }
+
+    /// The index server could not be reached at all, as opposed to refusing one request.
+    static let serverUnavailable = StoreError(message: "The index server isn't available.")
+    public var isServerUnavailable: Bool { message == Self.serverUnavailable.message }
 }
 
 /// One SQLite connection. All use stays on `LibraryStore`'s actor; FULLMUTEX is a backstop.

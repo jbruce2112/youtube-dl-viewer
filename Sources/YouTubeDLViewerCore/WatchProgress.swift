@@ -75,6 +75,13 @@ public enum WatchRules {
         WatchProgress(status: .unwatched, position: 0, updatedAt: now)
     }
 
+    /// Whether a player that says it reached the end really did. It says the same when the server goes away mid-video.
+    /// The last reading can be a few seconds old, so a short video gets more room than `finished` gives it.
+    public static func reachedEnd(position: TimeInterval, duration: TimeInterval?) -> Bool {
+        guard let duration, duration.isFinite, duration > 0 else { return position > 0 }
+        return finished(position: position, duration: duration) || position >= duration - 5
+    }
+
     public static func finished(position: TimeInterval, duration: TimeInterval?) -> Bool {
         guard let duration, duration.isFinite, duration > 1, position.isFinite else { return false }
         let threshold = max(duration * endingFraction, duration - endingWindow)

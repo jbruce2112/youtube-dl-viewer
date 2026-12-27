@@ -154,8 +154,8 @@ extension LibraryStore {
         return paths
     }
 
-    /// Runs before a rescan drops the videos whose files are gone. Each one leaves its progress to the same video
-    /// under its new name, or to a copy that is still there.
+    /// Runs before a rescan drops the videos whose files are gone. Each one leaves its progress, and what was
+    /// downloaded for it, to the same video under its new name, or to a copy that is still there.
     func carryOverFromMissing(keeping paths: Set<String>) throws {
         let copies = try duplicateCandidates()
         let missing = copies.filter { !paths.contains($0.path) }
@@ -163,7 +163,95 @@ extension LibraryStore {
         for copy in missing {
             guard let kept = successors[copy.id] else { continue }
             try carryOver(to: kept, from: [copy.id])
+            if let successor = copies.first(where: { $0.id == kept }), Self.isSameVideo(copy, successor) {
+                try carryOverDownloads(to: kept, from: copy)
+            }
         }
+    }
+
+    /// The same YouTube video, or the same file when a name no longer says which video it is.
+    private static func isSameVideo(_ lhs: DuplicateCopy, _ rhs: DuplicateCopy) -> Bool {
+        if !lhs.youtubeID.isEmpty, !rhs.youtubeID.isEmpty { return lhs.youtubeID == rhs.youtubeID }
+        return lhs.fileSize == rhs.fileSize && lhs.fileMTime == rhs.fileMTime
+    }
+
+    /// Moves the YouTube tags, the subjects, and the stored thumbnail to a video that has none of its own.
+    /// YouTube may no longer have them.
+    private func carryOverDownloads(to keepID: Int64, from old: DuplicateCopy) throws {
+        try connection.transaction {
+            // An empty answer counts as none, because the video may have been removed before it was asked again.
+            let tagged = "SELECT COALESCE((SELECT tag_count FROM tag_fetch WHERE video_id = ?), -1)"
+            if try number(tagged, old.id) > number(tagged, keepID) {
+                try moveRows(of: "tag_fetch", source: "youtube", from: old.id, to: keepID)
+            }
+            let grouped = "SELECT COUNT(*) FROM model_assignment WHERE video_id = ?"
+            if try number(grouped, old.id) > number(grouped, keepID) {
+                try moveRows(of: "model_assignment", source: "model", from: old.id, to: keepID)
+            }
+            try carryOverThumbnail(to: keepID, from: old)
+        }
+    }
+
+    private func number(_ sql: String, _ id: Int64) throws -> Int64 {
+        let statement = try connection.prepare(sql)
+        statement.bind(1, id)
+        return try statement.step() ? statement.columnInt(0) ?? 0 : 0
+    }
+
+    private func moveRows(of table: String, source: String, from old: Int64, to new: Int64) throws {
+        let clear = try connection.prepare("DELETE FROM video_tag WHERE video_id = ? AND source = ?")
+        clear.bind(1, new)
+        clear.bind(2, source)
+        try clear.stepDone()
+        let tags = try connection.prepare("UPDATE video_tag SET video_id = ? WHERE video_id = ? AND source = ?")
+        tags.bind(1, new)
+        tags.bind(2, old)
+        tags.bind(3, source)
+        try tags.stepDone()
+        let record = try connection.prepare("UPDATE OR REPLACE \(table) SET video_id = ? WHERE video_id = ?")
+        record.bind(1, new)
+        record.bind(2, old)
+        try record.stepDone()
+    }
+
+    /// The server names a stored image after the video's id, and a later video can be given the old id.
+    /// So the file is renamed along with the row.
+    private func carryOverThumbnail(to keepID: Int64, from old: DuplicateCopy) throws {
+        let current = try thumbnailPath(of: keepID)
+        let stored = try thumbnailPath(of: old.id)
+        let name = (stored as NSString).lastPathComponent
+        let isFrame = name == FrameSnapshot.fileName(videoID: old.id)
+        let isDownload = name.hasPrefix("\(old.id).")
+        let currentIsFrame = (current as NSString).lastPathComponent == FrameSnapshot.fileName(videoID: keepID)
+        if isFrame || isDownload, ThumbnailFile.keepsDownloadedPath(stored, videoPath: old.path) {
+            guard current.isEmpty || (currentIsFrame && isDownload) else { return }
+            let source = URL(fileURLWithPath: stored)
+            let destination = source.deletingLastPathComponent().appendingPathComponent(
+                isFrame ? FrameSnapshot.fileName(videoID: keepID) : "\(keepID).\(source.pathExtension)"
+            )
+            let files = FileManager.default
+            guard files.fileExists(atPath: source.path) else { return }
+            // A full or read-only disk costs a picture. It does not stop the rescan.
+            if files.fileExists(atPath: destination.path) { try? files.removeItem(at: destination) }
+            guard (try? files.moveItem(at: source, to: destination)) != nil else { return }
+            let update = try connection.prepare("UPDATE videos SET thumbnail_path = ? WHERE id IN (?, ?)")
+            update.bind(1, LibraryPath.normalize(destination.path))
+            update.bind(2, keepID)
+            update.bind(3, old.id)
+            try update.stepDone()
+        } else if !stored.isEmpty || !current.isEmpty {
+            return
+        }
+        let record = try connection.prepare("UPDATE OR REPLACE thumbnail_fetch SET video_id = ? WHERE video_id = ?")
+        record.bind(1, keepID)
+        record.bind(2, old.id)
+        try record.stepDone()
+    }
+
+    private func thumbnailPath(of id: Int64) throws -> String {
+        let statement = try connection.prepare("SELECT trim(COALESCE(thumbnail_path, '')) FROM videos WHERE id = ?")
+        statement.bind(1, id)
+        return try statement.step() ? statement.columnString(0) ?? "" : ""
     }
 
     /// The video that takes over from each missing one: the same file under another name, then a copy with the same

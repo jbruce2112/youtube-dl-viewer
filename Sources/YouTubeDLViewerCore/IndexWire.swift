@@ -309,7 +309,7 @@ enum IndexHTTP {
         do {
             (payload, response) = try await session.data(for: request)
         } catch {
-            throw StoreError(message: "The index server isn't available.")
+            throw StoreError.serverUnavailable
         }
         let status = (response as? HTTPURLResponse)?.statusCode ?? 0
         guard (200...299).contains(status) else {

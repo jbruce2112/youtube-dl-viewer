@@ -1,5 +1,20 @@
 import Foundation
 
+/// Counts downloads in a row that got no answer, so a run stops when YouTube refuses this computer or the network
+/// is down. Asking on would make a block last longer.
+public struct UnansweredRun: Sendable {
+    public static let limit = 5
+    /// The videos asked since the last answer.
+    public private(set) var keys: [String] = []
+
+    public init() {}
+
+    public var shouldStop: Bool { keys.count >= Self.limit }
+
+    public mutating func answered() { keys = [] }
+    public mutating func unanswered(_ key: String) { keys.append(key) }
+}
+
 /// Local reminder of work that failed for a reason that will not change on the next launch.
 /// The list lives on this device. It is not written into the shared index.
 public struct BackgroundRetryList: Codable, Equatable, Sendable {

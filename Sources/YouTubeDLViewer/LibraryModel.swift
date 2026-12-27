@@ -89,7 +89,14 @@ final class LibraryModel {
     private var lastNoted: [String: WatchProgress] = [:]
     private var startupDatabasePath: String?
     private var startupSnapshot: StartupSnapshot?
+    /// Set while the list in memory is newer than the one on disk.
     private var startupSaveTask: Task<Void, Never>?
+    private var quitObserver: NSObjectProtocol?
+    private var reconnectTask: Task<Void, Never>?
+    private var reconnectTarget: (archive: URL?, database: String?)?
+    /// Set while downloads wait for YouTube or the index server to answer again.
+    private var fetchPause: Task<Void, Never>?
+    private var fetchPauseNote: String?
     private var toldAboutVLCControl = false
     private var activeObserver: NSObjectProtocol?
     private var tagFetchTask: Task<Void, Never>?
@@ -140,6 +147,9 @@ final class LibraryModel {
         indexTokenIsSet = IndexSettings.token() != nil
         viewer.onSample = { path, progress in
             _ = await self.notePlayback(path: path, progress: progress)
+        }
+        viewer.onContinue = { path, position in
+            self.continuePlayback(path: path, from: position)
         }
     }
 
@@ -296,6 +306,18 @@ final class LibraryModel {
             ) { _ in
                 Task { @MainActor in
                     LibraryModel.shared.samplePlaybackIfVLCIsOpen()
+                    LibraryModel.shared.reconnectNow()
+                }
+            }
+        }
+        if quitObserver == nil {
+            quitObserver = NotificationCenter.default.addObserver(
+                forName: NSApplication.willTerminateNotification,
+                object: nil,
+                queue: .main
+            ) { _ in
+                MainActor.assumeIsolated {
+                    LibraryModel.shared.saveStartupBeforeQuitting()
                 }
             }
         }
@@ -365,7 +387,25 @@ final class LibraryModel {
         isScanning = false
         scanProgress = nil
         let store = store
-        Task { try? await store?.stopRescan() }
+        let generation = scanGeneration
+        Task {
+            _ = try? await store?.stopRescan()
+            guard generation == scanGeneration, store != nil else { return }
+            startJobs()
+            await reloadAndWait()
+            await reloadArchivedComments()
+            guard generation == scanGeneration else { return }
+            await captureStartupSnapshot()
+        }
+    }
+
+    /// The downloads and the grouping that a rescan or a new connection stopped.
+    private func startJobs() {
+        startTagFetch()
+        startCommentFetch()
+        startThumbnailFetch()
+        startSubjectGrouping()
+        watchFrames()
     }
 
     var collectionName: String? {
@@ -470,6 +510,19 @@ final class LibraryModel {
         }
     }
 
+    private func continuePlayback(path: String, from position: TimeInterval) {
+        Task {
+            do {
+                guard let store, let videoID = try await store.videoID(forPath: path) else { return }
+                let ticket = try await store.playbackTicket(videoID: videoID)
+                guard viewer.path == path, let url = Self.mediaURL(ticket: ticket) else { return }
+                try viewer.play(url: url, resume: position, progressPath: path)
+            } catch {
+                errorMessage = error.localizedDescription
+            }
+        }
+    }
+
     func thumbnailData(videoID: Int64) async -> Data? {
         guard let store else { return nil }
         return try? await store.thumbnailData(videoID: videoID)
@@ -493,21 +546,14 @@ final class LibraryModel {
     private func noteViewed(_ ids: [Int64]) {
         guard !ids.isEmpty else { return }
         Task {
-            guard let store else { return }
             let now = Date()
-            do {
-                for (index, id) in ids.enumerated() {
-                    try await store.recordView(videoID: id, at: now.addingTimeInterval(-Double(index)))
+            // Stored one at a time, oldest first, so each one is the newest view when it is recorded.
+            for (index, id) in ids.enumerated().reversed() {
+                let date = now.addingTimeInterval(-Double(index))
+                await apply(.viewed(date), to: [id]) { store in
+                    try await store.recordView(videoID: id, at: date)
                 }
-                if recentOnly {
-                    await reloadAndWait()
-                } else {
-                    recentCount = try await store.recentCount()
-                }
-            } catch {
-                errorMessage = error.localizedDescription
             }
-            await captureStartupSnapshot()
         }
     }
 
@@ -546,19 +592,14 @@ final class LibraryModel {
     func mark(_ ids: Set<Int64>, watched: Bool) {
         let progress = watched ? WatchRules.markWatched() : WatchRules.markUnwatched()
         Task {
-            guard let store else { return }
-            do {
+            await apply(.watch(progress), to: ids) { store in
                 for id in ids {
                     try await store.setWatch(videoID: id, progress: progress)
-                    if let path = rows.first(where: { $0.id == id })?.path {
-                        lastNoted[LibraryPath.normalize(path)] = progress
+                    if let path = self.rows.first(where: { $0.id == id })?.path {
+                        self.lastNoted[LibraryPath.normalize(path)] = progress
                     }
                 }
-            } catch {
-                errorMessage = error.localizedDescription
             }
-            await reloadAndWait()
-            await captureStartupSnapshot()
             if selection.count == 1, let id = selection.first {
                 await loadDetail(id: id)
             }
@@ -567,20 +608,78 @@ final class LibraryModel {
 
     func setFavorite(_ ids: Set<Int64>, isFavorite: Bool) {
         Task {
-            guard let store else { return }
-            do {
+            await apply(.favorite(isFavorite), to: ids) { store in
                 for id in ids {
                     try await store.setFavorite(videoID: id, isFavorite: isFavorite)
                 }
-            } catch {
-                errorMessage = error.localizedDescription
             }
-            await reloadAndWait()
-            await captureStartupSnapshot()
             if selection.count == 1, let id = selection.first {
                 await loadDetail(id: id)
             }
         }
+    }
+
+    /// Stores a change on the server and shows it here. The whole list is read again only when the server's revision
+    /// says that something else changed too, such as from another device.
+    private func apply(
+        _ change: LibraryChange,
+        to ids: Set<Int64>,
+        write: (RemoteIndex) async throws -> Void
+    ) async {
+        guard let store, !ids.isEmpty else { return }
+        let library = libraryToken
+        let before = try? await store.indexRevision()
+        var stored = true
+        do {
+            try await write(store)
+        } catch {
+            errorMessage = error.localizedDescription
+            stored = false
+        }
+        let after = try? await store.indexRevision()
+        guard library == libraryToken else { return }
+        if stored, let before, let after,
+           let snapshot = startupSnapshot?.applying(change, to: ids, before: before, after: after) {
+            startupSnapshot = snapshot
+            scheduleStartupSave()
+            favoriteCount = after.favoriteCount
+            recentCount = after.recentCount
+            await show(change, for: ids)
+            return
+        }
+        await reloadAndWait()
+        await captureStartupSnapshot()
+    }
+
+    private func show(_ change: LibraryChange, for ids: Set<Int64>) async {
+        // A row that is not listed may belong there now, and Recent has its own order and length.
+        var isView = false
+        if case .viewed = change { isView = true }
+        guard isView ? !recentOnly : ids.isSubset(of: Set(rows.map(\.id))) else {
+            await reloadAndWait()
+            return
+        }
+        guard !isView else { return }
+        var listed = rows
+        for index in listed.indices where ids.contains(listed[index].id) {
+            switch change {
+            case .watch(let progress):
+                listed[index].watchStatus = progress.status
+                listed[index].watchPosition = progress.position
+            case .favorite(let isFavorite):
+                listed[index].isFavorite = isFavorite
+            case .viewed:
+                break
+            }
+        }
+        listed.removeAll {
+            ids.contains($0.id) && (!matchesFilter($0.watchStatus) || (favoritesOnly && !$0.isFavorite))
+        }
+        rows = listed
+        applySort()
+        pruneSelectionIfBrowsing()
+        // A list that is being read right now may be from before the change.
+        if reloadTask != nil { scheduleReload() }
     }
 
     func chooseDefaultApp() {
@@ -635,14 +734,17 @@ final class LibraryModel {
     }
 
     func fetchTagsNow() {
+        endFetchPause()
         startTagFetch()
     }
 
     func fetchCommentsNow() {
+        endFetchPause()
         startCommentFetch()
     }
 
     func fetchThumbnailsNow() {
+        endFetchPause()
         startThumbnailFetch()
     }
 
@@ -828,16 +930,47 @@ final class LibraryModel {
         }
     }
 
+    /// YouTube refused several videos in a row, or the network is down.
+    private func pauseForYouTube() {
+        pauseFetches(for: 60 * 60, note: "YouTube stopped answering. Trying again in an hour.")
+    }
+
+    /// Each download is wasted while there is nowhere to store it. Other errors concern one video and are left alone.
+    private func pauseIfServerIsAway(_ error: Error) {
+        guard (error as? StoreError)?.isServerUnavailable == true else { return }
+        pauseFetches(for: 60, note: "The index server isn't available. Trying again in a minute.")
+    }
+
+    /// Every kind of download asks YouTube and saves to the same server, so they wait together.
+    private func pauseFetches(for seconds: TimeInterval, note: String) {
+        guard fetchPause == nil else { return }
+        fetchPauseNote = note
+        fetchPause = Task {
+            try? await Task.sleep(for: .seconds(seconds))
+            guard !Task.isCancelled else { return }
+            endFetchPause()
+            if !tagFetchSuppressed { startTagFetch() }
+            if !commentFetchSuppressed { startCommentFetch() }
+            if !thumbnailFetchSuppressed { startThumbnailFetch() }
+        }
+    }
+
+    private func endFetchPause() {
+        fetchPause?.cancel()
+        fetchPause = nil
+        fetchPauseNote = nil
+    }
+
     private func startTagFetch() {
         tagFetchSuppressed = false
-        guard tagFetchTask == nil, !isScanning, folderURL != nil else { return }
+        guard tagFetchTask == nil, fetchPause == nil, !isScanning, folderURL != nil else { return }
         let token = tagFetchToken
         tagFetchTask = Task { await self.runTagFetch(token: token) }
     }
 
     private func startCommentFetch() {
         commentFetchSuppressed = false
-        guard commentFetchTask == nil, !isScanning, folderURL != nil else { return }
+        guard commentFetchTask == nil, fetchPause == nil, !isScanning, folderURL != nil else { return }
         let token = commentFetchToken
         commentFetchTask = Task { await self.runCommentFetch(token: token) }
     }
@@ -875,14 +1008,16 @@ final class LibraryModel {
         do {
             try await repairEmptyCommentFetchesIfNeeded(store: store)
         } catch {
-            commentFetchNote = .attention(error.localizedDescription)
+            pauseIfServerIsAway(error)
+            commentFetchNote = .attention(fetchPauseNote ?? error.localizedDescription)
             return
         }
         var queue: [CommentFetchTarget]
         do {
             queue = try await commentWorklist(store: store)
         } catch {
-            commentFetchNote = .attention(error.localizedDescription)
+            pauseIfServerIsAway(error)
+            commentFetchNote = .attention(fetchPauseNote ?? error.localizedDescription)
             return
         }
         guard !queue.isEmpty else {
@@ -895,7 +1030,8 @@ final class LibraryModel {
         commentFetchRunning = true
         commentFetchNote = nil
         var savedChange = false
-        while !queue.isEmpty {
+        var silent = UnansweredRun()
+        while !queue.isEmpty, fetchPause == nil {
             if Task.isCancelled || token != commentFetchToken { break }
             let index: Int
             if let priority = commentPriorityID, let found = queue.firstIndex(where: { $0.youtubeID == priority }) {
@@ -913,6 +1049,7 @@ final class LibraryModel {
             let outcome = await CommentFetcher.fetch(executable: executable, url: url, processBox: commentFetchBox)
             if Task.isCancelled || token != commentFetchToken { break }
             let key = YouTubeTagLine.retryKey(videoID: target.youtubeID, webpageURL: "")
+            if case .retry = outcome { silent.unanswered(key) } else { silent.answered() }
             switch outcome {
             case .comments(let comments, let gone):
                 await noteAvailability(store: store, youtubeID: target.youtubeID, gone: gone)
@@ -928,6 +1065,7 @@ final class LibraryModel {
                     savedChange = true
                     showFetchedComments(comments, youtubeID: target.youtubeID)
                 } catch {
+                    pauseIfServerIsAway(error)
                     commentFetchRetries += 1
                 }
             case .unavailable(let gone):
@@ -945,11 +1083,17 @@ final class LibraryModel {
                         showFetchedComments([], youtubeID: target.youtubeID)
                     }
                 } catch {
+                    pauseIfServerIsAway(error)
                     commentFetchRetries += 1
                 }
                 commentRetries.park(key)
             case .retry:
                 commentFetchRetries += 1
+            }
+            if silent.shouldStop {
+                // These wait a day, so the next pass starts with other videos.
+                for key in silent.keys { commentRetries.park(key, interval: BackgroundRetryList.day) }
+                pauseForYouTube()
             }
             commentFetchCompleted += 1
         }
@@ -959,7 +1103,9 @@ final class LibraryModel {
         if savedChange {
             await captureStartupSnapshot()
         }
-        if commentFetchRetries > 0 {
+        if let fetchPauseNote {
+            commentFetchNote = .attention(fetchPauseNote)
+        } else if commentFetchRetries > 0 {
             let noun = commentFetchRetries == 1 ? "video" : "videos"
             commentFetchNote = .attention("Comments saved. \(commentFetchRetries) \(noun) will be tried again next time.")
         } else if savedChange {
@@ -1083,7 +1229,8 @@ final class LibraryModel {
         do {
             queue = try await tagWorklist(store: store, includeFresh: announce)
         } catch {
-            if announce { tagFetchNote = .attention(error.localizedDescription) }
+            pauseIfServerIsAway(error)
+            if announce { tagFetchNote = .attention(fetchPauseNote ?? error.localizedDescription) }
             return
         }
         guard !queue.isEmpty else {
@@ -1098,7 +1245,9 @@ final class LibraryModel {
             tagFetchNote = nil
         }
         var savedChange = false
+        var silent = UnansweredRun()
         for target in queue {
+            if fetchPause != nil { break }
             if Task.isCancelled || token != tagFetchToken { break }
             guard let url = TagFetcher.watchURL(videoID: target.videoID, webpageURL: target.webpageURL) else {
                 continue
@@ -1106,6 +1255,7 @@ final class LibraryModel {
             let outcome = await TagFetcher.fetch(executable: executable, url: url, processBox: tagFetchBox)
             if Task.isCancelled || token != tagFetchToken { break }
             let key = YouTubeTagLine.retryKey(videoID: target.videoID, webpageURL: target.webpageURL)
+            if case .retry = outcome { silent.unanswered(key) } else { silent.answered() }
             switch outcome {
             case .tags(let tags, let gone):
                 await noteAvailability(store: store, youtubeID: target.videoID, gone: gone)
@@ -1115,6 +1265,7 @@ final class LibraryModel {
                     savedChange = true
                     if !announce, !tags.isEmpty { startSubjectGrouping() }
                 } catch {
+                    pauseIfServerIsAway(error)
                     if announce {
                         tagFetchRetries += 1
                     } else {
@@ -1131,6 +1282,7 @@ final class LibraryModel {
                         savedChange = true
                     }
                 } catch {
+                    pauseIfServerIsAway(error)
                     if announce { tagFetchRetries += 1 }
                 }
                 tagRetries.park(key)
@@ -1140,6 +1292,11 @@ final class LibraryModel {
                 } else {
                     tagRetries.park(key, interval: BackgroundRetryList.day)
                 }
+            }
+            if silent.shouldStop {
+                // These wait a day, so the next pass starts with other videos.
+                for key in silent.keys { tagRetries.park(key, interval: BackgroundRetryList.day) }
+                pauseForYouTube()
             }
             if announce {
                 tagFetchCompleted += 1
@@ -1156,7 +1313,9 @@ final class LibraryModel {
             await captureStartupSnapshot()
         }
         if announce {
-            if tagFetchRetries > 0 {
+            if let fetchPauseNote {
+                tagFetchNote = .attention(fetchPauseNote)
+            } else if tagFetchRetries > 0 {
                 tagFetchNote = .attention("YouTube tags saved. \(tagFetchRetries) \(tagFetchRetries == 1 ? "video" : "videos") will be tried again next time.")
             } else if savedChange {
                 tagFetchNote = .done("YouTube tags saved.")
@@ -1211,7 +1370,7 @@ final class LibraryModel {
     }
 
     private func runQuietTagRetry() async {
-        guard !tagFetchSuppressed, tagFetchTask == nil, !isScanning else {
+        guard !tagFetchSuppressed, tagFetchTask == nil, fetchPause == nil, !isScanning else {
             scheduleTagRetryWake()
             return
         }
@@ -1226,7 +1385,7 @@ final class LibraryModel {
 
     private func startThumbnailFetch() {
         thumbnailFetchSuppressed = false
-        guard thumbnailFetchTask == nil, !isScanning, folderURL != nil else { return }
+        guard thumbnailFetchTask == nil, fetchPause == nil, !isScanning, folderURL != nil else { return }
         let token = thumbnailFetchToken
         thumbnailFetchTask = Task { await self.runThumbnailFetch(token: token) }
     }
@@ -1268,7 +1427,8 @@ final class LibraryModel {
             queue = work.targets
             adopted = work.adopted
         } catch {
-            if announce { thumbnailFetchNote = .attention(error.localizedDescription) }
+            pauseIfServerIsAway(error)
+            if announce { thumbnailFetchNote = .attention(fetchPauseNote ?? error.localizedDescription) }
             return
         }
         for item in adopted {
@@ -1287,7 +1447,9 @@ final class LibraryModel {
             thumbnailFetchRunning = true
             thumbnailFetchNote = nil
         }
+        var silent = UnansweredRun()
         for target in queue {
+            if fetchPause != nil { break }
             if Task.isCancelled || token != thumbnailFetchToken { break }
             guard let url = TagFetcher.watchURL(videoID: target.videoID, webpageURL: target.webpageURL) else {
                 if announce { thumbnailFetchCompleted += 1 }
@@ -1296,6 +1458,7 @@ final class LibraryModel {
             let outcome = await ThumbnailFetcher.fetch(executable: executable, url: url, processBox: thumbnailFetchBox)
             if Task.isCancelled || token != thumbnailFetchToken { break }
             let key = YouTubeTagLine.retryKey(videoID: target.videoID, webpageURL: target.webpageURL)
+            if case .retry = outcome { silent.unanswered(key) } else { silent.answered() }
             switch outcome {
             case .image(let data):
                 do {
@@ -1305,6 +1468,7 @@ final class LibraryModel {
                     if rows.first(where: { $0.id == target.id })?.thumbnailPath == path { forgetThumbnails() }
                     showFetchedThumbnail(videoID: target.id, path: path)
                 } catch {
+                    pauseIfServerIsAway(error)
                     if announce {
                         thumbnailFetchRetries += 1
                     } else {
@@ -1319,6 +1483,7 @@ final class LibraryModel {
                     watchFrames()
                     thumbnailRetries.clear(key)
                 } catch {
+                    pauseIfServerIsAway(error)
                     if announce { thumbnailFetchRetries += 1 }
                 }
             case .unavailable:
@@ -1328,6 +1493,7 @@ final class LibraryModel {
                     }
                     watchFrames()
                 } catch {
+                    pauseIfServerIsAway(error)
                     if announce { thumbnailFetchRetries += 1 }
                 }
                 thumbnailRetries.park(key)
@@ -1337,6 +1503,11 @@ final class LibraryModel {
                 } else {
                     thumbnailRetries.park(key, interval: BackgroundRetryList.day)
                 }
+            }
+            if silent.shouldStop {
+                // These wait a day, so the next pass starts with other videos.
+                for key in silent.keys { thumbnailRetries.park(key, interval: BackgroundRetryList.day) }
+                pauseForYouTube()
             }
             if announce {
                 thumbnailFetchCompleted += 1
@@ -1351,7 +1522,9 @@ final class LibraryModel {
             await captureStartupSnapshot()
         }
         if announce {
-            if thumbnailFetchRetries > 0 {
+            if let fetchPauseNote {
+                thumbnailFetchNote = .attention(fetchPauseNote)
+            } else if thumbnailFetchRetries > 0 {
                 let noun = thumbnailFetchRetries == 1 ? "video" : "videos"
                 thumbnailFetchNote = .attention("Thumbnails saved. \(thumbnailFetchRetries) \(noun) will be tried again next time.")
             } else if savedChange {
@@ -1505,7 +1678,7 @@ final class LibraryModel {
     }
 
     private func runQuietThumbnailRetry() async {
-        guard !thumbnailFetchSuppressed, thumbnailFetchTask == nil, !isScanning else {
+        guard !thumbnailFetchSuppressed, thumbnailFetchTask == nil, fetchPause == nil, !isScanning else {
             scheduleThumbnailRetryWake()
             return
         }
@@ -1574,7 +1747,45 @@ final class LibraryModel {
         }
     }
 
+    /// The server was away when the app connected, so this asks until it is back.
+    private func waitForServer(preferredArchive: URL?, database: String?, firstWait: TimeInterval = 5) {
+        reconnectTask?.cancel()
+        reconnectTarget = (preferredArchive, database)
+        reconnectTask = Task {
+            var wait = firstWait
+            while true {
+                try? await Task.sleep(for: .seconds(wait))
+                guard !Task.isCancelled, let base = IndexSettings.url(), let token = IndexSettings.token() else { return }
+                if (try? await IndexDirectory.catalog(baseURL: base, token: token)) != nil {
+                    guard !Task.isCancelled else { return }
+                    // Connecting cancels this task, so it runs in its own.
+                    Task { await self.reconnect(preferredArchive: preferredArchive, database: database) }
+                    return
+                }
+                wait = min(max(wait, 5) * 2, 60)
+            }
+        }
+    }
+
+    private func reconnect(preferredArchive: URL?, database: String?) async {
+        let selected = selection
+        await connect(preferredArchive: preferredArchive, database: database)
+        if store != nil, selection.isEmpty {
+            selection = selected.intersection(Set(rows.map(\.id)))
+        }
+    }
+
+    /// Someone who comes back to the app does not wait for the next try.
+    private func reconnectNow() {
+        guard reconnectTask != nil, let target = reconnectTarget else { return }
+        waitForServer(preferredArchive: target.archive, database: target.database, firstWait: 0)
+    }
+
     private func connect(preferredArchive: URL?, database: String? = nil) async {
+        reconnectTask?.cancel()
+        reconnectTask = nil
+        await flushStartupSave()
+        endFetchPause()
         tagFetchSuppressed = false
         commentFetchSuppressed = false
         thumbnailFetchSuppressed = false
@@ -1627,6 +1838,7 @@ final class LibraryModel {
         startupSnapshot = nil
         startupDatabasePath = nil
         serverLibraries = []
+        let attempt = libraryToken
 
         guard let base = IndexSettings.url(), let token = IndexSettings.token() else {
             statusBanner = "Add the index server in Settings."
@@ -1638,6 +1850,7 @@ final class LibraryModel {
         let savedDatabase = UserDefaults.standard.string(forKey: IndexSettings.databaseKey)
         do {
             let catalog = try await IndexDirectory.catalog(baseURL: base, token: token)
+            guard attempt == libraryToken else { return }
             serverLibraries = catalog.libraries.map {
                 ServerLibrary(database: $0.database, title: Self.libraryTitle($0.archivePath))
             }
@@ -1670,10 +1883,13 @@ final class LibraryModel {
             let remote = RemoteIndex(baseURL: base, token: token, database: entry.database)
             store = remote
             let info = try await remote.info()
+            guard attempt == libraryToken else { return }
             folderURL = URL(fileURLWithPath: info.archivePath, isDirectory: true)
             serverKeyConfigured = info.keyConfigured
         } catch {
+            guard attempt == libraryToken else { return }
             store = nil
+            waitForServer(preferredArchive: preferredArchive, database: database)
             if let savedDatabase {
                 let key = IndexSettings.snapshotKey(base: base, database: savedDatabase)
                 if let snapshot = StartupCache.load(databasePath: key) {
@@ -1682,7 +1898,7 @@ final class LibraryModel {
                     if let root = snapshot.scan.rootPath, !root.isEmpty {
                         folderURL = URL(fileURLWithPath: root, isDirectory: true)
                     }
-                    statusBanner = "The index server isn't available. Showing the library from the last time it opened. Changes from this session are not saved."
+                    statusBanner = "The index server isn't available. Showing the library from the last time it opened. This app connects again when the server is back."
                     refreshAvailabilityInBackground()
                     return
                 }
@@ -1701,22 +1917,14 @@ final class LibraryModel {
             archivedComments = (try? await store.archivedComments()) ?? []
         }
         if await startupSnapshotIsCurrent() {
-            startTagFetch()
-            startCommentFetch()
-            startThumbnailFetch()
-            startSubjectGrouping()
-            watchFrames()
+            startJobs()
             refreshAvailabilityInBackground()
             return
         }
         await reloadAndWait()
         await refreshCollections()
         await captureStartupSnapshot()
-        startTagFetch()
-        startCommentFetch()
-        startThumbnailFetch()
-        startSubjectGrouping()
-        watchFrames()
+        startJobs()
         refreshAvailabilityInBackground()
     }
 
@@ -1725,11 +1933,7 @@ final class LibraryModel {
             if self.scanGeneration == generation {
                 self.isScanning = false
                 self.scanProgress = nil
-                self.startTagFetch()
-                self.startCommentFetch()
-                self.startThumbnailFetch()
-                self.startSubjectGrouping()
-                self.watchFrames()
+                self.startJobs()
                 Task { await self.reloadArchivedComments() }
             }
         }
@@ -2088,6 +2292,7 @@ final class LibraryModel {
 
     private func captureStartupSnapshot() async {
         guard let store, let startupDatabasePath else { return }
+        let library = libraryToken
         do {
             let listed = try await store.list(matching: "", scope: .all)
             let revision = try await store.indexRevision()
@@ -2099,7 +2304,10 @@ final class LibraryModel {
                 collections: collections,
                 scan: info
             )
+            guard library == libraryToken else { return }
             startupSnapshot = snapshot
+            startupSaveTask?.cancel()
+            startupSaveTask = nil
             await StartupCache.save(snapshot, databasePath: startupDatabasePath)
         } catch {
             return
@@ -2107,7 +2315,7 @@ final class LibraryModel {
     }
 
     private func patchStartupWatch(path: String, progress: WatchProgress) {
-        guard var snapshot = startupSnapshot, let startupDatabasePath else { return }
+        guard var snapshot = startupSnapshot else { return }
         guard let index = snapshot.rows.firstIndex(where: { LibraryPath.normalize($0.path) == path }) else { return }
         snapshot.rows[index].watchStatus = progress.status
         snapshot.rows[index].watchPosition = progress.position
@@ -2116,10 +2324,32 @@ final class LibraryModel {
         }
         snapshot.databaseSize = snapshot.revision.stamp
         startupSnapshot = snapshot
-        startupSaveTask?.cancel()
+        scheduleStartupSave()
+    }
+
+    /// The file holds the whole list, so small changes are written together every few minutes and when the app quits.
+    /// If the app is killed first, the next launch sees an old revision and reads the list again.
+    private func scheduleStartupSave() {
+        guard startupSaveTask == nil else { return }
         startupSaveTask = Task {
-            await StartupCache.save(snapshot, databasePath: startupDatabasePath)
+            try? await Task.sleep(for: .seconds(300))
+            guard !Task.isCancelled else { return }
+            await flushStartupSave()
         }
+    }
+
+    private func flushStartupSave() async {
+        guard startupSaveTask != nil else { return }
+        startupSaveTask?.cancel()
+        startupSaveTask = nil
+        guard let startupSnapshot, let startupDatabasePath else { return }
+        await StartupCache.save(startupSnapshot, databasePath: startupDatabasePath)
+    }
+
+    private func saveStartupBeforeQuitting() {
+        guard startupSaveTask != nil, let startupSnapshot, let startupDatabasePath else { return }
+        startupSaveTask = nil
+        try? StartupCache.write(startupSnapshot, databasePath: startupDatabasePath)
     }
 
     private static func banner(for summary: ScanSummary, started: Date) -> String {

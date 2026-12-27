@@ -173,6 +173,61 @@ public struct StartupSnapshot: Equatable, Sendable {
     }
 }
 
+/// Something this app just stored on the server.
+public enum LibraryChange: Equatable, Sendable {
+    case watch(WatchProgress)
+    case favorite(Bool)
+    case viewed(Date)
+}
+
+extension StartupSnapshot {
+    /// The list after this app changed `ids`, without reading it again. `before` and `after` are the server's
+    /// revisions on either side of the change. Nil when they show that anything else changed too.
+    public func applying(
+        _ change: LibraryChange,
+        to ids: Set<Int64>,
+        before: IndexRevision,
+        after: IndexRevision
+    ) -> StartupSnapshot? {
+        guard matches(revision: before, databaseSize: before.stamp) else { return nil }
+        let targets = rows.indices.filter { ids.contains(rows[$0].id) }
+        guard targets.count == ids.count else { return nil }
+        var result = self
+        var expected = before
+        func isNewest(_ stored: Double, _ earlier: Double, _ date: Date?) -> Bool {
+            abs(stored - max(earlier, date?.timeIntervalSince1970 ?? 0)) < 0.001
+        }
+        switch change {
+        case .watch(let progress):
+            guard isNewest(after.newestWatchUpdate, before.newestWatchUpdate, progress.updatedAt) else { return nil }
+            expected.newestWatchUpdate = after.newestWatchUpdate
+            for index in targets {
+                result.rows[index].watchStatus = progress.status
+                result.rows[index].watchPosition = progress.position
+            }
+        case .favorite(let isFavorite):
+            let changed = targets.count { rows[$0].isFavorite != isFavorite }
+            expected.favoriteCount += isFavorite ? changed : -changed
+            expected.newestFavoriteUpdate = after.newestFavoriteUpdate
+            for index in targets { result.rows[index].isFavorite = isFavorite }
+        case .viewed(let date):
+            guard isNewest(after.newestRecentView, before.newestRecentView, date) else { return nil }
+            expected.newestRecentView = after.newestRecentView
+            for index in targets { result.rows[index].viewedSort = date.timeIntervalSince1970 }
+            // The server keeps the newest views and drops the rest.
+            let viewed = result.rows.indices.filter { result.rows[$0].viewedSort > 0 }
+                .sorted { result.rows[$0].viewedSort > result.rows[$1].viewedSort }
+            guard viewed.count >= after.recentCount else { return nil }
+            for index in viewed.dropFirst(after.recentCount) { result.rows[index].viewedSort = 0 }
+            expected.recentCount = after.recentCount
+        }
+        guard expected == after else { return nil }
+        result.revision = after
+        result.databaseSize = after.stamp
+        return result
+    }
+}
+
 /// Local copy of the last library list, used so a remote index does not have to be read in full on every launch.
 public enum StartupCache {
     private static let writer = Writer()

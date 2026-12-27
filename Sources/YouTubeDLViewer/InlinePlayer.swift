@@ -27,6 +27,8 @@ final class InlineViewer {
     let player = Player(instance: InlineViewer.engine)
     private(set) var path: String?
     var onSample: ((String, WatchProgress) async -> Void)?
+    /// Asks for the same video again from this position, after its stream broke off.
+    var onContinue: ((String, TimeInterval) -> Void)?
 
     private var pendingURL: URL?
     /// True once the single video view is in a window at a real size. Playback started
@@ -37,6 +39,11 @@ final class InlineViewer {
     private var didSeek = false
     private var markedEnded = false
     private var reportedFailure = false
+    /// The last place that was playing. The player's own clock can go back to zero once it stops.
+    private var lastPosition: TimeInterval = 0
+    private var lastLength: TimeInterval?
+    /// True after the stream broke off before the end, such as when the server restarts.
+    private var interrupted = false
     private var lastRecord = Date.distantPast
     private var loop: Task<Void, Never>?
     var playbackError: String?
@@ -56,6 +63,9 @@ final class InlineViewer {
         didSeek = resume == nil
         markedEnded = false
         reportedFailure = false
+        lastPosition = resume ?? 0
+        lastLength = nil
+        interrupted = false
         playbackError = nil
         lastRecord = .distantPast
         guard surfaceReady else { return }
@@ -117,33 +127,48 @@ final class InlineViewer {
     /// The position that `stop()` would save. Callers that must finish the write before closing the index use this.
     func currentSample() -> (String, WatchProgress)? {
         guard let path else { return nil }
-        let position = Self.seconds(player.currentTime)
-        let length = player.duration.map(Self.seconds)
+        let position: TimeInterval
+        let length: TimeInterval?
+        if interrupted {
+            position = lastPosition
+            length = lastLength
+        } else {
+            // A finished video is already stored as watched.
+            guard !player.didReachEnd else { return nil }
+            position = Self.seconds(player.currentTime)
+            length = player.duration.map(Self.seconds)
+        }
         guard let progress = WatchRules.record(position: position, duration: length) else { return nil }
         return (path, progress)
     }
 
     private func capturePosition() {
-        guard let playing = path else { return }
-        let position = Self.seconds(player.currentTime)
-        let length = player.duration.map(Self.seconds)
-        guard let progress = WatchRules.record(position: position, duration: length) else { return }
+        guard let (playing, progress) = currentSample() else { return }
         let callback = onSample
         Task { await callback?(playing, progress) }
     }
 
     func togglePaused() {
+        if interrupted, let path {
+            onContinue?(path, lastPosition)
+            return
+        }
         player.togglePlayPause()
     }
 
     func seek(to seconds: TimeInterval) {
         guard seconds.isFinite, seconds >= 0 else { return }
+        if interrupted, let path {
+            onContinue?(path, seconds)
+            return
+        }
+        lastPosition = seconds
         try? player.seek(to: .seconds(seconds))
     }
 
     func skip(by seconds: TimeInterval) {
         guard seconds.isFinite, seconds != 0 else { return }
-        let position = Self.seconds(player.currentTime)
+        let position = interrupted ? lastPosition : Self.seconds(player.currentTime)
         guard position.isFinite else { return }
         var target = position + seconds
         if target < 0 { target = 0 }
@@ -170,20 +195,44 @@ final class InlineViewer {
             didSeek = true
             try? player.seek(to: .seconds(resume))
         }
+        if canSeek, didSeek {
+            let position = Self.seconds(player.currentTime)
+            if position > 0 { lastPosition = position }
+            if let length = player.duration.map(Self.seconds) { lastLength = length }
+        }
         if player.state == .error, !reportedFailure {
             reportedFailure = true
-            playbackError = "This video couldn't be played."
+            if lastPosition >= WatchRules.minimumProgress, lastLength != nil {
+                await noteInterruption(path)
+            } else {
+                playbackError = "This video couldn't be played."
+            }
         }
-        if player.didReachEnd, !markedEnded {
+        if player.didReachEnd {
+            guard !markedEnded else { return }
             markedEnded = true
-            await onSample?(path, WatchRules.markWatched())
+            if WatchRules.reachedEnd(position: lastPosition, duration: lastLength) {
+                await onSample?(path, WatchRules.markWatched())
+            } else {
+                await noteInterruption(path)
+            }
             return
         }
+        markedEnded = false
+        guard !interrupted else { return }
         guard Date().timeIntervalSince(lastRecord) >= 2 else { return }
         lastRecord = Date()
         let position = Self.seconds(player.currentTime)
         let length = player.duration.map(Self.seconds)
         guard let progress = WatchRules.record(position: position, duration: length) else { return }
+        await onSample?(path, progress)
+    }
+
+    /// Playing it again needs a new address, because a restarted server does not know the old one.
+    private func noteInterruption(_ path: String) async {
+        interrupted = true
+        playbackError = "Playback stopped before the end. Press Play to continue from here."
+        guard let progress = WatchRules.record(position: lastPosition, duration: lastLength) else { return }
         await onSample?(path, progress)
     }
 

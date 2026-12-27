@@ -21,6 +21,12 @@ enum VideoFiles {
     static func matches(_ url: URL) -> Bool {
         extensions.contains(url.pathExtension.lowercased())
     }
+
+    /// `Name.f137.mp4` and `Name.temp.mkv` are what yt-dlp writes on the way to `Name.mkv`.
+    static func isUnfinishedDownload(_ url: URL) -> Bool {
+        url.deletingPathExtension().lastPathComponent
+            .range(of: #"\.(temp|f[0-9]{2,}(-[A-Za-z0-9]+)*)$"#, options: .regularExpression) != nil
+    }
 }
 
 public enum LibraryScanner {
@@ -136,6 +142,11 @@ public enum LibraryScanner {
                 path = mapped
             } else {
                 path = LibraryPath.normalize(url.path)
+            }
+            // One that is already in the library stays while its file does. It may be all that is left of a failed merge.
+            if existing[path] == nil, VideoFiles.isUnfinishedDownload(url) {
+                report()
+                return
             }
             seen.insert(path)
             videosFound += 1

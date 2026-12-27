@@ -47,6 +47,61 @@ final class IndexServerTests: XCTestCase {
         XCTAssertEqual(status.note, "Subjects saved. 1 video is waiting for YouTube tags.")
     }
 
+    /// Without protection the first write after the player is gone ends the whole test process.
+    func testAPlayerThatLeavesEarlyDoesNotStopTheServer() async throws {
+        // The shell that starts the tests may have turned the signal off.
+        signal(SIGPIPE, SIG_DFL)
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("ytv-index-\(UUID().uuidString)", isDirectory: true)
+        let archive = root.appendingPathComponent("archive", isDirectory: true)
+        try FileManager.default.createDirectory(at: archive, withIntermediateDirectories: true)
+        try Data(count: 30_000_000).write(to: archive.appendingPathComponent("Talk.mkv"))
+        let server = try IndexServer(options: IndexServerOptions(
+            dataRoot: root.appendingPathComponent("data", isDirectory: true),
+            token: "test-token", archives: [archive.path]
+        ))
+        server.start()
+        defer {
+            server.stop()
+            try? FileManager.default.removeItem(at: root)
+        }
+        let base = try XCTUnwrap(URL(string: "http://127.0.0.1:\(server.port)"))
+        let catalog = try await IndexDirectory.catalog(baseURL: base, token: "test-token")
+        let client = RemoteIndex(
+            baseURL: base, token: "test-token", database: try XCTUnwrap(catalog.libraries.first?.database)
+        )
+        _ = try await client.startRescan(includeSubfolders: true)
+        for _ in 0..<100 {
+            if try await !client.rescanStatus().running { break }
+            try await Task.sleep(nanoseconds: 50_000_000)
+        }
+        let listed = try await client.list(matching: "", scope: .all)
+        let ticket = try await client.playbackTicket(videoID: try XCTUnwrap(listed.first?.id))
+        for _ in 0..<3 {
+            #if canImport(Glibc)
+            let fd = socket(AF_INET, Int32(SOCK_STREAM.rawValue), 0)
+            #else
+            let fd = socket(AF_INET, SOCK_STREAM, 0)
+            #endif
+            var address = sockaddr_in()
+            address.sin_family = sa_family_t(AF_INET)
+            address.sin_port = server.port.bigEndian
+            inet_pton(AF_INET, "127.0.0.1", &address.sin_addr)
+            let connected = withUnsafePointer(to: &address) {
+                $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                    connect(fd, $0, socklen_t(MemoryLayout<sockaddr_in>.size))
+                }
+            }
+            XCTAssertEqual(connected, 0)
+            let request = Array("GET /v1/media/\(ticket) HTTP/1.1\r\nHost: x\r\n\r\n".utf8)
+            XCTAssertEqual(write(fd, request, request.count), request.count)
+            close(fd)
+            try await Task.sleep(nanoseconds: 100_000_000)
+        }
+        let count = try await client.count()
+        XCTAssertEqual(count, 1)
+    }
+
     func testLibraryRoundTripStaysOnTheServer() async throws {
         let root = FileManager.default.temporaryDirectory
             .appendingPathComponent("ytv-index-\(UUID().uuidString)", isDirectory: true)

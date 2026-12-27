@@ -22,6 +22,8 @@ public enum YouTubeTagLine {
     /// YouTube (or the other host) refused the video. Another attempt on the next launch will fail the same way.
     /// A missing playable format is not one of these: `--ignore-no-formats-error` still prints the tags.
     public static func isPermanentFailure(_ stderr: String) -> Bool {
+        // "Video unavailable. This content isn't available, try again later" is a block, not an answer.
+        if isBlocked(stderr) { return false }
         let text = stderr.lowercased()
         let markers = [
             "video unavailable",
@@ -31,7 +33,6 @@ public enum YouTubeTagLine {
             "has been terminated",
             "this video is unavailable",
             "sign in to confirm your age",
-            "sign in to confirm you're not a bot",
             "members-only",
             "not made this video available in your country",
             "content is currently unavailable",
@@ -41,13 +42,18 @@ public enum YouTubeTagLine {
         return markers.contains { text.contains($0) }
     }
 
+    /// YouTube is refusing this computer for now. It says nothing about the video.
+    public static func isBlocked(_ stderr: String) -> Bool {
+        let text = stderr.lowercased()
+        return ["not a bot", "try again later", "http error 429", "rate-limited"].contains { text.contains($0) }
+    }
+
     /// Whether YouTube still has the video, from everything yt-dlp wrote to standard error. Nil when it did not say.
     /// An age check, a region block, or a members-only video is still there. A removed or private one is gone.
     /// `--ignore-no-formats-error` turns "Video unavailable" into a warning, so a run that worked can still say gone.
     public static func isGone(stderr: String, finished: Bool) -> Bool? {
         let text = stderr.lowercased().replacingOccurrences(of: "\u{2019}", with: "'")
-        let blocked = ["not a bot", "try again later", "http error 429", "rate-limited"]
-        if blocked.contains(where: { text.contains($0) }) { return nil }
+        if isBlocked(stderr) { return nil }
         let restricted = [
             "confirm your age",
             "members-only",
