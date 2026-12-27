@@ -58,11 +58,13 @@ final class LibraryPlayer {
     private var loop: Task<Void, Never>?
 
     var isActive: Bool { videoID != nil }
+    var floating: FloatingPicture { stage.floating }
 
     init() {
         player = Player(instance: Self.engine)
         stage = VideoStage(player: player)
         stage.onReady = { [weak self] in self?.stageReady() }
+        floating.onClose = { [weak self] in self?.pause() }
     }
 
     /// Where the clock and slider are. A stream that broke off keeps its place, although the player itself reads zero.
@@ -147,6 +149,7 @@ final class LibraryPlayer {
         loop?.cancel()
         loop = nil
         generation += 1
+        floating.stop()
         player.stop()
         videoID = nil
         path = nil
@@ -184,6 +187,12 @@ final class LibraryPlayer {
         guard let (playing, progress) = currentSample() else { return }
         let callback = onSample
         Task { await callback?(playing, progress) }
+    }
+
+    /// Closing the small window leaves the video where it was, ready to go on in the app.
+    private func pause() {
+        if player.isPlaybackRequestedActive { player.pause() }
+        checkpoint()
     }
 
     func togglePaused() {
@@ -263,6 +272,14 @@ final class LibraryPlayer {
     private func tick() async {
         guard let videoID else { return }
         let generation = generation
+        if interrupted {
+            // Play in the small window starts the old address over from zero. It goes on from the saved place instead.
+            if player.state == .opening || player.state == .buffering || player.state == .playing {
+                player.stop()
+                onContinue?(videoID, lastPosition)
+            }
+            return
+        }
         if player.state == .playing || player.state == .paused {
             hasPlayed = true
             if isPreparing { await resumeIfReady() }

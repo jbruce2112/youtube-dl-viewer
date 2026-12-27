@@ -147,6 +147,13 @@ struct PlayerControls: View {
                     .font(.caption.monospacedDigit())
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
+                    .minimumScaleFactor(0.7)
+                transportButton(
+                    player.floating.isActive ? "pip.exit" : "pip.enter",
+                    player.floating.isActive ? "Leave picture in picture" : "Picture in picture"
+                ) { player.floating.toggle() }
+                    .disabled(!player.floating.isPossible && !player.floating.isActive)
+                    .opacity(player.floating.isPossible || player.floating.isActive ? 1 : 0.35)
                 if let onExpand {
                     transportButton("arrow.up.left.and.arrow.down.right", "Full screen", action: onExpand)
                 }
@@ -174,8 +181,9 @@ struct PlayerControls: View {
 
     private func transportButton(_ symbol: String, _ label: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
+            // Six of these and a long time have to fit across a small iPhone.
             Image(systemName: symbol)
-                .frame(width: 44, height: 44)
+                .frame(width: 40, height: 44)
         }
         .buttonStyle(.plain)
         .accessibilityLabel(label)

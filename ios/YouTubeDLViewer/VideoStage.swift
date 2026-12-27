@@ -1,3 +1,4 @@
+import Observation
 import OSLog
 import SwiftUI
 import SwiftVLC
@@ -13,14 +14,23 @@ import SwiftVLC
 final class VideoStage {
     /// SwiftVLC's view can only be made by SwiftUI, which takes it apart when this hosting view changes windows.
     /// So this stays in one place behind the app, and only the view inside moves.
-    private let maker: UIHostingController<VideoView>
+    private let maker: UIHostingController<PiPVideoView>
+    let floating = FloatingPicture()
     private var picture: UIView?
     private var slots: [WeakSlot] = []
     /// Called when a screen shows the picture at a real size.
     var onReady: (() -> Void)?
 
     init(player: Player) {
-        maker = UIHostingController(rootView: VideoView(player))
+        let floating = self.floating
+        // Leaving the app while a video plays starts picture in picture, as other video apps do.
+        maker = UIHostingController(rootView: PiPVideoView(
+            player,
+            controller: Binding(get: { floating.controller }, set: { floating.controller = $0 }),
+            startsAutomaticallyFromInline: true,
+            // Otherwise SwiftVLC pauses when the phone locks. The sound goes on instead, as it does with a plain VideoView.
+            managesAudioSession: false
+        ))
         maker.safeAreaRegions = []
         maker.view.frame = CGRect(x: 0, y: 0, width: 320, height: 180)
         maker.view.isUserInteractionEnabled = false
@@ -88,6 +98,61 @@ final class VideoStage {
 
     private struct WeakSlot {
         weak var view: VideoSlotView?
+    }
+}
+
+/// The iPhone's own picture in picture for the video on the stage. SwiftVLC turns it off in the simulator.
+@MainActor
+@Observable
+final class FloatingPicture {
+    /// SwiftVLC hands this over once it has made the video view.
+    fileprivate(set) var controller: PiPController? {
+        didSet {
+            guard controller !== oldValue else { return }
+            follow()
+        }
+    }
+    /// Asks the app to show the video's screen again. It answers whether it could.
+    @ObservationIgnored var onRestore: (() async -> Bool)?
+    /// The X on the small window was tapped.
+    @ObservationIgnored var onClose: (() -> Void)?
+    @ObservationIgnored private var events: Task<Void, Never>?
+
+    var isPossible: Bool { controller?.isPossible ?? false }
+    var isActive: Bool { controller?.isActive ?? false }
+
+    func toggle() { controller?.toggle() }
+
+    func stop() {
+        if isActive { controller?.stop() }
+    }
+
+    private func follow() {
+        events?.cancel()
+        events = nil
+        guard let controller else { return }
+        controller.onRestoreUserInterface = { [weak self] finish in
+            Task { finish(await self?.onRestore?() ?? false) }
+        }
+        let stream = controller.pipEventEnvelopes
+        events = Task { [weak self] in
+            for await envelope in stream {
+                switch envelope.event {
+                case .didStop where envelope.stopCause == .userClosed:
+                    self?.onClose?()
+                case .didStop where envelope.stopCause == .unknown
+                    && UIApplication.shared.applicationState == .background:
+                    // SwiftVLC can't always tell that it was the X. Without this, the sound would go on with no window.
+                    // The app closing the window and a new stream taking it over have causes of their own.
+                    self?.onClose?()
+                case .failedToStart(let error):
+                    Logger(subsystem: "local.youtubedl.viewer.ios", category: "video")
+                        .error("Picture in picture did not start: \(error.localizedDescription)")
+                default:
+                    break
+                }
+            }
+        }
     }
 }
 
