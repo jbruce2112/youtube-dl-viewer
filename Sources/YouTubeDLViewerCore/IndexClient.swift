@@ -217,10 +217,6 @@ public actor RemoteIndex {
         )
     }
 
-    public func archivedComments() async throws -> [CommentArchiveEntry] {
-        try await get(library("comments/archived"))
-    }
-
     public func discardEmptyCommentFetches() async throws -> Int {
         let body: IndexRemoved = try await send("POST", library("comments/discard-empty"))
         return body.removed

@@ -71,6 +71,9 @@ struct LibraryScreen: View {
                 ChoosingBar(model: model)
             }
         }
+        .sheet(isPresented: $model.showLibraryStatus) {
+            LibraryStatusScreen(model: model)
+        }
     }
 
     private var title: String {
@@ -210,6 +213,7 @@ struct LibraryScreen: View {
                     }
                 }
                 Divider()
+                Button("Library Status") { model.showLibraryStatus = true }
                 if model.isScanning {
                     Button("Stop Scan") { model.stopScan() }
                 } else {

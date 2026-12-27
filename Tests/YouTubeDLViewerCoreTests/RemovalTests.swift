@@ -225,6 +225,78 @@ final class RemovalTests: XCTestCase {
         XCTAssertEqual(kept, 16)
     }
 
+    /// Nothing else can delete these, so what earlier rescans left behind goes too.
+    func testARescanDropsWhatWasStoredForDeletedVideos() async throws {
+        let library = try Library()
+        defer { library.destroy() }
+        for index in 0..<20 { try library.write("Clip \(index) [clip000\(String(format: "%04d", index))].mp4") }
+        let server = try IndexServer(options: IndexServerOptions(
+            dataRoot: library.root.appendingPathComponent("data", isDirectory: true),
+            token: "test-token", archives: [library.archive.path]
+        ))
+        server.start()
+        defer { server.stop() }
+        let base = try XCTUnwrap(URL(string: "http://127.0.0.1:\(server.port)"))
+        let catalog = try await IndexDirectory.catalog(baseURL: base, token: "test-token")
+        let database = try XCTUnwrap(catalog.libraries.first?.database)
+        let client = RemoteIndex(baseURL: base, token: "test-token", database: database)
+        func rescan() async throws -> IndexScanStatus {
+            _ = try await client.startRescan()
+            for _ in 0..<100 {
+                let status = try await client.rescanStatus()
+                if !status.running { return status }
+                try await Task.sleep(nanoseconds: 50_000_000)
+            }
+            throw StoreError(message: "The rescan did not finish.")
+        }
+        func hasComments(_ youtubeID: String) async throws -> Bool {
+            try await client.comments(for: youtubeID) != nil
+        }
+        _ = try await rescan()
+
+        let rows = try await client.list(matching: "", scope: .all)
+        let gone = try XCTUnwrap(rows.first { $0.filename.hasPrefix("Clip 0 ") })
+        let kept = try XCTUnwrap(rows.first { $0.filename.hasPrefix("Clip 1 ") })
+        let comment = SavedComment(id: "c", author: "Ada", text: "Hello", likeCount: 1, publishedAt: nil)
+        for id in ["clip0000000", "clip0000001", "leftover000"] {
+            try await client.saveComments(
+                youtubeID: id, title: id, channel: "", webpageURL: "", comments: [comment]
+            )
+        }
+        let png = Data([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A])
+        for row in [gone, kept] { _ = try await client.saveThumbnail(videoID: row.id, image: png) }
+        let folder = library.root.appendingPathComponent("data/thumbnails/\(database)", isDirectory: true)
+        // A frame of a video that is long gone, and a file the server did not name.
+        try png.write(to: folder.appendingPathComponent("9999-frame.jpg"))
+        try png.write(to: folder.appendingPathComponent("9999 notes.jpg"))
+        func stored() throws -> Set<String> {
+            Set(try FileManager.default.contentsOfDirectory(atPath: folder.path))
+        }
+
+        // Too many are missing at once, so nothing is removed.
+        let away = library.root.appendingPathComponent("away", isDirectory: true)
+        try FileManager.default.moveItem(at: library.archive, to: away)
+        try FileManager.default.createDirectory(at: library.archive, withIntermediateDirectories: true)
+        let unmounted = try await rescan()
+        XCTAssertEqual(unmounted.summary?.withheld, 20)
+        let safe = try await hasComments("clip0000000")
+        XCTAssertTrue(safe)
+        XCTAssertEqual(try stored().count, 4)
+        try FileManager.default.removeItem(at: library.archive)
+        try FileManager.default.moveItem(at: away, to: library.archive)
+
+        try library.remove(gone.filename)
+        let status = try await rescan()
+        XCTAssertEqual(status.summary?.removed, 1)
+        let purged = try await hasComments("clip0000000")
+        XCTAssertFalse(purged)
+        let leftover = try await hasComments("leftover000")
+        XCTAssertFalse(leftover)
+        let still = try await hasComments("clip0000001")
+        XCTAssertTrue(still)
+        XCTAssertEqual(try stored(), ["\(kept.id).png", "9999 notes.jpg"])
+    }
+
     func testARenamedVideoKeepsItsProgress() async throws {
         let library = try Library()
         defer { library.destroy() }

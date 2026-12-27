@@ -666,7 +666,7 @@ struct CollectionSidebar: View {
     }
 }
 
-/// Library, saved comments, and collections. Fetch progress lives in the footer
+/// Library and collections. Fetch progress lives in the footer
 /// view, so a tag or comment tick does not diff this outline.
 private struct SidebarCollectionList: View {
     @Bindable var model: LibraryModel
@@ -693,23 +693,6 @@ private struct SidebarCollectionList: View {
                     }
                     .tag(Self.recentTag)
                 }
-                if !model.archivedComments.isEmpty {
-                    Section("Saved comments") {
-                        ForEach(model.archivedComments) { entry in
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(entry.title)
-                                    .lineLimit(1)
-                                if !entry.channel.isEmpty {
-                                    Text(entry.channel)
-                                        .font(.caption)
-                                        .foregroundStyle(.secondary)
-                                        .lineLimit(1)
-                                }
-                            }
-                            .tag(Self.commentPrefix + entry.id)
-                        }
-                    }
-                }
                 Section("Collections") {
                     if model.collections.isEmpty {
                         Text("Subjects shared by at least three videos show up here.")
@@ -735,22 +718,15 @@ private struct SidebarCollectionList: View {
 
     private static let favoritesTag = "\u{1}favorites"
     private static let recentTag = "\u{1}recent"
-    private static let commentPrefix = "\u{1}comments:"
 
     private var selection: Binding<String> {
         Binding(
             get: {
-                if let id = model.archivedCommentID { return Self.commentPrefix + id }
                 if model.recentOnly { return Self.recentTag }
                 if model.favoritesOnly { return Self.favoritesTag }
                 return model.collectionTag ?? ""
             },
             set: { newValue in
-                if newValue.hasPrefix(Self.commentPrefix) {
-                    model.showArchivedComments(String(newValue.dropFirst(Self.commentPrefix.count)))
-                    return
-                }
-                model.dismissArchivedComments()
                 if newValue == Self.recentTag {
                     model.recentOnly = true
                     model.favoritesOnly = false

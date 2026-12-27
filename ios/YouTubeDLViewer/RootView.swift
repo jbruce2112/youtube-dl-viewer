@@ -31,7 +31,7 @@ struct RootView: View {
             }
             .modelAlerts(model, inFront: model.showSettings)
         }
-        .modelAlerts(model, inFront: !model.showSettings && !model.showCollections && !model.playerExpanded)
+        .modelAlerts(model, inFront: !coversLibrary)
         .onChange(of: scenePhase) { _, phase in
             if phase == .active {
                 model.cameToFront()
@@ -42,6 +42,12 @@ struct RootView: View {
         .task {
             await model.startup()
         }
+        .watchesSoundOnly(of: model)
+    }
+
+    /// A sheet or the full-screen player is over the library.
+    private var coversLibrary: Bool {
+        model.showSettings || model.showCollections || model.showLibraryStatus || model.playerExpanded
     }
 }
 
