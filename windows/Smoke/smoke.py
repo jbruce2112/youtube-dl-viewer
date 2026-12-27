@@ -91,11 +91,23 @@ def main():
     try:
         use(app, window, handle, stub)
     except Exception:
-        describe(window, stub)
+        if app.poll() is None:
+            describe(window, stub)
+        else:
+            check("the app is still running", False, f"exit code {app.returncode & 0xFFFFFFFF:#x}")
+            windows_report()
         raise
     finally:
         if app.poll() is None:
             app.kill()
+
+
+def windows_report():
+    """What Windows wrote down about the crash, which names the part that failed."""
+    time.sleep(5)
+    print(subprocess.run(["powershell", "-NoProfile", "-Command",
+                          "Get-WinEvent -FilterHashtable @{LogName='Application'; Level=2} -MaxEvents 4 | "
+                          "ForEach-Object { $_.ProviderName; $_.Message }"], capture_output=True, text=True).stdout, flush=True)
 
 
 def use(app, window, handle, stub):
@@ -217,12 +229,12 @@ def screens(app, window, stub, text, said, press):
     shot("9-grid")
     press(next(e for e in window.descendants(control_type="Button") if e.window_text() == "List"))
 
-    def library(name):
+    def library(name, quiet=False):
         menu = next(e for e in window.descendants() if e.window_text() == "Library" and e.is_visible())
         press(menu)
         item = wait(lambda: next((e for w in Desktop(backend="uia").windows(process=app.pid)
                                   for e in w.descendants(control_type="MenuItem") if e.window_text() == name), None))
-        if check(f"the library menu lists {name}", item is not None):
+        if (item is not None) if quiet else check(f"the library menu lists {name}", item is not None):
             press(item)
 
     library("archive two")
@@ -231,6 +243,13 @@ def screens(app, window, stub, text, said, press):
     shot("10-other-library")
     library("archive")
     check("the first library opens again", wait(lambda: text("Bravo")) is not None)
+    # Switching once ended the app now and then, so this does it many times.
+    for turn in range(30):
+        name, video = (("archive two", "Other library video"), ("archive", "Bravo"))[turn % 2]
+        library(name, quiet=True)
+        if wait(lambda: text(video) or app.poll() is not None) is None or app.poll() is not None:
+            break
+    check("the app survives many library switches", app.poll() is None and turn == 29, f"{turn + 1} switches")
     window.set_focus()
     keyboard.send_keys("^,")
     check("Ctrl+comma opens Settings", wait(lambda: said("Open in External Player uses the app chosen here")) is not None)
