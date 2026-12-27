@@ -118,6 +118,8 @@ def use(app, window, handle, stub):
     time.sleep(1)
     shot("2-details")
 
+    review_duplicates(app, window, stub)
+
     started = time.time()
     press(text("Bravo"), double=True)
     check("the video is streamed", bool(wait(lambda: stub.asked("GET", "/v1/media/2", started), 40)))
@@ -163,6 +165,46 @@ def use(app, window, handle, stub):
     window.close()
     check("the app closes", wait(lambda: app.poll() is not None, 15) is not None, f"after {time.time() - started:.1f} s")
     check("closing saves the last position", bool(stub.asked("PUT", "/videos/1/watch", started)))
+
+
+def review_duplicates(app, window, stub):
+    def find(kind, part, parent=None):
+        return next((e for e in (parent or review).descendants(control_type=kind) if part in e.window_text() and e.is_visible()), None)
+
+    find("Button", "Review duplicates", window).invoke()
+    review = wait(lambda: next((w for w in Desktop(backend="uia").windows(process=app.pid) if w.window_text() == "Duplicates"), None))
+    if not check("the duplicates window opens", review is not None):
+        return
+    check("the copies are compared", wait(lambda: find("Text", "2160p (3840")) is not None and find("Text", "H.264") is not None)
+    wait(lambda: find("Button", "Mark Suggested (1)").is_enabled())
+    find("Button", "Mark Suggested (1)").invoke()
+    check("the extra copy is marked", wait(lambda: find("Text", "1 marked · ")) is not None)
+    marks = stub.asked("PUT", "/duplicates/marks")
+    check("only the extra copy is marked", bool(marks) and json.loads(marks[0]["body"]) == {"ids": [3], "marked": True})
+    time.sleep(1)
+    shot("2a-duplicates")
+
+    wait(lambda: find("Button", "List Files to Delete").is_enabled())
+    find("Button", "List Files to Delete").invoke()
+    check("the files are listed", wait(lambda: find("Text", "bravo.mp4")) is not None)
+    check("nothing can be copied before the folder is set", not find("Button", "Copy rm Commands").is_enabled())
+    find("Edit", "").set_edit_text("/srv/videos")
+    wait(lambda: find("Button", "Save Folder").is_enabled())
+    find("Button", "Save Folder").invoke()
+    check("the paths are ready to copy", wait(lambda: find("Button", "Copy rm Commands").is_enabled()) is not None)
+    find("Button", "Copy rm Commands").invoke()
+    check("the commands are copied", wait(lambda: find("Text", "Commands copied")) is not None)
+    copied = subprocess.run(["powershell", "-NoProfile", "-Command", "Get-Clipboard -Raw"], capture_output=True, text=True).stdout
+    check("the clipboard has the commands", copied.strip() == "rm -v -- '/srv/videos/Bravo/bravo.mp4'", ascii(copied))
+    shot("2b-files-to-delete")
+    find("Button", "Done").invoke()
+    wait(lambda: find("Button", "Copy rm Commands") is None)
+
+    find("Button", "Show in Library").invoke()
+    check("a copy is shown in the library", wait(lambda: stub.asked("GET", r"/videos/2$")) is not None)
+    review.close()
+    check("only the duplicates window closes", wait(lambda: not any(
+        w.window_text() == "Duplicates" for w in Desktop(backend="uia").windows(process=app.pid))) and app.poll() is None)
 
 
 try:
