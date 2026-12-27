@@ -226,6 +226,7 @@ def screens(app, window, stub, text, said, press):
 
     library("archive two")
     check("the other library opens", wait(lambda: text("Other library video")) is not None)
+    check("the video chosen before is not looked up there", not stub.asked("GET", r"other\.sqlite/videos/\d+$"))
     shot("10-other-library")
     library("archive")
     check("the first library opens again", wait(lambda: text("Bravo")) is not None)

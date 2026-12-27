@@ -139,8 +139,9 @@ public sealed partial class LibrarySession
             _unsavedWatch.Clear();
             _soundOnly = [];
             Collections = [];
+            // The list reports its old selection while it empties. Those ids can be other videos in this library.
+            HoldRows(() => Rows.Show([]));
             Selection.Clear();
-            Rows.Show([]);
         }
 
         _lastNoted.Clear();
