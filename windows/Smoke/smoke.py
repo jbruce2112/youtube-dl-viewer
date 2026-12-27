@@ -161,6 +161,7 @@ def use(app, window, handle, stub):
     before = len(stub.asked("PUT", "/videos/1/watch"))
     check("positions are saved again when the server is back",
           bool(wait(lambda: len(stub.asked("PUT", "/videos/1/watch")) > before, 30)))
+    time.sleep(2)  # Closing saves nothing when the last save was less than a second ago.
     started = time.time()
     window.close()
     check("the app closes", wait(lambda: app.poll() is not None, 15) is not None, f"after {time.time() - started:.1f} s")
@@ -176,6 +177,8 @@ def screens(app, window, stub, text, said, press):
         press(tag)
         check("it opens the collection", bool(wait(lambda: stub.asked("GET", "collection=woodworking"))))
 
+    # The tag that was clicked is gone from the page by now, and the shortcuts have to work anyway.
+    time.sleep(1)
     keyboard.send_keys("^+i")
     status = wait(lambda: next((w for w in Desktop(backend="uia").windows(process=app.pid) if w.window_text() == "Library Status"), None))
     check("Ctrl+Shift+I opens Library Status", status is not None)

@@ -87,6 +87,8 @@ public sealed partial class MainPage : Page
             _started = true;
             if (App.Window != null)
             {
+                // The title bar can have the focus too, and it is outside this page.
+                App.Window.Content.PreviewKeyDown += Page_PreviewKeyDown;
                 App.Window.Closed += (_, _) => Shutdown();
             }
 
@@ -101,7 +103,6 @@ public sealed partial class MainPage : Page
         PlayerSlider.AddHandler(PointerPressedEvent, new PointerEventHandler(Slider_Pressed), true);
         PlayerSlider.AddHandler(PointerReleasedEvent, new PointerEventHandler(Slider_Released), true);
         PlayerSlider.AddHandler(PointerCaptureLostEvent, new PointerEventHandler(Slider_Released), true);
-        PreviewKeyDown += Page_PreviewKeyDown;
         AddHandler(PointerMovedEvent, new PointerEventHandler(Drag_Moved), true);
         AddHandler(PointerReleasedEvent, new PointerEventHandler(Drag_Released), true);
         AddHandler(PointerCanceledEvent, new PointerEventHandler(Drag_Released), true);
@@ -437,6 +438,7 @@ public sealed partial class MainPage : Page
     private void RenderDetail()
     {
         _progressLine = null;
+        KeepFocus();
         DetailBody.Children.Clear();
         if (_session.ArchivedComment is CommentArchiveEntry archived)
         {

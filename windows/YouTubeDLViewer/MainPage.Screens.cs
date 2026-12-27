@@ -97,6 +97,28 @@ public sealed partial class MainPage
         return true;
     }
 
+    /// <summary>
+    /// The details are built again after each change. If the button that was just used goes away with the focus, no key
+    /// reaches this window, so the page takes the focus first.
+    /// </summary>
+    private void KeepFocus()
+    {
+        if (XamlRoot == null)
+        {
+            return;
+        }
+
+        for (var element = FocusManager.GetFocusedElement(XamlRoot) as DependencyObject; element != null; element = VisualTreeHelper.GetParent(element))
+        {
+            if (element == DetailBody)
+            {
+                IsTabStop = true;
+                Focus(FocusState.Programmatic);
+                return;
+            }
+        }
+    }
+
     private void AddCapsules(VideoDetail detail)
     {
         var row = new WrapRow();
