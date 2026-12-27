@@ -121,6 +121,35 @@ extension IndexRevision {
     }
 }
 
+extension IndexRevision {
+    /// A library with nothing in it.
+    public static let empty = IndexRevision(
+        videoCount: 0, favoriteCount: 0, recentCount: 0, newestIndexedAt: 0, newestWatchUpdate: 0,
+        newestFavoriteUpdate: 0, newestRecentView: 0, newestAssignment: 0, newestTagFetch: 0
+    )
+
+    /// Whether videos were added, read again, or removed since `earlier`.
+    public func hasOtherVideos(than earlier: IndexRevision) -> Bool {
+        videoCount != earlier.videoCount || Self.differ(newestIndexedAt, earlier.newestIndexedAt)
+    }
+
+    /// Whether a list read at `earlier` is out of date. Tags, comments, and thumbnails arrive one at a time and
+    /// have their own updates, so they do not count.
+    public func hasOtherList(than earlier: IndexRevision) -> Bool {
+        hasOtherVideos(than: earlier)
+            || favoriteCount != earlier.favoriteCount
+            || recentCount != earlier.recentCount
+            || Self.differ(newestWatchUpdate, earlier.newestWatchUpdate)
+            || Self.differ(newestFavoriteUpdate, earlier.newestFavoriteUpdate)
+            || Self.differ(newestRecentView, earlier.newestRecentView)
+    }
+
+    /// A date loses its last digits between an app and the server.
+    private static func differ(_ lhs: Double, _ rhs: Double) -> Bool {
+        abs(lhs - rhs) >= 0.001
+    }
+}
+
 /// The last list read from one index. It lives on this Mac and is never copied back to the share.
 public struct StartupSnapshot: Equatable, Sendable {
     public var revision: IndexRevision

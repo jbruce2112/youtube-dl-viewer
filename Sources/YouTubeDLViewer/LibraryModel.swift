@@ -99,6 +99,16 @@ final class LibraryModel {
     private var fetchPauseNote: String?
     private var toldAboutVLCControl = false
     private var activeObserver: NSObjectProtocol?
+    /// The server's revision when `rows` was read. The startup snapshot can be newer than what is listed.
+    private var listedRevision: IndexRevision?
+    /// The revision whose videos the downloads were last started for. Nil until the library has opened.
+    private var fetchedRevision: IndexRevision?
+    private var changeCheck: Task<Void, Never>?
+    private var changeTimer: Task<Void, Never>?
+    /// Downloads that were busy with an older list when new videos arrived.
+    private var fetchesWaiting: Set<FetchKind> = []
+
+    private enum FetchKind: CaseIterable { case tags, comments, thumbnails }
     private var tagFetchTask: Task<Void, Never>?
     private var tagFetchToken = 0
     private var tagFetchSuppressed = false
@@ -307,6 +317,7 @@ final class LibraryModel {
                 Task { @MainActor in
                     LibraryModel.shared.samplePlaybackIfVLCIsOpen()
                     LibraryModel.shared.reconnectNow()
+                    LibraryModel.shared.checkForChanges()
                 }
             }
         }
@@ -340,6 +351,61 @@ final class LibraryModel {
         }
         if CommandLine.arguments.contains("--rescan"), folderURL != nil {
             rescan()
+        }
+        if changeTimer == nil {
+            changeTimer = Task {
+                while !Task.isCancelled {
+                    try? await Task.sleep(for: .seconds(300))
+                    checkForChanges()
+                }
+            }
+        }
+    }
+
+    /// The server rescans by itself, and other devices change the library too. This asks for its revision, which
+    /// is one small request, and reads the list again only when that shows a change.
+    private func checkForChanges() {
+        guard changeCheck == nil, fetchedRevision != nil, !isScanning else { return }
+        changeCheck = Task {
+            await performChangeCheck()
+            changeCheck = nil
+        }
+    }
+
+    private func performChangeCheck() async {
+        guard let store else { return }
+        let library = libraryToken
+        // An unreachable server is asked again next time.
+        guard let info = try? await store.info() else { return }
+        guard library == libraryToken, !isScanning, let fetchedRevision else { return }
+        lastScan = info.scan.finishedAt
+        let newVideos = info.revision.hasOtherVideos(than: fetchedRevision)
+        if listedRevision.map({ info.revision.hasOtherList(than: $0) }) ?? true {
+            if newVideos { forgetThumbnails() }
+            await reloadAndWait()
+            if newVideos { try? await reloadSubjectCollections() }
+            await captureStartupSnapshot()
+            guard library == libraryToken, !isScanning else { return }
+        }
+        if newVideos {
+            self.fetchedRevision = info.revision
+            fetchesWaiting = Set(FetchKind.allCases)
+            startSubjectGrouping()
+        }
+        startWaitingFetches()
+        // The server may have taken frames for new videos since the last look.
+        watchFrames()
+    }
+
+    /// A download that is still running keeps its place here until a later check. One the user stopped stays stopped.
+    private func startWaitingFetches() {
+        guard fetchPause == nil else { return }
+        if tagFetchTask == nil, fetchesWaiting.remove(.tags) != nil, !tagFetchSuppressed { startTagFetch() }
+        if commentFetchTask == nil, fetchesWaiting.remove(.comments) != nil, !commentFetchSuppressed {
+            startCommentFetch()
+        }
+        if thumbnailFetchTask == nil, fetchesWaiting.remove(.thumbnails) != nil, !thumbnailFetchSuppressed {
+            startThumbnailFetch()
         }
     }
 
@@ -401,6 +467,8 @@ final class LibraryModel {
 
     /// The downloads and the grouping that a rescan or a new connection stopped.
     private func startJobs() {
+        fetchesWaiting = []
+        fetchedRevision = listedRevision ?? .empty
         startTagFetch()
         startCommentFetch()
         startThumbnailFetch()
@@ -642,6 +710,7 @@ final class LibraryModel {
            let snapshot = startupSnapshot?.applying(change, to: ids, before: before, after: after) {
             startupSnapshot = snapshot
             scheduleStartupSave()
+            if let listedRevision, !before.hasOtherList(than: listedRevision) { self.listedRevision = after }
             favoriteCount = after.favoriteCount
             recentCount = after.recentCount
             await show(change, for: ids)
@@ -1835,6 +1904,9 @@ final class LibraryModel {
         lastScan = nil
         folderURL = nil
         store = nil
+        listedRevision = nil
+        fetchedRevision = nil
+        fetchesWaiting = []
         startupSnapshot = nil
         startupDatabasePath = nil
         serverLibraries = []
@@ -2032,6 +2104,8 @@ final class LibraryModel {
             return
         }
         do {
+            // Asked first, so a change that arrives during the read is noticed by the next check.
+            let info = try await store.info()
             let listed = try await store.list(
                 matching: query,
                 scope: scope,
@@ -2040,10 +2114,6 @@ final class LibraryModel {
                 favoritesOnly: favorites,
                 recentOnly: recent
             )
-            let count = try await store.count()
-            let favoritesTotal = try await store.favoriteCount()
-            let recentTotal = try await store.recentCount()
-            let info = try await store.scanInfo()
             guard token == libraryToken else { return }
             guard query == searchText, scope == searchScope, watch == watchFilter,
                   collection == collectionTag, favorites == favoritesOnly, recent == recentOnly else {
@@ -2052,10 +2122,11 @@ final class LibraryModel {
             }
             rows = listed
             applySort()
-            libraryCount = count
-            favoriteCount = favoritesTotal
-            recentCount = recentTotal
-            lastScan = info.finishedAt
+            listedRevision = info.revision
+            libraryCount = info.revision.videoCount
+            favoriteCount = info.revision.favoriteCount
+            recentCount = info.revision.recentCount
+            lastScan = info.scan.finishedAt
             pruneSelectionIfBrowsing()
         } catch {
             guard token == libraryToken else { return }
@@ -2269,6 +2340,7 @@ final class LibraryModel {
             collection: collectionTag
         ) else { return }
         rows = listed
+        listedRevision = snapshot.revision
         applySort()
     }
 
@@ -2315,6 +2387,9 @@ final class LibraryModel {
     }
 
     private func patchStartupWatch(path: String, progress: WatchProgress) {
+        if let updated = progress.updatedAt?.timeIntervalSince1970, let listed = listedRevision {
+            listedRevision?.newestWatchUpdate = max(listed.newestWatchUpdate, updated)
+        }
         guard var snapshot = startupSnapshot else { return }
         guard let index = snapshot.rows.firstIndex(where: { LibraryPath.normalize($0.path) == path }) else { return }
         snapshot.rows[index].watchStatus = progress.status

@@ -152,6 +152,73 @@ final class RemovalTests: XCTestCase {
         XCTAssertEqual(agreed.summary?.removed, 12)
     }
 
+    func testAScheduledRescanWaitsForTheLastOne() {
+        let now = Date()
+        func due(_ start: TimeInterval?, _ finish: TimeInterval?) -> Bool {
+            RescanSchedule.isDue(
+                lastStart: start.map { now.addingTimeInterval(-$0) },
+                lastFinish: finish.map { now.addingTimeInterval(-$0) },
+                interval: 100, now: now
+            )
+        }
+        XCTAssertTrue(due(nil, nil), "Never scanned.")
+        XCTAssertTrue(due(nil, 100))
+        XCTAssertFalse(due(nil, 99), "A restart does not forget the last rescan.")
+        XCTAssertFalse(due(50, 500), "One that failed is not tried again at once.")
+        XCTAssertFalse(due(500, 50), "One that took long counts from its end.")
+        XCTAssertTrue(due(nil, -1_000), "The clock was wrong.")
+    }
+
+    /// Nobody can answer a question, so the scheduled rescan adds new videos and keeps the missing ones.
+    func testTheServerRescansByItself() async throws {
+        let library = try Library()
+        defer { library.destroy() }
+        for index in 0..<14 { try library.write("Clip \(index).mp4") }
+        try library.write("Sub/Deep.mp4")
+        let server = try IndexServer(options: IndexServerOptions(
+            dataRoot: library.root.appendingPathComponent("data", isDirectory: true),
+            token: "test-token", archives: [library.archive.path]
+        ))
+        server.start()
+        defer { server.stop() }
+        let base = try XCTUnwrap(URL(string: "http://127.0.0.1:\(server.port)"))
+        let catalog = try await IndexDirectory.catalog(baseURL: base, token: "test-token")
+        let client = RemoteIndex(
+            baseURL: base, token: "test-token", database: try XCTUnwrap(catalog.libraries.first?.database)
+        )
+        func wait(_ what: String, until done: (IndexScanStatus) async throws -> Bool) async throws {
+            for _ in 0..<200 {
+                let status = try await client.rescanStatus()
+                if !status.running, try await done(status) { return }
+                try await Task.sleep(nanoseconds: 50_000_000)
+            }
+            XCTFail(what)
+        }
+        // This one leaves subfolders out, and the scheduled ones do the same.
+        _ = try await client.startRescan(includeSubfolders: false)
+        try await wait("The first rescan did not finish.") { $0.summary != nil }
+        let before = try await client.indexRevision()
+        XCTAssertEqual(before.videoCount, 14)
+
+        await server.rescanOnSchedule(every: 3_600)
+        try library.write("Early.mp4")
+        try await Task.sleep(nanoseconds: 300_000_000)
+        let early = try await client.count()
+        XCTAssertEqual(early, 14, "The last rescan was just now.")
+
+        await server.rescanOnSchedule(every: 0.2)
+        try await wait("The new video did not arrive.") { _ in try await client.count() == 15 }
+        let after = try await client.indexRevision()
+        XCTAssertTrue(after.hasOtherVideos(than: before))
+        XCTAssertTrue(after.hasOtherList(than: before))
+        XCTAssertFalse(after.hasOtherList(than: after))
+
+        for index in 0..<12 { try library.remove("Clip \(index).mp4") }
+        try await wait("The missing videos were not noticed.") { $0.summary?.withheld == 12 }
+        let kept = try await client.count()
+        XCTAssertEqual(kept, 15)
+    }
+
     func testAScanWithoutSubfoldersLeavesTheirVideos() async throws {
         let library = try Library()
         defer { library.destroy() }

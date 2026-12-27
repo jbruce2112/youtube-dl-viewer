@@ -324,4 +324,18 @@ extension LibraryStore {
         statement.bind(1, folder)
         try statement.stepDone()
     }
+
+    /// Whether the last rescan an app asked for looked in subfolders.
+    func scansSubfolders() throws -> Bool {
+        let statement = try connection.prepare("SELECT value FROM library_setting WHERE name = 'scan_subfolders'")
+        return try statement.step() ? statement.columnString(0) != "0" : true
+    }
+
+    func setScansSubfolders(_ included: Bool) throws {
+        let statement = try connection.prepare(
+            "INSERT OR REPLACE INTO library_setting (name, value) VALUES ('scan_subfolders', ?)"
+        )
+        statement.bind(1, included ? "1" : "0")
+        try statement.stepDone()
+    }
 }

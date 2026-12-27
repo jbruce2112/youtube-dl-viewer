@@ -147,6 +147,11 @@ public final class IndexServer: @unchecked Sendable {
         await service.readMediaAll()
     }
 
+    /// Rescans a library once its last rescan is this old, whoever started that one. Returns at once.
+    public func rescanOnSchedule(every interval: TimeInterval = 6 * 60 * 60) async {
+        await service.rescanOnSchedule(every: interval)
+    }
+
     public func stop() {
         lock.lock()
         let already = stopped
@@ -492,6 +497,9 @@ private actor IndexService {
     private let xaiKey: String?
     private var stores: [String: LibraryStore] = [:]
     private var scans: [String: ScanJob] = [:]
+    /// When each library's last rescan started, including one that failed or was stopped.
+    private var scanStarts: [String: Date] = [:]
+    private var scheduleTask: Task<Void, Never>?
     private var groups: [String: GroupJob] = [:]
     private var wakes: [String: Task<Void, Never>] = [:]
     private var tickets: [String: MediaTicket] = [:]
@@ -512,6 +520,7 @@ private actor IndexService {
     }
 
     func shutdown() async {
+        scheduleTask?.cancel()
         for job in scans.values {
             job.session.cancel()
         }
@@ -553,6 +562,40 @@ private actor IndexService {
         for entry in catalog.libraries {
             try? await libraryStore(entry.database).forgetUnreadableMedia()
             beginMedia(entry.database)
+        }
+    }
+
+    func rescanOnSchedule(every interval: TimeInterval) {
+        scheduleTask?.cancel()
+        // Looks more often than it scans, so a rescan by hand or a restart moves the next one.
+        let pause = min(interval, 60)
+        scheduleTask = Task {
+            while !Task.isCancelled {
+                await self.rescanDueLibraries(every: interval)
+                try? await Task.sleep(for: .seconds(pause))
+            }
+        }
+    }
+
+    private func rescanDueLibraries(every interval: TimeInterval) async {
+        guard let catalog = try? AppDataStore.loadCatalog(root: dataRoot) else { return }
+        for entry in catalog.libraries {
+            do {
+                let store = try libraryStore(entry.database)
+                let finished = try await store.scanInfo().finishedAt
+                let subfolders = try await store.scansSubfolders()
+                guard !Task.isCancelled else { return }
+                guard RescanSchedule.isDue(
+                    lastStart: scanStarts[entry.database], lastFinish: finished, interval: interval, now: Date()
+                ) else { continue }
+                // Nobody is there to agree to removals, so many missing videos stay, as they do without an answer.
+                beginScan(
+                    entry.database, archivePath: entry.archivePath, store: store,
+                    includeSubfolders: subfolders, confirmedRemovals: 0, scheduled: true
+                )
+            } catch {
+                IndexLog.error(category: "rescan", "The scheduled rescan didn't start. \(error.localizedDescription)")
+            }
         }
     }
 
@@ -1134,35 +1177,58 @@ private actor IndexService {
             let request = try decode(IndexRescanBody.self, from: body)
             let store = try libraryStore(database)
             let record = try catalogEntry(database)
-            if scans[database]?.running == true {
-                return scanResult(database)
-            }
-            let session = ScanSession()
-            scans[database] = ScanJob(session: session, running: true, progress: .empty, summary: nil, error: nil)
-            let root = URL(fileURLWithPath: record.archivePath, isDirectory: true)
-            Task {
-                do {
-                    let summary = try await LibraryScanner.scan(
-                        root: root,
-                        includeSubfolders: request.includeSubfolders,
-                        confirmedRemovals: request.confirmedRemovals ?? 0,
-                        store: store,
-                        session: session,
-                        storedRoot: nil,
-                        progress: { progress in
-                            Task { await self.noteScan(database, session: session, progress: progress) }
-                        }
-                    )
-                    await self.finishScan(database, session: session, summary: summary, error: nil)
-                } catch {
-                    await self.finishScan(database, session: session, summary: nil, error: error.localizedDescription)
-                }
-            }
+            // A scheduled rescan looks in the same places as the last one asked for.
+            try await store.setScansSubfolders(request.includeSubfolders)
+            beginScan(
+                database, archivePath: record.archivePath, store: store,
+                includeSubfolders: request.includeSubfolders,
+                confirmedRemovals: request.confirmedRemovals ?? 0
+            )
             return scanResult(database)
         } catch let error as StoreError {
             return .failure(error.message, status: 400)
         } catch {
             return .failure(error.localizedDescription, status: 400)
+        }
+    }
+
+    /// Does nothing while a rescan of this library is running.
+    private func beginScan(
+        _ database: String,
+        archivePath: String,
+        store: LibraryStore,
+        includeSubfolders: Bool,
+        confirmedRemovals: Int,
+        scheduled: Bool = false
+    ) {
+        guard scans[database]?.running != true else { return }
+        let session = ScanSession()
+        scans[database] = ScanJob(session: session, running: true, progress: .empty, summary: nil, error: nil)
+        scanStarts[database] = Date()
+        let root = URL(fileURLWithPath: archivePath, isDirectory: true)
+        Task {
+            var summary: ScanSummary?
+            var failure: String?
+            do {
+                summary = try await LibraryScanner.scan(
+                    root: root,
+                    includeSubfolders: includeSubfolders,
+                    confirmedRemovals: confirmedRemovals,
+                    store: store,
+                    session: session,
+                    storedRoot: nil,
+                    progress: { progress in
+                        Task { await self.noteScan(database, session: session, progress: progress) }
+                    }
+                )
+            } catch {
+                failure = error.localizedDescription
+            }
+            await self.finishScan(database, session: session, summary: summary, error: failure)
+            // No app is waiting for the answer, so the reason goes to the server's log.
+            if scheduled, let message = failure ?? summary?.withheldMessage {
+                IndexLog.error(category: "rescan", "Scheduled rescan: \(message)")
+            }
         }
     }
 
@@ -1684,6 +1750,16 @@ private struct MediaTicket {
     var database: String
     var videoID: Int64
     var expires: Date
+}
+
+enum RescanSchedule {
+    /// A date in the future comes from a clock that was wrong, so it does not hold a rescan back.
+    static func isDue(lastStart: Date?, lastFinish: Date?, interval: TimeInterval, now: Date) -> Bool {
+        ![lastStart, lastFinish].compactMap { $0 }.contains { last in
+            let age = now.timeIntervalSince(last)
+            return age >= 0 && age < interval
+        }
+    }
 }
 
 private struct ScanJob {

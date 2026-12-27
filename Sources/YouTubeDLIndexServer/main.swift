@@ -124,6 +124,7 @@ Task {
     await server.snapshotAll()
     await server.readMediaAll()
     await server.groupAll()
+    await server.rescanOnSchedule()
 }
 if created {
     say("Wrote \(configURL.path)")
