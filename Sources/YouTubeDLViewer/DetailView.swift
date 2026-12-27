@@ -269,7 +269,7 @@ struct DetailView: View {
             VStack(alignment: .leading, spacing: 10) {
                 Text("Comments")
                     .font(.headline)
-                if model.commentFetchCurrentID == id, !model.detailCommentsFetched {
+                if model.youTube.current == id, !model.detailCommentsFetched {
                     Text("Fetching comments…")
                         .font(.callout)
                         .foregroundStyle(.secondary)

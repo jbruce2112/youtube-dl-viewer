@@ -71,7 +71,7 @@ struct SettingsScreen: View {
             } header: {
                 Text("Subjects")
             } footer: {
-                Text("Grouping runs on the index server. YouTube tags are still downloaded on the Mac.")
+                Text("Grouping runs on the index server, and so does fetching tags and comments from YouTube.")
             }
         }
         .navigationTitle("Settings")

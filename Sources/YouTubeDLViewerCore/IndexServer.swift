@@ -62,6 +62,8 @@ public struct IndexServerOptions: Sendable {
     public var listenPort: UInt16
     public var xaiKey: String?
     public var archives: [String]
+    /// Nil keeps the server from asking YouTube anything.
+    public var youTube: YouTubeTool?
 
     public init(
         dataRoot: URL,
@@ -69,8 +71,10 @@ public struct IndexServerOptions: Sendable {
         listenHost: String = "127.0.0.1",
         listenPort: UInt16 = 0,
         xaiKey: String? = nil,
-        archives: [String] = []
+        archives: [String] = [],
+        youTube: YouTubeTool? = nil
     ) {
+        self.youTube = youTube
         self.dataRoot = dataRoot
         self.token = token
         self.listenHost = listenHost
@@ -145,6 +149,12 @@ public final class IndexServer: @unchecked Sendable {
     /// Returns once the work has started.
     public func readMediaAll() async {
         await service.readMediaAll()
+    }
+
+    /// Asks YouTube for missing tags, comments, and thumbnails, and now and then whether an older video is still there.
+    /// Returns once the work has started.
+    public func fetchFromYouTube() async {
+        await service.beginYouTube()
     }
 
     /// Rescans a library once its last rescan is this old, whoever started that one. Returns at once.
@@ -516,10 +526,33 @@ private actor IndexService {
     /// Files that were out of reach or took too long. They are tried again after a rescan.
     private var compareFailures: [String: Set<Int64>] = [:]
 
+    private let youTubeTool: YouTubeTool?
+    /// What the apps are told about each library.
+    private var youTube: [String: YouTubeStatus] = [:]
+    /// Libraries whose downloads someone stopped. A restart of the server starts them again.
+    private var youTubeStopped: Set<String> = []
+    /// The video someone has just opened, which goes first.
+    private var youTubePriority: [String: String] = [:]
+    private var youTubeTask: Task<Void, Never>?
+    private var youTubeRequested = false
+    private var youTubeWake: Task<Void, Never>?
+    private var youTubeVisit: (database: String, visit: YouTubeVisit)?
+    private var youTubeLastVisit = Date.distantPast
+    private var youTubeLastCheck = Date.distantPast
+    private var youTubeToolUpdate = Date.distantPast
+    /// One address asks for every library, so they all wait together.
+    private var youTubePausedUntil: Date?
+    private var youTubeUnanswered = UnansweredRun()
+    /// Videos in the current run that have to be asked about again tomorrow.
+    private var youTubePostponed: [String: Int] = [:]
+    /// Checks that got no answer. A restart may ask about those again.
+    private var youTubeCheckRetries = BackgroundRetryList()
+
     init(options: IndexServerOptions) {
         dataRoot = options.dataRoot
         token = options.token
         xaiKey = options.xaiKey
+        youTubeTool = options.youTube
     }
 
     func shutdown() async {
@@ -542,6 +575,9 @@ private actor IndexService {
         for task in compareTasks.values {
             task.cancel()
         }
+        youTubeTask?.cancel()
+        youTubeWake?.cancel()
+        youTubeVisit?.visit.stop()
         for store in stores.values {
             await store.close()
         }
@@ -688,8 +724,21 @@ private actor IndexService {
             return await catching { try await self.duplicateFiles(database) }
         case ("PUT", "duplicates", ["folder"]):
             return await catching { try await self.setArchiveFolder(database, body: body) }
-        case ("GET", "availability", ["queue"]):
-            return await catching { try await self.libraryStore(database).availabilityQueue() }
+        case ("GET", "youtube", []):
+            return await catching { try self.youTubeStatus(database) }
+        case ("POST", "youtube", ["start"]):
+            return await catching { try self.startYouTube(database) }
+        case ("POST", "youtube", ["stop"]):
+            return await catching { try self.stopYouTube(database) }
+        case ("POST", "youtube", ["first"]):
+            return await catching { try self.putFirst(database, body: body) }
+        // Mac apps from before the server asked YouTube itself still look for work here. An empty list keeps
+        // them from asking too. What such an app is still sending is saved below.
+        case ("GET", "availability", ["queue"]), ("GET", "tags", ["queue"]), ("POST", "tags", ["targets"]),
+             ("GET", "comments", ["queue"]), ("POST", "comments", ["targets"]), ("POST", "thumbnails", ["targets"]):
+            return .json([TagFetchTarget]())
+        case ("GET", "thumbnails", ["queue"]):
+            return .json(ThumbnailFetchQueue(pending: [], ready: []))
         case ("PUT", "availability", []):
             return await catching { try await self.saveAvailability(database, body: body) }
         case ("GET", "count", []):
@@ -706,28 +755,16 @@ private actor IndexService {
             return await catching { try await self.comments(database, youtubeID: query["youtubeId"] ?? "") }
         case ("PUT", "comments", []):
             return await catching { try await self.saveComments(database, body: body) }
-        case ("GET", "comments", ["queue"]):
-            return await catching { try await self.commentQueue(database) }
-        case ("POST", "comments", ["targets"]):
-            return await catching { try await self.commentTargets(database, body: body) }
         case ("GET", "comments", ["archived"]):
             return await catching { try await self.archivedComments(database) }
         case ("POST", "comments", ["discard-empty"]):
             return await catching { try await self.discardEmpty(database) }
-        case ("GET", "tags", ["queue"]):
-            return await catching { try await self.tagQueue(database) }
-        case ("POST", "tags", ["targets"]):
-            return await catching { try await self.tagTargets(database, body: body) }
         case ("GET", "tags", ["exists"]):
             return await catching { try await self.tagExists(database, videoID: query["videoId"] ?? "") }
         case ("PUT", "tags", []):
             return await catching { try await self.saveTags(database, body: body) }
-        case ("GET", "thumbnails", ["queue"]):
-            return await catching { try await self.thumbnailQueue(database) }
         case ("GET", "thumbnails", ["frames"]):
             return await catching { try await self.frameStatus(database, after: query["after"].flatMap(Double.init) ?? 0) }
-        case ("POST", "thumbnails", ["targets"]):
-            return await catching { try await self.thumbnailTargets(database, body: body) }
         case ("POST", "group", []):
             return await startGrouping(database)
         case ("POST", "group", ["stop"]):
@@ -885,30 +922,12 @@ private actor IndexService {
         return IndexAck(ok: true)
     }
 
-    private func commentQueue(_ database: String) async throws -> [CommentFetchTarget] {
-        try await libraryStore(database).commentFetchQueue()
-    }
-
-    private func commentTargets(_ database: String, body: Data) async throws -> [CommentFetchTarget] {
-        let request = try decode(IndexYouTubeIDs.self, from: body)
-        return try await libraryStore(database).commentTargets(youtubeIDs: request.youtubeIDs)
-    }
-
     private func archivedComments(_ database: String) async throws -> [CommentArchiveEntry] {
         try await libraryStore(database).archivedComments()
     }
 
     private func discardEmpty(_ database: String) async throws -> IndexRemoved {
         IndexRemoved(removed: try await libraryStore(database).discardEmptyCommentFetches())
-    }
-
-    private func tagQueue(_ database: String) async throws -> [TagFetchTarget] {
-        try await libraryStore(database).tagFetchQueue()
-    }
-
-    private func tagTargets(_ database: String, body: Data) async throws -> [TagFetchTarget] {
-        let request = try decode(IndexTagKeys.self, from: body)
-        return try await libraryStore(database).tagFetchTargets(matchingKeys: Set(request.keys))
     }
 
     private func tagExists(_ database: String, videoID raw: String) async throws -> IndexExists {
@@ -923,18 +942,13 @@ private actor IndexService {
         return IndexAck(ok: true)
     }
 
-    private func thumbnailQueue(_ database: String) async throws -> ThumbnailFetchQueue {
-        try await libraryStore(database).thumbnailFetchQueue()
-    }
-
-    private func thumbnailTargets(_ database: String, body: Data) async throws -> [TagFetchTarget] {
-        let request = try decode(IndexTagKeys.self, from: body)
-        return try await libraryStore(database).thumbnailFetchTargets(matchingKeys: Set(request.keys))
-    }
-
     /// Writes the image under the server data folder. The archive is often read-only, and the client does not choose the path.
     private func saveThumbnail(_ database: String, id raw: String, body: Data) async throws -> IndexThumbnailSave {
         guard let id = Int64(raw) else { throw StoreError(message: "That video is not in the index.") }
+        return IndexThumbnailSave(thumbnailPath: try await storeThumbnail(database, id: id, image: body))
+    }
+
+    private func storeThumbnail(_ database: String, id: Int64, image body: Data) async throws -> String {
         let record = try catalogEntry(database)
         let store = try libraryStore(database)
         guard let detail = try await store.detail(id: id) else {
@@ -943,7 +957,7 @@ private actor IndexService {
         if let sidecar = ThumbnailFile.sidecar(beside: detail.path),
            Self.file(sidecar, isInside: record.archivePath) != nil {
             try await store.assignFetchedThumbnail(videoID: id, path: sidecar)
-            return IndexThumbnailSave(thumbnailPath: sidecar)
+            return sidecar
         }
         guard let ext = ThumbnailFile.imageExtension(for: body) else {
             throw StoreError(message: "That thumbnail is not a JPEG, PNG, or WebP.")
@@ -976,7 +990,7 @@ private actor IndexService {
         }
         try await store.assignFetchedThumbnail(videoID: id, path: stored)
         try? FileManager.default.removeItem(at: directory.appendingPathComponent(FrameSnapshot.fileName(videoID: id)))
-        return IndexThumbnailSave(thumbnailPath: stored)
+        return stored
     }
 
     private func missThumbnail(_ database: String, id raw: String) async throws -> IndexUpdated {
@@ -1146,6 +1160,308 @@ private actor IndexService {
                 IndexLog.error(category: "duplicates", "A comparison was not saved. \(error.localizedDescription)")
             }
         }
+    }
+
+    // MARK: YouTube
+
+    /// Call this after anything that can leave something to ask YouTube. Does nothing during a pause.
+    func beginYouTube() {
+        guard let tool = youTubeTool else { return }
+        if let until = youTubePausedUntil, until > Date() { return }
+        youTubePausedUntil = nil
+        youTubeRequested = true
+        guard youTubeTask == nil else { return }
+        youTubeWake?.cancel()
+        youTubeTask = Task { await self.runYouTube(tool) }
+    }
+
+    /// One video at a time for the whole server. The list is read again before each one, because a rescan,
+    /// a stop, or a video someone opened can change it.
+    private func runYouTube(_ tool: YouTubeTool) async {
+        for database in youTube.keys { youTube[database]?.completed = 0 }
+        youTubePostponed = [:]
+        while !Task.isCancelled, youTubeRequested {
+            youTubeRequested = false
+            while !Task.isCancelled, youTubePausedUntil == nil, let next = await nextYouTubeJob() {
+                let rest = tool.spacing - Date().timeIntervalSince(youTubeLastVisit)
+                if rest > 0, rest <= tool.spacing {
+                    try? await Task.sleep(for: .seconds(rest))
+                    continue
+                }
+                if Date().timeIntervalSince(youTubeToolUpdate) >= BackgroundRetryList.day {
+                    youTubeToolUpdate = Date()
+                    await tool.update()
+                    continue
+                }
+                await visitYouTube(next.job, database: next.database, tool: tool)
+            }
+        }
+        youTubeTask = nil
+        guard !Task.isCancelled else { return }
+        for database in youTube.keys { finishYouTubeRun(database) }
+        await scheduleYouTubeWake()
+        // A request can arrive while the time of the next one is worked out.
+        if youTubeRequested { beginYouTube() }
+    }
+
+    private func nextYouTubeJob() async -> (database: String, job: YouTubeJob)? {
+        guard let catalog = try? AppDataStore.loadCatalog(root: dataRoot) else { return nil }
+        let databases = catalog.libraries.map(\.database).filter {
+            // A rescan can remove or rename the video that is being asked about. It starts this again when it ends.
+            !youTubeStopped.contains($0) && scans[$0]?.running != true
+        }
+        var next: (database: String, job: YouTubeJob)?
+        for database in databases {
+            guard let store = try? libraryStore(database) else { continue }
+            var retries = youTubeRetries(database)
+            guard let work = try? await store.youTubeJobs(retries: retries),
+                  !youTubeStopped.contains(database) else { continue }
+            if !work.settled.isEmpty {
+                for key in work.settled { retries.clear(key) }
+                retries.write(to: youTubeRetryURL(database))
+            }
+            var status = youTube[database] ?? YouTubeStatus()
+            status.running = !work.jobs.isEmpty
+            status.total = status.completed + work.jobs.count
+            if status.running {
+                status.note = nil
+                status.needsAttention = false
+            }
+            youTube[database] = status
+            let first = work.jobs.first { $0.youtubeID == youTubePriority[database] }
+            if first == nil { youTubePriority[database] = nil }
+            if next == nil || first != nil, let job = first ?? work.jobs.first {
+                next = (database, job)
+            }
+        }
+        if let next { return next }
+        for database in databases {
+            if let check = await nextCheck(database), check.at <= Date() { return (database, check.job) }
+        }
+        return nil
+    }
+
+    private func nextCheck(_ database: String) async -> (job: YouTubeJob, at: Date)? {
+        guard let store = try? libraryStore(database),
+              let check = try? await store.nextAvailabilityCheck(waiting: youTubeCheckRetries) else { return nil }
+        // A check without an answer leaves no trace in the library, and still counts for the pace.
+        let early = youTubeLastCheck.addingTimeInterval(5 * 60)
+        return (check.job, max(check.at, early))
+    }
+
+    private func visitYouTube(_ job: YouTubeJob, database: String, tool: YouTubeTool) async {
+        guard !youTubeStopped.contains(database) else { return }
+        let visit = YouTubeVisit()
+        youTubeVisit = (database, visit)
+        if !job.isCheck { youTube[database]?.current = job.youtubeID }
+        let answer = await tool.ask(job, visit: visit)
+        youTubeVisit = nil
+        youTube[database]?.current = nil
+        youTubeLastVisit = Date()
+        if job.isCheck { youTubeLastCheck = Date() }
+        // The server is closing, or someone stopped the downloads.
+        if Task.isCancelled || visit.wasStopped { return }
+
+        let isAnswered = answer.result != .none && !answer.blocked
+        if isAnswered { youTubeUnanswered.answered() } else { youTubeUnanswered.unanswered(job.key) }
+        if !isAnswered, !job.isCheck { youTubePostponed[database, default: 0] += 1 }
+        do {
+            let thumbnails = try await saveAnswer(answer, to: job, database: database)
+            if !job.isCheck, var status = youTube[database] {
+                status.completed += 1
+                status.finished.append(
+                    .init(youtubeID: job.youtubeID, at: Date().timeIntervalSince1970, thumbnails: thumbnails)
+                )
+                status.finished = status.finished.suffix(50)
+                youTube[database] = status
+            }
+        } catch {
+            // The next try is a day away, so a full disk does not turn into the same question every few seconds.
+            IndexLog.error(category: "youtube", "An answer was not saved. \(error.localizedDescription)")
+            parkYouTube(job, database: database, interval: BackgroundRetryList.day)
+        }
+        if youTubeUnanswered.shouldStop {
+            youTubeUnanswered = UnansweredRun()
+            youTubePausedUntil = Date().addingTimeInterval(60 * 60)
+        }
+    }
+
+    /// Stores what arrived and decides when to ask again. Returns the new thumbnails.
+    private func saveAnswer(_ answer: YouTubeAnswer, to job: YouTubeJob, database: String) async throws -> [ThumbnailReady] {
+        let store = try libraryStore(database)
+        // A rescan can have removed the video in the meantime.
+        let ids = try await store.videoIDs()
+        let tagRows = job.tagRows.filter(ids.contains)
+        let thumbnailRows = job.thumbnailRows.filter(ids.contains)
+        var comments = job.comments
+        if !job.youtubeID.isEmpty {
+            let isHere = try await !store.commentTargets(youtubeIDs: [job.youtubeID]).isEmpty
+            if !isHere { comments = nil }
+            if isHere, let gone = answer.gone {
+                try await store.saveAvailability(youtubeID: job.youtubeID, gone: gone)
+            }
+        }
+
+        var saved: [ThumbnailReady] = []
+        switch answer.result {
+        case .video(let tags, let found, let image)
+            where answer.gone != true || !tags.isEmpty || !found.isEmpty || image != nil:
+            // During a block yt-dlp still finishes, with parts missing. Saving those as empty would lose them.
+            if !tags.isEmpty || !answer.blocked {
+                for id in tagRows { try await store.saveFetchedTags(videoID: id, tags: tags) }
+            }
+            if let comments, !found.isEmpty || !answer.blocked {
+                try await store.saveComments(
+                    youtubeID: comments.youtubeID,
+                    title: comments.title,
+                    channel: comments.channel,
+                    webpageURL: comments.webpageURL,
+                    comments: found
+                )
+            }
+            for id in thumbnailRows {
+                if let image {
+                    let path = try await storeThumbnail(database, id: id, image: image)
+                    saved.append(ThumbnailReady(id: id, thumbnailPath: path))
+                } else if !answer.blocked {
+                    _ = try await store.recordThumbnailMiss(videoID: id)
+                }
+            }
+            if answer.blocked {
+                parkYouTube(job, database: database, interval: BackgroundRetryList.day)
+            } else {
+                clearYouTubeRetry(job, database: database)
+            }
+        case .video, .unavailable:
+            // Empty rows let grouping use the title and the server take a frame. They never replace something
+            // that was saved while the video was still there.
+            for id in tagRows where try await !store.tagFetchExists(videoID: id) {
+                try await store.saveFetchedTags(videoID: id, tags: [])
+            }
+            if let comments, try await store.comments(for: comments.youtubeID) == nil {
+                try await store.saveComments(
+                    youtubeID: comments.youtubeID,
+                    title: comments.title,
+                    channel: comments.channel,
+                    webpageURL: comments.webpageURL,
+                    comments: []
+                )
+            }
+            for id in thumbnailRows { _ = try await store.recordThumbnailMiss(videoID: id) }
+            if answer.gone == true {
+                clearYouTubeRetry(job, database: database)
+            } else {
+                parkYouTube(job, database: database, interval: BackgroundRetryList.week)
+            }
+        case .none:
+            parkYouTube(job, database: database, interval: BackgroundRetryList.day)
+        }
+        if job.isCheck, answer.gone == nil { youTubeCheckRetries.park(job.key) }
+        if !tagRows.isEmpty { beginGrouping(database) }
+        if !thumbnailRows.isEmpty { beginFrames(database) }
+        return saved
+    }
+
+    private func finishYouTubeRun(_ database: String) {
+        guard var status = youTube[database] else { return }
+        status.current = nil
+        status.running = false
+        if youTubeStopped.contains(database) {
+            status.note = "Fetching from YouTube stopped. Everything already saved stays on the index server."
+            status.needsAttention = true
+        } else if youTubePausedUntil != nil {
+            status.note = "YouTube stopped answering. The server tries again in an hour."
+            status.needsAttention = true
+        } else if status.completed > 0 {
+            let postponed = youTubePostponed[database] ?? 0
+            status.note = postponed == 0 ? "Tags, comments, and thumbnails saved."
+                : "YouTube gave no answer for \(postponed) \(postponed == 1 ? "video" : "videos"). The server asks again in a day."
+            status.needsAttention = false
+        } else if status.needsAttention {
+            status.note = nil
+            status.needsAttention = false
+        }
+        youTube[database] = status
+    }
+
+    /// Wakes for the end of a pause, a video that is due again, or the next check.
+    private func scheduleYouTubeWake() async {
+        youTubeWake?.cancel()
+        var wake = youTubePausedUntil
+        if wake == nil, let catalog = try? AppDataStore.loadCatalog(root: dataRoot) {
+            for entry in catalog.libraries where !youTubeStopped.contains(entry.database) {
+                let retry = youTubeRetries(entry.database).waitSeconds().map { Date().addingTimeInterval($0) }
+                let check = await nextCheck(entry.database)?.at
+                wake = ([wake, retry, check] as [Date?]).compactMap { $0 }.min()
+            }
+        }
+        guard let wake, youTubeTask == nil else { return }
+        // At least a minute, so a wake that finds nothing to do can't repeat without a rest.
+        let wait = max(wake.timeIntervalSinceNow, 60)
+        youTubeWake = Task {
+            try? await Task.sleep(for: .seconds(wait))
+            guard !Task.isCancelled else { return }
+            self.beginYouTube()
+        }
+    }
+
+    private func youTubeStatus(_ database: String) throws -> YouTubeStatus {
+        _ = try libraryStore(database)
+        var status = youTube[database] ?? YouTubeStatus()
+        if youTubeTool == nil {
+            status.note = "Install yt-dlp on the index server to fetch tags, comments, and thumbnails from YouTube."
+            status.needsAttention = true
+        }
+        return status
+    }
+
+    /// Starts again after a stop, and does not wait for the end of a pause.
+    private func startYouTube(_ database: String) throws -> YouTubeStatus {
+        _ = try libraryStore(database)
+        youTubeStopped.remove(database)
+        youTubePausedUntil = nil
+        youTube[database]?.note = nil
+        beginYouTube()
+        return try youTubeStatus(database)
+    }
+
+    private func stopYouTube(_ database: String) throws -> YouTubeStatus {
+        _ = try libraryStore(database)
+        youTubeStopped.insert(database)
+        if youTubeVisit?.database == database { youTubeVisit?.visit.stop() }
+        youTube[database, default: YouTubeStatus()].running = false
+        finishYouTubeRun(database)
+        return try youTubeStatus(database)
+    }
+
+    private func putFirst(_ database: String, body: Data) throws -> YouTubeStatus {
+        let request = try decode(IndexYouTubeID.self, from: body)
+        youTubePriority[database] = request.youtubeID
+        beginYouTube()
+        return try youTubeStatus(database)
+    }
+
+    private func youTubeRetryURL(_ database: String) -> URL {
+        dataRoot.appendingPathComponent("youtube-retry-\(database).json")
+    }
+
+    private func youTubeRetries(_ database: String) -> BackgroundRetryList {
+        BackgroundRetryList.load(from: youTubeRetryURL(database))
+    }
+
+    private func parkYouTube(_ job: YouTubeJob, database: String, interval: TimeInterval) {
+        // A check waits in its own list. In this one it would turn into a question about everything.
+        guard !job.isCheck else { return }
+        var retries = youTubeRetries(database)
+        retries.park(job.key, interval: interval)
+        retries.write(to: youTubeRetryURL(database))
+    }
+
+    private func clearYouTubeRetry(_ job: YouTubeJob, database: String) {
+        var retries = youTubeRetries(database)
+        guard retries.nextRetryByKey[job.key] != nil else { return }
+        retries.clear(job.key)
+        retries.write(to: youTubeRetryURL(database))
     }
 
     private func stats(_ database: String) async throws -> LibraryStats {
@@ -1320,6 +1636,7 @@ private actor IndexService {
             beginMedia(database)
             beginGrouping(database)
         }
+        beginYouTube()
     }
 
     /// Deletes the stored images of videos that a rescan removed. Files beside the videos are never touched.

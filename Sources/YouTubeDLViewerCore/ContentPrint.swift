@@ -295,7 +295,7 @@ struct ContentPrint: Codable, Equatable, Sendable {
         process.standardOutput = pipe
         process.standardError = FileHandle.nullDevice
         do {
-            try process.run()
+            try process.runStoppable()
         } catch {
             return nil
         }

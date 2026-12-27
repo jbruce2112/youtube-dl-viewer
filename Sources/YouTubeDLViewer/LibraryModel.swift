@@ -38,37 +38,19 @@ final class LibraryModel {
     var indexTokenIsSet = false
     var collections: [VideoCollection] = []
     var collectionTag: String?
-    var tagFetchCompleted = 0
-    var tagFetchTotal = 0
-    var tagFetchRetries = 0
-    var tagFetchRunning = false
-    var tagFetchNote: JobNote?
+    /// What the server is asking YouTube for.
+    var youTube = YouTubeStatus()
     var groupingCompleted = 0
     var groupingTotal = 0
     var groupingRunning = false
     var groupingNote: JobNote?
     var groupingDetail: String?
-    var commentFetchCompleted = 0
-    var commentFetchTotal = 0
-    var commentFetchRetries = 0
-    var commentFetchRunning = false
-    var commentFetchNote: JobNote?
-    var commentFetchCurrentID: String?
-    var thumbnailFetchCompleted = 0
-    var thumbnailFetchTotal = 0
-    var thumbnailFetchRetries = 0
-    var thumbnailFetchRunning = false
-    var thumbnailFetchNote: JobNote?
     var frameCompleted = 0
     var frameTotal = 0
     var frameRunning = false
     var frameNote: JobNote?
     /// Files the server found sound and no picture in.
     var soundOnlyVideos: Set<Int64> = []
-    var availabilityCheckCompleted = 0
-    var availabilityCheckTotal = 0
-    var availabilityCheckRunning = false
-    var availabilityCheckNote: String?
     var detailComments: [SavedComment] = []
     var detailCommentsFetched = false
     var serverKeyConfigured = false
@@ -91,43 +73,23 @@ final class LibraryModel {
     private var quitObserver: NSObjectProtocol?
     private var reconnectTask: Task<Void, Never>?
     private var reconnectTarget: (archive: URL?, database: String?)?
-    /// Set while downloads wait for YouTube or the index server to answer again.
-    private var fetchPause: Task<Void, Never>?
-    private var fetchPauseNote: String?
     private var toldAboutVLCControl = false
     private var activeObserver: NSObjectProtocol?
     /// The server's revision when `rows` was read. The startup snapshot can be newer than what is listed.
     private var listedRevision: IndexRevision?
-    /// The revision whose videos the downloads were last started for. Nil until the library has opened.
+    /// The revision whose videos the server jobs were last watched for. Nil until the library has opened.
     private var fetchedRevision: IndexRevision?
     private var changeCheck: Task<Void, Never>?
     private var changeTimer: Task<Void, Never>?
-    /// Downloads that were busy with an older list when new videos arrived.
-    private var fetchesWaiting: Set<FetchKind> = []
-
-    private enum FetchKind: CaseIterable { case tags, comments, thumbnails }
-    private var tagFetchTask: Task<Void, Never>?
-    private var tagFetchToken = 0
-    private var tagFetchSuppressed = false
-    private let tagFetchBox = TagFetchBox()
     private var groupingTask: Task<Void, Never>?
     private var groupingToken = 0
     private var groupingSuppressed = false
-    private var tagRetryWake: Task<Void, Never>?
-    private var tagRetries = BackgroundRetryList.load(from: LocalRetries.tags)
-    private var commentFetchTask: Task<Void, Never>?
-    private var commentFetchToken = 0
-    private var commentFetchSuppressed = false
-    private let commentFetchBox = TagFetchBox()
-    private var commentRetryWake: Task<Void, Never>?
-    private var commentRetries = BackgroundRetryList.load(from: LocalRetries.comments)
-    private var commentPriorityID: String?
-    private var thumbnailFetchTask: Task<Void, Never>?
-    private var thumbnailFetchToken = 0
-    private var thumbnailFetchSuppressed = false
-    private let thumbnailFetchBox = TagFetchBox()
-    private var thumbnailRetryWake: Task<Void, Never>?
-    private var thumbnailRetries = BackgroundRetryList.load(from: LocalRetries.thumbnails)
+    private var youTubeTask: Task<Void, Never>?
+    private var youTubeToken = 0
+    private var youTubeWatchWanted = false
+    /// When the newest video already shown was finished.
+    private var youTubeNewest = 0.0
+    private var youTubeUnsaved = 0
 
     private var frameTask: Task<Void, Never>?
     private var frameToken = 0
@@ -135,9 +97,6 @@ final class LibraryModel {
     /// When the newest server frame already in the list was saved. Zero asks for all of them.
     private var frameNewest = 0.0
     private var frameUnsaved = 0
-    private var availabilityCheckTask: Task<Void, Never>?
-    private var availabilityCheckToken = 0
-    private let availabilityCheckBox = TagFetchBox()
 
     private init() {
         let raw = UserDefaults.standard.string(forKey: "searchScope") ?? SearchScope.all.rawValue
@@ -385,24 +344,11 @@ final class LibraryModel {
         }
         if newVideos {
             self.fetchedRevision = info.revision
-            fetchesWaiting = Set(FetchKind.allCases)
             startSubjectGrouping()
         }
-        startWaitingFetches()
-        // The server may have taken frames for new videos since the last look.
+        // The server may have started on new videos since the last look.
+        watchYouTube()
         watchFrames()
-    }
-
-    /// A download that is still running keeps its place here until a later check. One the user stopped stays stopped.
-    private func startWaitingFetches() {
-        guard fetchPause == nil else { return }
-        if tagFetchTask == nil, fetchesWaiting.remove(.tags) != nil, !tagFetchSuppressed { startTagFetch() }
-        if commentFetchTask == nil, fetchesWaiting.remove(.comments) != nil, !commentFetchSuppressed {
-            startCommentFetch()
-        }
-        if thumbnailFetchTask == nil, fetchesWaiting.remove(.thumbnails) != nil, !thumbnailFetchSuppressed {
-            startThumbnailFetch()
-        }
     }
 
     func openLibrary(_ database: String) {
@@ -422,9 +368,6 @@ final class LibraryModel {
     /// `confirmedRemovals` is how many missing videos the user agreed to remove.
     func rescan(confirmedRemovals: Int? = nil) {
         guard store != nil, !isScanning else { return }
-        stopTagFetch(suppress: tagFetchSuppressed)
-        stopCommentFetch(suppress: commentFetchSuppressed)
-        stopThumbnailFetch(suppress: thumbnailFetchSuppressed)
         stopSubjectGrouping(suppress: groupingSuppressed)
         scanGeneration += 1
         let generation = scanGeneration
@@ -460,13 +403,10 @@ final class LibraryModel {
         }
     }
 
-    /// The downloads and the grouping that a rescan or a new connection stopped.
+    /// Follows the server's work, and starts the grouping that a rescan or a new connection stopped.
     private func startJobs() {
-        fetchesWaiting = []
         fetchedRevision = listedRevision ?? .empty
-        startTagFetch()
-        startCommentFetch()
-        startThumbnailFetch()
+        watchYouTube()
         startSubjectGrouping()
         watchFrames()
     }
@@ -791,34 +731,28 @@ final class LibraryModel {
         }
     }
 
-    func fetchTagsNow() {
-        endFetchPause()
-        startTagFetch()
+    func fetchFromYouTubeNow() {
+        changeYouTube { try await $0.startYouTube() }
     }
 
-    func fetchCommentsNow() {
-        endFetchPause()
-        startCommentFetch()
+    func stopFetchingFromYouTube() {
+        changeYouTube { try await $0.stopYouTube() }
     }
 
-    func fetchThumbnailsNow() {
-        endFetchPause()
-        startThumbnailFetch()
-    }
-
-    func stopFetchingComments() {
-        stopCommentFetch(suppress: true)
-        commentFetchNote = .attention("Comment fetch stopped. Saved comments stay on the index server.")
-    }
-
-    func stopFetchingTags() {
-        stopTagFetch(suppress: true)
-        tagFetchNote = .attention("Tag fetch stopped. Fetched tags stay on the index server.")
-    }
-
-    func stopFetchingThumbnails() {
-        stopThumbnailFetch(suppress: true)
-        thumbnailFetchNote = .attention("Thumbnail fetch stopped. Saved thumbnails stay on the index server.")
+    private func changeYouTube(_ change: @escaping @Sendable (RemoteIndex) async throws -> YouTubeStatus) {
+        guard let store else { return }
+        let token = youTubeToken
+        Task {
+            do {
+                let status = try await change(store)
+                guard token == youTubeToken else { return }
+                youTube = status
+            } catch {
+                guard token == youTubeToken else { return }
+                errorMessage = error.localizedDescription
+            }
+            watchYouTube()
+        }
     }
 
     /// Nil when no library is open.
@@ -859,80 +793,6 @@ final class LibraryModel {
         }?.makeKeyAndOrderFront(nil)
     }
 
-    /// Asks YouTube about each video that has not been checked lately. This only runs when it is asked for.
-    func checkAvailabilityNow() {
-        guard !availabilityCheckRunning, let store else { return }
-        guard let executable = TagFetcher.executable() else {
-            availabilityCheckNote = "yt-dlp is not available, so YouTube was not checked."
-            return
-        }
-        availabilityCheckToken += 1
-        let token = availabilityCheckToken
-        availabilityCheckCompleted = 0
-        availabilityCheckTotal = 0
-        availabilityCheckRunning = true
-        availabilityCheckNote = nil
-        availabilityCheckTask = Task {
-            let note = await self.performAvailabilityCheck(token: token, store: store, executable: executable)
-            guard token == self.availabilityCheckToken else { return }
-            self.availabilityCheckRunning = false
-            self.availabilityCheckTask = nil
-            self.availabilityCheckNote = note
-        }
-    }
-
-    func stopAvailabilityCheck() {
-        guard availabilityCheckRunning else { return }
-        availabilityCheckToken += 1
-        availabilityCheckTask?.cancel()
-        availabilityCheckTask = nil
-        availabilityCheckBox.cancel()
-        availabilityCheckRunning = false
-        availabilityCheckNote = "Check stopped. The next one carries on from here."
-    }
-
-    private func performAvailabilityCheck(token: Int, store: RemoteIndex, executable: URL) async -> String? {
-        let queue: [TagFetchTarget]
-        do {
-            queue = try await store.availabilityQueue()
-        } catch {
-            return error.localizedDescription
-        }
-        guard token == availabilityCheckToken else { return nil }
-        guard !queue.isEmpty else { return "Every video was checked in the last 30 days." }
-        availabilityCheckTotal = queue.count
-        var silent = 0
-        for target in queue {
-            guard let url = TagFetcher.watchURL(videoID: target.videoID, webpageURL: target.webpageURL) else { continue }
-            let outcome = await TagFetcher.fetch(executable: executable, url: url, processBox: availabilityCheckBox)
-            guard !Task.isCancelled, token == availabilityCheckToken else { return nil }
-            let gone: Bool? = switch outcome {
-            case .tags(_, let gone): gone
-            case .unavailable(let gone): gone
-            case .retry: nil
-            }
-            if let gone {
-                silent = 0
-                do {
-                    try await store.saveAvailability(youtubeID: target.videoID, gone: gone)
-                } catch {
-                    return error.localizedDescription
-                }
-            } else {
-                silent += 1
-                // YouTube is refusing this Mac, or the network is down. Asking faster would make it worse.
-                if silent == 5 { return "YouTube stopped answering. Try again later. The next check carries on from here." }
-            }
-            availabilityCheckCompleted += 1
-        }
-        return nil
-    }
-
-    private func noteAvailability(store: RemoteIndex, youtubeID: String, gone: Bool?) async {
-        guard let gone, !youtubeID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
-        try? await store.saveAvailability(youtubeID: youtubeID, gone: gone)
-    }
-
     func groupSubjectsNow() {
         groupingSuppressed = false
         startSubjectGrouping()
@@ -969,230 +829,6 @@ final class LibraryModel {
         }
     }
 
-    /// YouTube refused several videos in a row, or the network is down.
-    private func pauseForYouTube() {
-        pauseFetches(for: 60 * 60, note: "YouTube stopped answering. Trying again in an hour.")
-    }
-
-    /// Each download is wasted while there is nowhere to store it. Other errors concern one video and are left alone.
-    private func pauseIfServerIsAway(_ error: Error) {
-        guard (error as? StoreError)?.isServerUnavailable == true else { return }
-        pauseFetches(for: 60, note: "The index server isn't available. Trying again in a minute.")
-    }
-
-    /// Every kind of download asks YouTube and saves to the same server, so they wait together.
-    private func pauseFetches(for seconds: TimeInterval, note: String) {
-        guard fetchPause == nil else { return }
-        fetchPauseNote = note
-        fetchPause = Task {
-            try? await Task.sleep(for: .seconds(seconds))
-            guard !Task.isCancelled else { return }
-            endFetchPause()
-            if !tagFetchSuppressed { startTagFetch() }
-            if !commentFetchSuppressed { startCommentFetch() }
-            if !thumbnailFetchSuppressed { startThumbnailFetch() }
-        }
-    }
-
-    private func endFetchPause() {
-        fetchPause?.cancel()
-        fetchPause = nil
-        fetchPauseNote = nil
-    }
-
-    private func startTagFetch() {
-        tagFetchSuppressed = false
-        guard tagFetchTask == nil, fetchPause == nil, !isScanning, folderURL != nil else { return }
-        let token = tagFetchToken
-        tagFetchTask = Task { await self.runTagFetch(token: token) }
-    }
-
-    private func startCommentFetch() {
-        commentFetchSuppressed = false
-        guard commentFetchTask == nil, fetchPause == nil, !isScanning, folderURL != nil else { return }
-        let token = commentFetchToken
-        commentFetchTask = Task { await self.runCommentFetch(token: token) }
-    }
-
-    private func stopCommentFetch(suppress: Bool) {
-        if suppress { commentFetchSuppressed = true }
-        commentFetchToken += 1
-        commentFetchBox.cancel()
-        commentFetchTask?.cancel()
-        commentFetchTask = nil
-        commentRetryWake?.cancel()
-        commentRetryWake = nil
-        commentFetchRunning = false
-        commentFetchCurrentID = nil
-    }
-
-    private func runCommentFetch(token: Int) async {
-        defer {
-            if token == commentFetchToken {
-                commentFetchRunning = false
-                commentFetchCurrentID = nil
-                commentFetchTask = nil
-                scheduleCommentRetryWake()
-            }
-        }
-        guard TagFetcher.executable() != nil else {
-            commentFetchNote = .attention("yt-dlp is not available, so comments were not fetched.")
-            return
-        }
-        await performCommentPass(token: token)
-    }
-
-    private func performCommentPass(token: Int) async {
-        guard let store, let executable = TagFetcher.executable() else { return }
-        do {
-            try await repairEmptyCommentFetchesIfNeeded(store: store)
-        } catch {
-            pauseIfServerIsAway(error)
-            commentFetchNote = .attention(fetchPauseNote ?? error.localizedDescription)
-            return
-        }
-        var queue: [CommentFetchTarget]
-        do {
-            queue = try await commentWorklist(store: store)
-        } catch {
-            pauseIfServerIsAway(error)
-            commentFetchNote = .attention(fetchPauseNote ?? error.localizedDescription)
-            return
-        }
-        guard !queue.isEmpty else {
-            commentFetchNote = nil
-            return
-        }
-        commentFetchCompleted = 0
-        commentFetchRetries = 0
-        commentFetchTotal = queue.count
-        commentFetchRunning = true
-        commentFetchNote = nil
-        var savedChange = false
-        var silent = UnansweredRun()
-        while !queue.isEmpty, fetchPause == nil {
-            if Task.isCancelled || token != commentFetchToken { break }
-            let index: Int
-            if let priority = commentPriorityID, let found = queue.firstIndex(where: { $0.youtubeID == priority }) {
-                index = found
-                commentPriorityID = nil
-            } else {
-                index = 0
-            }
-            let target = queue.remove(at: index)
-            guard let url = TagFetcher.watchURL(videoID: target.youtubeID, webpageURL: target.webpageURL) else {
-                commentFetchCompleted += 1
-                continue
-            }
-            commentFetchCurrentID = target.youtubeID
-            let outcome = await CommentFetcher.fetch(executable: executable, url: url, processBox: commentFetchBox)
-            if Task.isCancelled || token != commentFetchToken { break }
-            let key = YouTubeTagLine.retryKey(videoID: target.youtubeID, webpageURL: "")
-            if case .retry = outcome { silent.unanswered(key) } else { silent.answered() }
-            switch outcome {
-            case .comments(let comments, let gone):
-                await noteAvailability(store: store, youtubeID: target.youtubeID, gone: gone)
-                do {
-                    try await store.saveComments(
-                        youtubeID: target.youtubeID,
-                        title: target.title,
-                        channel: target.channel,
-                        webpageURL: target.webpageURL,
-                        comments: comments
-                    )
-                    commentRetries.clear(key)
-                    savedChange = true
-                    showFetchedComments(comments, youtubeID: target.youtubeID)
-                } catch {
-                    pauseIfServerIsAway(error)
-                    commentFetchRetries += 1
-                }
-            case .unavailable(let gone):
-                await noteAvailability(store: store, youtubeID: target.youtubeID, gone: gone)
-                do {
-                    if try await store.comments(for: target.youtubeID) == nil {
-                        try await store.saveComments(
-                            youtubeID: target.youtubeID,
-                            title: target.title,
-                            channel: target.channel,
-                            webpageURL: target.webpageURL,
-                            comments: []
-                        )
-                        savedChange = true
-                        showFetchedComments([], youtubeID: target.youtubeID)
-                    }
-                } catch {
-                    pauseIfServerIsAway(error)
-                    commentFetchRetries += 1
-                }
-                commentRetries.park(key)
-            case .retry:
-                commentFetchRetries += 1
-            }
-            if silent.shouldStop {
-                // These wait a day, so the next pass starts with other videos.
-                for key in silent.keys { commentRetries.park(key, interval: BackgroundRetryList.day) }
-                pauseForYouTube()
-            }
-            commentFetchCompleted += 1
-        }
-        commentFetchCurrentID = nil
-        commentRetries.write(to: LocalRetries.comments)
-        guard token == commentFetchToken else { return }
-        if savedChange {
-            await captureStartupSnapshot()
-        }
-        if let fetchPauseNote {
-            commentFetchNote = .attention(fetchPauseNote)
-        } else if commentFetchRetries > 0 {
-            let noun = commentFetchRetries == 1 ? "video" : "videos"
-            commentFetchNote = .attention("Comments saved. \(commentFetchRetries) \(noun) will be tried again next time.")
-        } else if savedChange {
-            commentFetchNote = .done("Comments saved.")
-        } else {
-            commentFetchNote = nil
-        }
-    }
-
-    /// The first comment pass used a parent limit of 0, so every video was saved with no text.
-    private func repairEmptyCommentFetchesIfNeeded(store: RemoteIndex) async throws {
-        let marker = LocalRetries.commentRefetch
-        guard !FileManager.default.fileExists(atPath: marker.path) else { return }
-        _ = try await store.discardEmptyCommentFetches()
-        let directory = marker.deletingLastPathComponent()
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        FileManager.default.createFile(atPath: marker.path, contents: Data())
-    }
-
-    private func commentWorklist(store: RemoteIndex) async throws -> [CommentFetchTarget] {
-        let now = Date()
-        var targets = try await store.commentFetchQueue().filter {
-            !commentRetries.isWaiting(YouTubeTagLine.retryKey(videoID: $0.youtubeID, webpageURL: ""), now: now)
-        }
-        let dueIDs = commentRetries.dueKeys(now: now).compactMap { key -> String? in
-            guard key.hasPrefix("id:") else { return nil }
-            return String(key.dropFirst(3))
-        }
-        guard !dueIDs.isEmpty else { return targets }
-        let extra = try await store.commentTargets(youtubeIDs: dueIDs)
-        let found = Set(extra.map(\.youtubeID))
-        for id in dueIDs where !found.contains(id) {
-            commentRetries.clear(YouTubeTagLine.retryKey(videoID: id, webpageURL: ""))
-        }
-        var seen = Set(targets.map(\.youtubeID))
-        for target in extra where seen.insert(target.youtubeID).inserted {
-            targets.append(target)
-        }
-        return targets
-    }
-
-    private func showFetchedComments(_ comments: [SavedComment], youtubeID: String) {
-        let visibleID = detail?.videoID?.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard visibleID == youtubeID else { return }
-        detailComments = comments
-        detailCommentsFetched = true
-    }
-
     private func loadSavedComments(youtubeID: String, generation: Int) async {
         guard let store else { return }
         do {
@@ -1202,8 +838,9 @@ final class LibraryModel {
                 detailComments = saved
                 detailCommentsFetched = true
             } else if !detailCommentsFetched {
-                commentPriorityID = youtubeID
-                startCommentFetch()
+                // An older server can't do this. The video then waits for its turn.
+                _ = try? await store.fetchFirst(youtubeID: youtubeID)
+                watchYouTube()
             }
         } catch {
             guard generation == detailGeneration else { return }
@@ -1211,389 +848,81 @@ final class LibraryModel {
         }
     }
 
-    private func scheduleCommentRetryWake() {
-        commentRetryWake?.cancel()
-        commentRetryWake = nil
-        guard !commentFetchSuppressed, let wait = commentRetries.waitSeconds(), wait > 0 else { return }
-        let nanoseconds = UInt64(wait * 1_000_000_000)
-        commentRetryWake = Task { [weak self] in
-            try? await Task.sleep(nanoseconds: nanoseconds)
-            guard !Task.isCancelled else { return }
-            self?.startCommentFetch()
-        }
+    /// Follows what the server asks YouTube for. The server decides when to start, so this only watches.
+    /// It ends when the server is idle.
+    private func watchYouTube() {
+        youTubeWatchWanted = true
+        guard youTubeTask == nil, store != nil else { return }
+        let token = youTubeToken
+        youTubeTask = Task { await self.runYouTubeWatch(token: token) }
     }
 
-    private func stopTagFetch(suppress: Bool) {
-        if suppress { tagFetchSuppressed = true }
-        tagFetchToken += 1
-        tagFetchBox.cancel()
-        tagFetchTask?.cancel()
-        tagFetchTask = nil
-        tagRetryWake?.cancel()
-        tagRetryWake = nil
-        tagFetchRunning = false
+    private func stopYouTubeWatch() {
+        youTubeToken += 1
+        youTubeTask?.cancel()
+        youTubeTask = nil
+        youTubeWatchWanted = false
+        youTube = YouTubeStatus()
+        youTubeNewest = 0
+        youTubeUnsaved = 0
     }
 
-    private func runTagFetch(token: Int) async {
+    private func runYouTubeWatch(token: Int) async {
         defer {
-            if token == tagFetchToken {
-                tagFetchRunning = false
-                tagFetchTask = nil
-                scheduleTagRetryWake()
-            }
+            if token == youTubeToken { youTubeTask = nil }
         }
-        guard TagFetcher.executable() != nil else {
-            tagFetchNote = .attention("yt-dlp is not available, so YouTube tags were not fetched.")
-            return
-        }
-        await performTagPass(token: token, announce: true)
-    }
-
-    /// `announce` is the launch pass, which updates the sidebar. A later pass retries parked videos quietly.
-    private func performTagPass(token: Int, announce: Bool) async {
         guard let store else { return }
-        guard let executable = TagFetcher.executable() else { return }
-        let queue: [TagFetchTarget]
-        do {
-            queue = try await tagWorklist(store: store, includeFresh: announce)
-        } catch {
-            pauseIfServerIsAway(error)
-            if announce { tagFetchNote = .attention(fetchPauseNote ?? error.localizedDescription) }
-            return
-        }
-        guard !queue.isEmpty else {
-            if announce { tagFetchNote = nil }
-            return
-        }
-        if announce {
-            tagFetchCompleted = 0
-            tagFetchRetries = 0
-            tagFetchTotal = queue.count
-            tagFetchRunning = true
-            tagFetchNote = nil
-        }
-        var savedChange = false
-        var silent = UnansweredRun()
-        for target in queue {
-            if fetchPause != nil { break }
-            if Task.isCancelled || token != tagFetchToken { break }
-            guard let url = TagFetcher.watchURL(videoID: target.videoID, webpageURL: target.webpageURL) else {
-                continue
-            }
-            let outcome = await TagFetcher.fetch(executable: executable, url: url, processBox: tagFetchBox)
-            if Task.isCancelled || token != tagFetchToken { break }
-            let key = YouTubeTagLine.retryKey(videoID: target.videoID, webpageURL: target.webpageURL)
-            if case .retry = outcome { silent.unanswered(key) } else { silent.answered() }
-            switch outcome {
-            case .tags(let tags, let gone):
-                await noteAvailability(store: store, youtubeID: target.videoID, gone: gone)
-                do {
-                    try await store.saveFetchedTags(videoID: target.id, tags: tags)
-                    tagRetries.clear(key)
-                    savedChange = true
-                    if !announce, !tags.isEmpty { startSubjectGrouping() }
-                } catch {
-                    pauseIfServerIsAway(error)
-                    if announce {
-                        tagFetchRetries += 1
-                    } else {
-                        tagRetries.park(key, interval: BackgroundRetryList.day)
-                    }
-                }
-            case .unavailable(let gone):
-                await noteAvailability(store: store, youtubeID: target.videoID, gone: gone)
-                // An empty row lets grouping use the title. Rewriting it on a later refusal
-                // would change tag_fetch.fetched_at and force a full startup read.
-                do {
-                    if try await store.tagFetchExists(videoID: target.id) == false {
-                        try await store.saveFetchedTags(videoID: target.id, tags: [])
-                        savedChange = true
-                    }
-                } catch {
-                    pauseIfServerIsAway(error)
-                    if announce { tagFetchRetries += 1 }
-                }
-                tagRetries.park(key)
-            case .retry:
-                if announce {
-                    tagFetchRetries += 1
-                } else {
-                    tagRetries.park(key, interval: BackgroundRetryList.day)
-                }
-            }
-            if silent.shouldStop {
-                // These wait a day, so the next pass starts with other videos.
-                for key in silent.keys { tagRetries.park(key, interval: BackgroundRetryList.day) }
-                pauseForYouTube()
-            }
-            if announce {
-                tagFetchCompleted += 1
-                if tagFetchCompleted % 5 == 0 {
-                    try? await reloadSubjectCollections()
-                    if collectionTag != nil { scheduleReload() }
-                }
-            }
-        }
-        tagRetries.write(to: LocalRetries.tags)
-        guard token == tagFetchToken else { return }
-        if savedChange {
-            try? await reloadSubjectCollections()
-            await captureStartupSnapshot()
-        }
-        if announce {
-            if let fetchPauseNote {
-                tagFetchNote = .attention(fetchPauseNote)
-            } else if tagFetchRetries > 0 {
-                tagFetchNote = .attention("YouTube tags saved. \(tagFetchRetries) \(tagFetchRetries == 1 ? "video" : "videos") will be tried again next time.")
-            } else if savedChange {
-                tagFetchNote = .done("YouTube tags saved.")
-            } else {
-                tagFetchNote = nil
-            }
-            if savedChange || tagFetchRetries > 0 { scheduleReload() }
-        }
-        // The server groups these videos as their tags arrive. Without this the sidebar keeps saying they are waiting.
-        // A quiet retry counts too: a video that turns out to be gone is grouped by its title.
-        if savedChange { startSubjectGrouping() }
-    }
-
-    /// Fresh videos, plus parked videos whose wait has elapsed. Videos still inside their wait are left out.
-    private func tagWorklist(store: RemoteIndex, includeFresh: Bool) async throws -> [TagFetchTarget] {
-        let now = Date()
-        var seen: Set<Int64> = []
-        var targets: [TagFetchTarget] = []
-        func append(_ target: TagFetchTarget) {
-            let key = YouTubeTagLine.retryKey(videoID: target.videoID, webpageURL: target.webpageURL)
-            if tagRetries.isWaiting(key, now: now) { return }
-            guard seen.insert(target.id).inserted else { return }
-            targets.append(target)
-        }
-        if includeFresh {
-            for target in try await store.tagFetchQueue() { append(target) }
-        }
-        let due = tagRetries.dueKeys(now: now)
-        if !due.isEmpty {
-            let matches = try await store.tagFetchTargets(matchingKeys: due)
-            let found = Set(matches.map {
-                YouTubeTagLine.retryKey(videoID: $0.videoID, webpageURL: $0.webpageURL)
-            })
-            for key in due where !found.contains(key) {
-                tagRetries.clear(key)
-            }
-            for target in matches { append(target) }
-        }
-        return targets
-    }
-
-    private func scheduleTagRetryWake() {
-        tagRetryWake?.cancel()
-        tagRetryWake = nil
-        guard !tagFetchSuppressed, let wait = tagRetries.waitSeconds(), wait > 0 else { return }
-        let nanoseconds = UInt64(wait * 1_000_000_000)
-        tagRetryWake = Task { [weak self] in
-            try? await Task.sleep(nanoseconds: nanoseconds)
-            guard !Task.isCancelled else { return }
-            await self?.runQuietTagRetry()
-        }
-    }
-
-    private func runQuietTagRetry() async {
-        guard !tagFetchSuppressed, tagFetchTask == nil, fetchPause == nil, !isScanning else {
-            scheduleTagRetryWake()
-            return
-        }
-        let token = tagFetchToken
-        let task = Task { await self.performTagPass(token: token, announce: false) }
-        tagFetchTask = task
-        await task.value
-        guard token == tagFetchToken else { return }
-        if tagFetchTask == task { tagFetchTask = nil }
-        scheduleTagRetryWake()
-    }
-
-    private func startThumbnailFetch() {
-        thumbnailFetchSuppressed = false
-        guard thumbnailFetchTask == nil, fetchPause == nil, !isScanning, folderURL != nil else { return }
-        let token = thumbnailFetchToken
-        thumbnailFetchTask = Task { await self.runThumbnailFetch(token: token) }
-    }
-
-    private func stopThumbnailFetch(suppress: Bool) {
-        if suppress { thumbnailFetchSuppressed = true }
-        thumbnailFetchToken += 1
-        thumbnailFetchBox.cancel()
-        thumbnailFetchTask?.cancel()
-        thumbnailFetchTask = nil
-        thumbnailRetryWake?.cancel()
-        thumbnailRetryWake = nil
-        thumbnailFetchRunning = false
-    }
-
-    private func runThumbnailFetch(token: Int) async {
-        defer {
-            if token == thumbnailFetchToken {
-                thumbnailFetchRunning = false
-                thumbnailFetchTask = nil
-                scheduleThumbnailRetryWake()
-            }
-        }
-        guard TagFetcher.executable() != nil else {
-            thumbnailFetchNote = .attention("yt-dlp is not available, so thumbnails were not fetched.")
-            return
-        }
-        await performThumbnailPass(token: token, announce: true)
-    }
-
-    /// `announce` is the launch pass, which updates the sidebar. A later pass retries parked videos quietly.
-    private func performThumbnailPass(token: Int, announce: Bool) async {
-        guard let store else { return }
-        guard let executable = TagFetcher.executable() else { return }
-        let queue: [TagFetchTarget]
-        let adopted: [ThumbnailReady]
-        do {
-            let work = try await thumbnailWorklist(store: store, includeFresh: announce)
-            queue = work.targets
-            adopted = work.adopted
-        } catch {
-            pauseIfServerIsAway(error)
-            if announce { thumbnailFetchNote = .attention(fetchPauseNote ?? error.localizedDescription) }
-            return
-        }
-        for item in adopted {
-            showFetchedThumbnail(videoID: item.id, path: item.thumbnailPath)
-        }
-        var savedChange = !adopted.isEmpty
-        guard !queue.isEmpty else {
-            if announce { thumbnailFetchNote = nil }
-            if savedChange { await captureStartupSnapshot() }
-            return
-        }
-        if announce {
-            thumbnailFetchCompleted = 0
-            thumbnailFetchRetries = 0
-            thumbnailFetchTotal = queue.count
-            thumbnailFetchRunning = true
-            thumbnailFetchNote = nil
-        }
-        var silent = UnansweredRun()
-        for target in queue {
-            if fetchPause != nil { break }
-            if Task.isCancelled || token != thumbnailFetchToken { break }
-            guard let url = TagFetcher.watchURL(videoID: target.videoID, webpageURL: target.webpageURL) else {
-                if announce { thumbnailFetchCompleted += 1 }
-                continue
-            }
-            let outcome = await ThumbnailFetcher.fetch(executable: executable, url: url, processBox: thumbnailFetchBox)
-            if Task.isCancelled || token != thumbnailFetchToken { break }
-            let key = YouTubeTagLine.retryKey(videoID: target.videoID, webpageURL: target.webpageURL)
-            if case .retry = outcome { silent.unanswered(key) } else { silent.answered() }
-            switch outcome {
-            case .image(let data):
-                do {
-                    let path = try await store.saveThumbnail(videoID: target.id, image: data)
-                    thumbnailRetries.clear(key)
-                    savedChange = true
-                    if rows.first(where: { $0.id == target.id })?.thumbnailPath == path { forgetThumbnails() }
-                    showFetchedThumbnail(videoID: target.id, path: path)
-                } catch {
-                    pauseIfServerIsAway(error)
-                    if announce {
-                        thumbnailFetchRetries += 1
-                    } else {
-                        thumbnailRetries.park(key, interval: BackgroundRetryList.day)
-                    }
-                }
-            case .missing:
-                do {
-                    if try await store.recordThumbnailMiss(videoID: target.id) {
-                        savedChange = true
-                    }
-                    watchFrames()
-                    thumbnailRetries.clear(key)
-                } catch {
-                    pauseIfServerIsAway(error)
-                    if announce { thumbnailFetchRetries += 1 }
-                }
-            case .unavailable:
-                do {
-                    if try await store.recordThumbnailMiss(videoID: target.id) {
-                        savedChange = true
-                    }
-                    watchFrames()
-                } catch {
-                    pauseIfServerIsAway(error)
-                    if announce { thumbnailFetchRetries += 1 }
-                }
-                thumbnailRetries.park(key)
-            case .retry:
-                if announce {
-                    thumbnailFetchRetries += 1
-                } else {
-                    thumbnailRetries.park(key, interval: BackgroundRetryList.day)
-                }
-            }
-            if silent.shouldStop {
-                // These wait a day, so the next pass starts with other videos.
-                for key in silent.keys { thumbnailRetries.park(key, interval: BackgroundRetryList.day) }
-                pauseForYouTube()
-            }
-            if announce {
-                thumbnailFetchCompleted += 1
-                if savedChange, thumbnailFetchCompleted % 20 == 0 {
+        var failures = 0
+        while token == youTubeToken, youTubeWatchWanted || youTube.running {
+            youTubeWatchWanted = false
+            do {
+                let status = try await store.youTubeStatus()
+                guard token == youTubeToken else { return }
+                failures = 0
+                if youTube != status { youTube = status }
+                await showFinishedVideos(status.finished.filter { $0.at > youTubeNewest }, store: store, token: token)
+                guard token == youTubeToken else { return }
+                if youTubeUnsaved >= 20 || (youTubeUnsaved > 0 && !status.running) {
+                    youTubeUnsaved = 0
                     await captureStartupSnapshot()
                 }
+            } catch {
+                // A few tries cover a dropped request. An older server says so in the sidebar.
+                guard token == youTubeToken else { return }
+                failures += 1
+                guard failures < 5 else {
+                    youTube = YouTubeStatus()
+                    youTube.note = error.localizedDescription
+                    youTube.needsAttention = true
+                    return
+                }
+                youTubeWatchWanted = true
             }
-        }
-        thumbnailRetries.write(to: LocalRetries.thumbnails)
-        guard token == thumbnailFetchToken else { return }
-        if savedChange {
-            await captureStartupSnapshot()
-        }
-        if announce {
-            if let fetchPauseNote {
-                thumbnailFetchNote = .attention(fetchPauseNote)
-            } else if thumbnailFetchRetries > 0 {
-                let noun = thumbnailFetchRetries == 1 ? "video" : "videos"
-                thumbnailFetchNote = .attention("Thumbnails saved. \(thumbnailFetchRetries) \(noun) will be tried again next time.")
-            } else if savedChange {
-                thumbnailFetchNote = .done("Thumbnails saved.")
-            } else {
-                thumbnailFetchNote = nil
+            guard token == youTubeToken else { return }
+            if youTube.running || failures > 0 {
+                try? await Task.sleep(for: .seconds(3))
             }
         }
     }
 
-    private func thumbnailWorklist(
-        store: RemoteIndex,
-        includeFresh: Bool
-    ) async throws -> (targets: [TagFetchTarget], adopted: [ThumbnailReady]) {
-        let now = Date()
-        var seen: Set<Int64> = []
-        var targets: [TagFetchTarget] = []
-        var adopted: [ThumbnailReady] = []
-        func append(_ target: TagFetchTarget) {
-            let key = YouTubeTagLine.retryKey(videoID: target.videoID, webpageURL: target.webpageURL)
-            if thumbnailRetries.isWaiting(key, now: now) { return }
-            guard seen.insert(target.id).inserted else { return }
-            targets.append(target)
-        }
-        if includeFresh {
-            let work = try await store.thumbnailFetchQueue()
-            adopted = work.ready
-            for target in work.pending { append(target) }
-        }
-        let due = thumbnailRetries.dueKeys(now: now)
-        if !due.isEmpty {
-            let matches = try await store.thumbnailFetchTargets(matchingKeys: due)
-            let found = Set(matches.map {
-                YouTubeTagLine.retryKey(videoID: $0.videoID, webpageURL: $0.webpageURL)
-            })
-            for key in due where !found.contains(key) {
-                thumbnailRetries.clear(key)
-            }
-            for target in matches { append(target) }
-        }
-        return (targets, adopted)
+    /// Shows what has arrived for the videos the server just finished.
+    private func showFinishedVideos(_ finished: [YouTubeStatus.Finished], store: RemoteIndex, token: Int) async {
+        guard let newest = finished.map(\.at).max() else { return }
+        youTubeNewest = newest
+        youTubeUnsaved += finished.count
+        _ = showServerThumbnails(finished.flatMap(\.thumbnails))
+        // New tags give the server videos to group, and a download that found nothing gives it a frame to take.
+        startSubjectGrouping(announce: false)
+        watchFrames()
+
+        let generation = detailGeneration
+        guard !detailCommentsFetched,
+              let open = detail?.videoID?.trimmingCharacters(in: .whitespacesAndNewlines),
+              finished.contains(where: { $0.youtubeID == open }),
+              let comments = try? await store.comments(for: open),
+              token == youTubeToken, generation == detailGeneration else { return }
+        detailComments = comments
+        detailCommentsFetched = true
     }
 
     private func showFetchedThumbnail(videoID: Int64, path: String) {
@@ -1652,9 +981,9 @@ final class LibraryModel {
                 frameNote = status.idleCaption.map { JobNote(text: $0, needsAttention: status.hasProblem) }
                 let soundOnly = Set(status.soundOnly ?? [])
                 if soundOnlyVideos != soundOnly { soundOnlyVideos = soundOnly }
-                frameUnsaved += showServerFrames(status.ready)
-                // The download pass saves its own list, so a short run between two misses does not.
-                if frameUnsaved >= 20 || (frameUnsaved > 0 && !status.running && !thumbnailFetchRunning) {
+                frameUnsaved += showServerThumbnails(status.ready)
+                // The YouTube watch saves the list too, so a short run between two misses does not.
+                if frameUnsaved >= 20 || (frameUnsaved > 0 && !status.running && !youTube.running) {
                     frameUnsaved = 0
                     await captureStartupSnapshot()
                 }
@@ -1675,8 +1004,8 @@ final class LibraryModel {
         }
     }
 
-    /// Puts new frames in the list with one change to `rows`. Returns how many rows changed.
-    private func showServerFrames(_ ready: [ThumbnailReady]) -> Int {
+    /// Puts new thumbnails in the list with one change to `rows`. Returns how many rows changed.
+    private func showServerThumbnails(_ ready: [ThumbnailReady]) -> Int {
         guard !ready.isEmpty else { return 0 }
         let paths = Dictionary(ready.map { ($0.id, $0.thumbnailPath) }, uniquingKeysWith: { $1 })
         var updated = rows
@@ -1691,32 +1020,6 @@ final class LibraryModel {
             showFetchedThumbnail(videoID: id, path: path)
         }
         return changed
-    }
-
-    private func scheduleThumbnailRetryWake() {
-        thumbnailRetryWake?.cancel()
-        thumbnailRetryWake = nil
-        guard !thumbnailFetchSuppressed, let wait = thumbnailRetries.waitSeconds(), wait > 0 else { return }
-        let nanoseconds = UInt64(wait * 1_000_000_000)
-        thumbnailRetryWake = Task { [weak self] in
-            try? await Task.sleep(nanoseconds: nanoseconds)
-            guard !Task.isCancelled else { return }
-            await self?.runQuietThumbnailRetry()
-        }
-    }
-
-    private func runQuietThumbnailRetry() async {
-        guard !thumbnailFetchSuppressed, thumbnailFetchTask == nil, fetchPause == nil, !isScanning else {
-            scheduleThumbnailRetryWake()
-            return
-        }
-        let token = thumbnailFetchToken
-        let task = Task { await self.performThumbnailPass(token: token, announce: false) }
-        thumbnailFetchTask = task
-        await task.value
-        guard token == thumbnailFetchToken else { return }
-        if thumbnailFetchTask == task { thumbnailFetchTask = nil }
-        scheduleThumbnailRetryWake()
     }
 
     private func startSubjectGrouping(announce: Bool = true) {
@@ -1813,27 +1116,14 @@ final class LibraryModel {
         reconnectTask?.cancel()
         reconnectTask = nil
         await flushStartupSave()
-        endFetchPause()
-        tagFetchSuppressed = false
-        commentFetchSuppressed = false
-        thumbnailFetchSuppressed = false
         groupingSuppressed = false
-        stopTagFetch(suppress: false)
-        stopCommentFetch(suppress: false)
-        stopThumbnailFetch(suppress: false)
         stopSubjectGrouping(suppress: false)
         stopFrameWatch()
-        stopAvailabilityCheck()
-        availabilityCheckNote = nil
+        stopYouTubeWatch()
         libraryToken += 1
         forgetThumbnails()
         collectionTag = nil
         collections = []
-        tagFetchNote = nil
-        commentFetchNote = nil
-        thumbnailFetchNote = nil
-        commentFetchCurrentID = nil
-        commentPriorityID = nil
         detailComments = []
         detailCommentsFetched = false
         groupingNote = nil
@@ -1862,7 +1152,6 @@ final class LibraryModel {
         store = nil
         listedRevision = nil
         fetchedRevision = nil
-        fetchesWaiting = []
         startupSnapshot = nil
         startupDatabasePath = nil
         serverLibraries = []
@@ -2453,14 +1742,6 @@ final class LibraryModel {
 }
 
 /// Retry lists stay in Application Support on this Mac. They are not part of the shared app-data folder.
-private enum LocalRetries {
-    static var tags: URL { AppDataStore.defaultRoot().appendingPathComponent("tag-retry.json") }
-    static var comments: URL { AppDataStore.defaultRoot().appendingPathComponent("comment-retry.json") }
-    static var thumbnails: URL { AppDataStore.defaultRoot().appendingPathComponent("thumbnail-retry.json") }
-    /// Written after the empty fetches from the old comment limit are cleared once.
-    static var commentRefetch: URL { AppDataStore.defaultRoot().appendingPathComponent("comment-refetch-empty") }
-}
-
 struct ServerLibrary: Identifiable, Equatable, Sendable {
     var database: String
     var title: String

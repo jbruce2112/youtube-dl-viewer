@@ -132,7 +132,7 @@ enum MediaProbe {
         process.standardOutput = output
         process.standardError = FileHandle.nullDevice
         do {
-            try process.run()
+            try process.runStoppable()
         } catch {
             return .retry
         }

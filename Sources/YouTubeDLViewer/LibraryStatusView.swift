@@ -48,7 +48,7 @@ struct LibraryStatusView: View {
             problem = nil
             while !Task.isCancelled {
                 await load()
-                let busy = stats?.mediaReading == true || model.availabilityCheckRunning
+                let busy = stats?.mediaReading == true
                 try? await Task.sleep(for: .seconds(busy ? 5 : 30))
             }
         }
@@ -431,30 +431,12 @@ private struct StatusCleanup: View {
             + "(\(Format.bytes(stats.duplicateBytes)))"
     }
 
-    @ViewBuilder
     private var availability: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            if model.availabilityCheckRunning {
-                ProgressView(
-                    value: Double(model.availabilityCheckCompleted),
-                    total: Double(max(model.availabilityCheckTotal, 1))
-                )
-                Text("Checking YouTube · \(model.availabilityCheckCompleted) of \(model.availabilityCheckTotal)")
-                Button("Stop Check") { model.stopAvailabilityCheck() }
-                    .buttonStyle(.borderless)
-            } else {
-                Text(
-                    "YouTube has answered for \(Format.decimal(Int64(stats.availabilityChecked))) "
-                        + "of \(Format.decimal(Int64(stats.withYouTubeID))). Private videos count as gone."
-                )
-                if let note = model.availabilityCheckNote {
-                    Text(note)
-                }
-                Button("Check YouTube") { model.checkAvailabilityNow() }
-                    .buttonStyle(.borderless)
-                    .help("Asks about one video at a time. A large library takes hours.")
-            }
-        }
+        Text(
+            "The server checks each video about every 3 months. YouTube has answered for "
+                + "\(Format.decimal(Int64(stats.availabilityChecked))) of "
+                + "\(Format.decimal(Int64(stats.withYouTubeID))) so far. Private videos count as gone."
+        )
         .font(.caption)
         .foregroundStyle(.secondary)
         .padding(.leading, 18)

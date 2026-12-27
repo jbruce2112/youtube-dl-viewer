@@ -85,7 +85,7 @@ extension LibraryStore {
             ORDER BY a.checked_at, MIN(v.id)
             """
         )
-        statement.bind(1, now.timeIntervalSince1970 - 30 * 24 * 60 * 60)
+        statement.bind(1, now.timeIntervalSince1970 - Self.availabilityPeriod)
         var targets: [TagFetchTarget] = []
         while try statement.step() {
             targets.append(

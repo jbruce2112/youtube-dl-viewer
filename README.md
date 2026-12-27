@@ -19,9 +19,9 @@ Play shows the video in this window, using the VLC engine, so you can keep brows
 - Browse collections of subjects chosen for each video
 - Read the top comments for a video
 
-Collections group videos that share a subject. The index server asks the xAI API to read the title and the YouTube tags and name one to three subjects. YouTube tags are fetched with yt-dlp on the Mac when a video has none, then sent to the server. A video is sent once unless its title or tags change. The API key stays on the index server and is not part of the database. A subject has to match at least three videos, and not most of the library, before it is listed.
+Collections group videos that share a subject. The index server asks the xAI API to read the title and the YouTube tags and name one to three subjects. The server fetches YouTube tags with yt-dlp when a video has none. A video is sent once unless its title or tags change. The API key stays on the index server and is not part of the database. A subject has to match at least three videos, and not most of the library, before it is listed.
 
-The index is one SQLite file per archive, opened only by the index server. The file name comes from the archive's path. Launching an app does not walk the archive. The server walks it by itself once the last rescan is 6 hours old, and Rescan asks for one right away. Watch state, favorites, and recently viewed videos stay in that index and are kept when a file is rescanned. Recent keeps the newest 100 plays. This Mac also fetches up to 30 top-level comments per video with yt-dlp and sends them to the server, stored by YouTube id. When a rescan drops the last copy of a video, its comments and stored thumbnail go too.
+The index is one SQLite file per archive, opened only by the index server. The file name comes from the archive's path. Launching an app does not walk the archive. The server walks it by itself once the last rescan is 6 hours old, and Rescan asks for one right away. Watch state, favorites, and recently viewed videos stay in that index and are kept when a file is rescanned. Recent keeps the newest 100 plays. The server also fetches up to 30 top-level comments per video and any missing thumbnail, with no app open. It asks YouTube about one video at a time, with 10 seconds between them, and waits an hour when YouTube stops answering. About every 3 months it checks whether each video is still on YouTube. Comments are stored by YouTube id. When a rescan drops the last copy of a video, its comments and stored thumbnail go too.
 
 Play records the position from the player in this window. Open in External Player still asks the VLC app for the playhead. The first time, macOS may ask for permission to control VLC. Other players open the file without reporting a position; use Mark as Watched for those. A video counts as watched at 95% or in the last 15 seconds, whichever is later. Quitting in the first few seconds leaves the saved state alone.
 
@@ -57,7 +57,7 @@ The iOS app is in `ios/`. It needs iOS 27. Open `ios/YouTubeDLViewer.xcodeproj`,
 
 The first screen asks for the index server address and token. When that server has more than one library, the next screen asks which one to open. Videos and thumbnails come from that server. Playback uses the same VLC engine, with a full-width player, a mini player, full screen, and picture in picture. Picture in picture starts from its button, or when you leave the app while a video plays. It needs a real iPhone or iPad, because the simulator can't show it. If the server restarts during a video, Play continues from the same place. Subject grouping runs on the index server.
 
-Each video shows its tags, subjects, resolution, codec, and the comments the server has. Tap a tag to open its collection. Select Videos, in the library's options menu, marks several videos watched or favorite at once. Library Status is in the same menu. YouTube tags and comments are still downloaded on the Mac, so the phone only shows them. Reviewing duplicates stays on the Mac too.
+Each video shows its tags, subjects, resolution, codec, and the comments the server has. Tap a tag to open its collection. Select Videos, in the library's options menu, marks several videos watched or favorite at once. Library Status is in the same menu. Reviewing duplicates stays on the Mac.
 
 To run the app's tests in the simulator, against a server and a sample archive made for the test (needs ffmpeg):
 
@@ -106,6 +106,8 @@ Another folder is another string in that array. To set the list on the first run
 
 Put the xAI key in `xAIKey`, or set `XAI_API_KEY` for the server process. The key is not printed and is not stored in the database. The token is the `token` field in the same file. It is not printed.
 
+The server asks YouTube with the yt-dlp from Homebrew. Without one it says so in the Mac app's sidebar. Set `INDEX_YTDLP=off` to keep a server from asking YouTube at all.
+
 In the Mac app's Settings, set the server to `http://127.0.0.1:8765` and paste the token. Rescan walks `archives`. Play streams the video from the server. From another device on the network, use this Mac's address, such as `http://192.168.1.20:8765`.
 
 ### On Ubuntu
@@ -126,6 +128,9 @@ The container keeps its files in the `index-data` volume:
 
 - Config: `/var/lib/youtube-dl-viewer/index-server.json`
 - Databases: `/var/lib/youtube-dl-viewer/data`
+- yt-dlp: `/var/lib/youtube-dl-viewer/data/tools/yt-dlp`
+
+The image comes with yt-dlp. The server keeps its own copy in the volume and updates it once a day, because an old yt-dlp stops working when YouTube changes. It does not use or change a yt-dlp installed on the Ubuntu machine.
 
 For subject grouping, put the xAI key in a `.env` file next to `compose.yaml` and leave that file uncommitted:
 

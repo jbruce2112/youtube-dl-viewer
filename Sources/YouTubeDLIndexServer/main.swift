@@ -104,15 +104,28 @@ guard let port = UInt16(exactly: file.listenPort) else {
 let environmentKey = ProcessInfo.processInfo.environment["XAI_API_KEY"]?
     .trimmingCharacters(in: .whitespacesAndNewlines)
 let key = (environmentKey?.isEmpty == false) ? environmentKey : file.xAIKey
+/// `INDEX_YTDLP` is the yt-dlp that came with the server, or `off`. Without it, an installed one is used as it is.
+func youTubeTool(dataRoot: URL) -> YouTubeTool? {
+    guard let setting = trimmedEnvironment("INDEX_YTDLP") else { return YouTubeTool.installed() }
+    if setting == "off" { return nil }
+    do {
+        return try YouTubeTool.managed(bundled: URL(fileURLWithPath: setting), dataRoot: dataRoot)
+    } catch {
+        say("yt-dlp could not be set up. \(error.localizedDescription)", to: .standardError)
+        return nil
+    }
+}
+let dataRoot = URL(fileURLWithPath: file.dataRoot, isDirectory: true)
 let server: IndexServer
 do {
     server = try IndexServer(options: IndexServerOptions(
-        dataRoot: URL(fileURLWithPath: file.dataRoot, isDirectory: true),
+        dataRoot: dataRoot,
         token: file.token,
         listenHost: file.listenHost,
         listenPort: port,
         xaiKey: key,
-        archives: file.archives ?? []
+        archives: file.archives ?? [],
+        youTube: youTubeTool(dataRoot: dataRoot)
     ))
 } catch {
     fail(error.localizedDescription)
@@ -124,6 +137,7 @@ Task {
     await server.snapshotAll()
     await server.readMediaAll()
     await server.groupAll()
+    await server.fetchFromYouTube()
     await server.rescanOnSchedule()
 }
 if created {

@@ -158,20 +158,6 @@ public actor RemoteIndex {
         )
     }
 
-    /// Videos whose place on YouTube has not been checked lately.
-    public func availabilityQueue() async throws -> [TagFetchTarget] {
-        try await get(library("availability/queue"))
-    }
-
-    /// Records whether YouTube still has this video.
-    public func saveAvailability(youtubeID: String, gone: Bool) async throws {
-        let _: IndexAck = try await send(
-            "PUT",
-            library("availability"),
-            body: try IndexJSON.data(IndexAvailability(youtubeID: youtubeID, gone: gone))
-        )
-    }
-
     public func indexRevision() async throws -> IndexRevision {
         let info: IndexLibraryInfo = try await info()
         return info.revision
@@ -197,106 +183,34 @@ public actor RemoteIndex {
         return page.fetched ? page.comments : nil
     }
 
-    public func saveComments(
-        youtubeID: String,
-        title: String,
-        channel: String,
-        webpageURL: String,
-        comments: [SavedComment]
-    ) async throws {
-        let body = IndexCommentSave(
-            youtubeID: youtubeID,
-            title: title,
-            channel: channel,
-            webpageURL: webpageURL,
-            comments: comments
-        )
-        let _: IndexAck = try await send("PUT", library("comments"), body: try IndexJSON.data(body))
-    }
-
-    public func commentFetchQueue() async throws -> [CommentFetchTarget] {
-        try await get(library("comments/queue"))
-    }
-
-    public func commentTargets(youtubeIDs: [String]) async throws -> [CommentFetchTarget] {
-        try await send(
-            "POST",
-            library("comments/targets"),
-            body: try IndexJSON.data(IndexYouTubeIDs(youtubeIDs: youtubeIDs))
-        )
-    }
-
-    public func discardEmptyCommentFetches() async throws -> Int {
-        let body: IndexRemoved = try await send("POST", library("comments/discard-empty"))
-        return body.removed
-    }
-
-    public func tagFetchQueue() async throws -> [TagFetchTarget] {
-        try await get(library("tags/queue"))
-    }
-
-    public func tagFetchTargets(matchingKeys keys: Set<String>) async throws -> [TagFetchTarget] {
-        try await send(
-            "POST",
-            library("tags/targets"),
-            body: try IndexJSON.data(IndexTagKeys(keys: Array(keys)))
-        )
-    }
-
-    public func tagFetchExists(videoID: Int64) async throws -> Bool {
-        let body: IndexExists = try await get(
-            library("tags/exists"),
-            query: [URLQueryItem(name: "videoId", value: String(videoID))]
-        )
-        return body.exists
-    }
-
-    public func saveFetchedTags(videoID: Int64, tags: [String]) async throws {
-        let _: IndexAck = try await send(
-            "PUT",
-            library("tags"),
-            body: try IndexJSON.data(IndexTagSave(videoID: videoID, tags: tags))
-        )
-    }
-
-    public func thumbnailFetchQueue() async throws -> ThumbnailFetchQueue {
-        try await get(library("thumbnails/queue"))
-    }
-
-    public func thumbnailFetchTargets(matchingKeys keys: Set<String>) async throws -> [TagFetchTarget] {
-        try await send(
-            "POST",
-            library("thumbnails/targets"),
-            body: try IndexJSON.data(IndexTagKeys(keys: Array(keys)))
-        )
-    }
-
-    /// Stores image bytes for this video. The server picks the file path. Returns that path.
-    public func saveThumbnail(videoID: Int64, image: Data) async throws -> String {
-        let payload = try await IndexHTTP.send(
-            baseURL: baseURL,
-            token: token,
-            method: "PUT",
-            path: library("videos/\(videoID)/thumbnail"),
-            body: image,
-            contentType: "application/octet-stream"
-        )
-        let saved = try decode(IndexThumbnailSave.self, from: payload)
-        guard !saved.thumbnailPath.isEmpty else {
-            throw StoreError(message: "The index server did not store that thumbnail.")
-        }
-        return saved.thumbnailPath
-    }
-
-    /// True the first time this video is recorded as having no thumbnail.
-    public func recordThumbnailMiss(videoID: Int64) async throws -> Bool {
-        let body: IndexUpdated = try await send("POST", library("videos/\(videoID)/thumbnail/miss"))
-        return body.updated
-    }
-
     /// Progress of the frames the server takes itself, and the ones saved after `after`.
     public func frameSnapshotStatus(after: Double) async throws -> FrameSnapshotStatus {
         try await get(library("thumbnails/frames"), query: [URLQueryItem(name: "after", value: String(after))])
+    }
+
+    public func youTubeStatus() async throws -> YouTubeStatus {
+        try await youTube("GET", "youtube")
+    }
+
+    public func startYouTube() async throws -> YouTubeStatus {
+        try await youTube("POST", "youtube/start")
+    }
+
+    public func stopYouTube() async throws -> YouTubeStatus {
+        try await youTube("POST", "youtube/stop")
+    }
+
+    /// Asks YouTube about this video before the others that are waiting.
+    public func fetchFirst(youtubeID: String) async throws -> YouTubeStatus {
+        try await youTube("POST", "youtube/first", body: try IndexJSON.data(IndexYouTubeID(youtubeID: youtubeID)))
+    }
+
+    private func youTube(_ method: String, _ path: String, body: Data? = nil) async throws -> YouTubeStatus {
+        do {
+            return try await send(method, library(path), body: body)
+        } catch let error as StoreError where error.message == "That index request is not available." {
+            throw StoreError(message: "This index server is older than the app. Update it to fetch tags and comments.")
+        }
     }
 
     public func startGrouping() async throws -> IndexGroupStatus {
@@ -343,11 +257,11 @@ public actor RemoteIndex {
         try await get(library("rescan"))
     }
 
-    private func library(_ suffix: String) -> String {
+    func library(_ suffix: String) -> String {
         "/v1/libraries/\(database)/\(suffix)"
     }
 
-    private func get<T: Decodable>(_ path: String, query: [URLQueryItem] = []) async throws -> T {
+    func get<T: Decodable>(_ path: String, query: [URLQueryItem] = []) async throws -> T {
         let payload = try await IndexHTTP.send(
             baseURL: baseURL,
             token: token,
@@ -358,7 +272,7 @@ public actor RemoteIndex {
         return try decode(T.self, from: payload)
     }
 
-    private func send<T: Decodable>(_ method: String, _ path: String, body: Data? = nil) async throws -> T {
+    func send<T: Decodable>(_ method: String, _ path: String, body: Data? = nil) async throws -> T {
         let payload = try await IndexHTTP.send(
             baseURL: baseURL,
             token: token,

@@ -1,7 +1,7 @@
 import SwiftUI
 import YouTubeDLViewerCore
 
-/// The comments saved for one YouTube video. The Mac app fetches them, and the index server keeps them.
+/// The comments saved for one YouTube video. The index server fetches and keeps them.
 struct CommentsSection: View {
     var model: LibraryModel
     var youtubeID: String
@@ -27,7 +27,7 @@ struct CommentsSection: View {
             case .waiting:
                 ProgressView()
             case .notFetched:
-                note("Comments haven't been fetched yet. The Mac app fetches them.")
+                note("Comments haven't been fetched yet. The index server fetches them.")
             case .failed(let message):
                 note(message)
             case .loaded(let comments) where comments.isEmpty:

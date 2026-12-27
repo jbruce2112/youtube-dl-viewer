@@ -1082,12 +1082,7 @@ final class AppDataStoreTests: XCTestCase {
         XCTAssertNil(TopicTags.normalize("https://youtu.be/abc"))
     }
 
-    func testYouTubeTagLineParsesJSONAndNA() {
-        let parsed = YouTubeTagLine.parse("abc\t[\"Foo Fighters\",\"live\"]")
-        XCTAssertEqual(parsed?.id, "abc")
-        XCTAssertEqual(parsed?.tags, ["Foo Fighters", "live"])
-        XCTAssertEqual(YouTubeTagLine.parse("abc\tNA")?.tags, [])
-        XCTAssertNil(YouTubeTagLine.parse("not a tag line"))
+    func testYouTubeRefusalsAreToldFromBlocks() {
         XCTAssertTrue(YouTubeTagLine.isPermanentFailure("ERROR: [youtube] abc: Video unavailable"))
         XCTAssertTrue(YouTubeTagLine.isPermanentFailure("ERROR: [youtube] abc: Sign in to confirm your age"))
         XCTAssertTrue(YouTubeTagLine.isPermanentFailure("Join this channel to get access to members-only content"))
@@ -1867,6 +1862,11 @@ final class ThumbnailFetchTests: XCTestCase {
         let empty = try await harness.store.thumbnailFetchQueue()
         XCTAssertTrue(empty.pending.isEmpty)
 
+        let targets = try await harness.store.thumbnailFetchTargets(
+            matchingKeys: ["id:aaaaaaaaaaa", "id:missing-from-library"]
+        )
+        XCTAssertEqual(targets.map(\.videoID), ["aaaaaaaaaaa"])
+
         let storedThumb = harness.root.appendingPathComponent("kept/1.jpg").path
         try await harness.store.assignFetchedThumbnail(videoID: missing.id, path: storedThumb)
         let assigned = try await harness.detail(missing.id)
@@ -1887,10 +1887,8 @@ final class ThumbnailFetchTests: XCTestCase {
         let cleared = try await harness.rows(matching: "Sidecar", scope: .filename)
         XCTAssertNil(cleared.first?.thumbnailPath)
 
-        let targets = try await harness.store.thumbnailFetchTargets(
-            matchingKeys: ["id:aaaaaaaaaaa", "id:missing-from-library"]
-        )
-        XCTAssertEqual(targets.map(\.videoID), ["aaaaaaaaaaa"])
+        let found = try await harness.store.thumbnailFetchTargets(matchingKeys: ["id:aaaaaaaaaaa"])
+        XCTAssertTrue(found.isEmpty, "A video whose download worked is not asked for again.")
 
         let removed = try await harness.store.prune(keeping: [])
         XCTAssertEqual(removed, 4)

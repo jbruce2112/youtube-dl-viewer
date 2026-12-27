@@ -361,7 +361,7 @@ private struct StatusAdded: View {
     }
 }
 
-/// Only counts and lists. Comparing copies and checking YouTube happen on the Mac.
+/// Only counts and lists. Comparing copies happens on the Mac.
 private struct StatusCleanup: View {
     var stats: LibraryStats
     var show: (Int64) -> Void

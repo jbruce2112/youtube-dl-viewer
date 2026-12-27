@@ -164,7 +164,7 @@ enum FrameSnapshot {
         process.standardOutput = FileHandle.nullDevice
         process.standardError = FileHandle.nullDevice
         do {
-            try process.run()
+            try process.runStoppable()
         } catch {
             return nil
         }

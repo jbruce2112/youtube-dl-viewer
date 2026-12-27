@@ -797,28 +797,12 @@ struct SidebarFetchFooter: View {
         let canStart = model.folderURL != nil && !model.isScanning
         var jobs = [
             SidebarJob(
-                id: "tags",
-                progress: model.tagFetchRunning
-                    ? .init(label: "Fetching YouTube tags", completed: model.tagFetchCompleted, total: model.tagFetchTotal) : nil,
-                note: model.tagFetchNote,
-                stop: .init(title: "Stop Fetch") { model.stopFetchingTags() },
-                start: .init(title: "Fetch YouTube Tags", isEnabled: canStart) { model.fetchTagsNow() }
-            ),
-            SidebarJob(
-                id: "comments",
-                progress: model.commentFetchRunning
-                    ? .init(label: "Fetching comments", completed: model.commentFetchCompleted, total: model.commentFetchTotal) : nil,
-                note: model.commentFetchNote,
-                stop: .init(title: "Stop Fetch") { model.stopFetchingComments() },
-                start: .init(title: "Fetch Comments", isEnabled: canStart) { model.fetchCommentsNow() }
-            ),
-            SidebarJob(
-                id: "thumbnails",
-                progress: model.thumbnailFetchRunning
-                    ? .init(label: "Fetching thumbnails", completed: model.thumbnailFetchCompleted, total: model.thumbnailFetchTotal) : nil,
-                note: model.thumbnailFetchNote,
-                stop: .init(title: "Stop Fetch") { model.stopFetchingThumbnails() },
-                start: .init(title: "Fetch Thumbnails", isEnabled: canStart) { model.fetchThumbnailsNow() }
+                id: "youtube",
+                progress: model.youTube.running
+                    ? .init(label: "Server asking YouTube", completed: model.youTube.completed, total: model.youTube.total) : nil,
+                note: model.youTube.note.map { JobNote(text: $0, needsAttention: model.youTube.needsAttention) },
+                stop: .init(title: "Stop Fetch") { model.stopFetchingFromYouTube() },
+                start: .init(title: "Fetch from YouTube", isEnabled: canStart) { model.fetchFromYouTubeNow() }
             ),
             SidebarJob(
                 id: "frames",

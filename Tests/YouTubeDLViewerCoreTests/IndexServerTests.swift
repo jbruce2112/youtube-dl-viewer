@@ -285,11 +285,9 @@ final class IndexServerTests: XCTestCase {
         }
         XCTAssertEqual(summary?.videosFound, 4)
 
-        let queued = try await client.thumbnailFetchQueue()
-        XCTAssertEqual(Set(queued.pending.map(\.videoID)), ["aaaaaaaaaaa", "bbbbbbbbbbb", "ccccccccccc"])
-        XCTAssertTrue(queued.ready.isEmpty)
+        let listed = try await client.list(matching: "", scope: .all)
         func id(_ videoID: String) throws -> Int64 {
-            try XCTUnwrap(queued.pending.first { $0.videoID == videoID }?.id)
+            try XCTUnwrap(listed.first { $0.videoID == videoID }?.id)
         }
         let uploadID = try id("aaaaaaaaaaa")
         let missID = try id("bbbbbbbbbbb")
@@ -316,14 +314,10 @@ final class IndexServerTests: XCTestCase {
         } catch {
             XCTAssertTrue(error.localizedDescription.contains("JPEG"))
         }
-        let stillQueued = try await client.thumbnailFetchQueue()
-        XCTAssertEqual(stillQueued.pending.map(\.videoID), ["bbbbbbbbbbb"])
         let recorded = try await client.recordThumbnailMiss(videoID: missID)
         XCTAssertTrue(recorded)
         let repeated = try await client.recordThumbnailMiss(videoID: missID)
         XCTAssertFalse(repeated)
-        let done = try await client.thumbnailFetchQueue()
-        XCTAssertTrue(done.pending.isEmpty)
         let revision = try await client.indexRevision()
         XCTAssertGreaterThan(revision.newestThumbnailFetch, 0)
 
@@ -389,8 +383,8 @@ final class IndexServerTests: XCTestCase {
             if try await !client.rescanStatus().running { break }
             try await Task.sleep(nanoseconds: 100_000_000)
         }
-        let queue = try await client.thumbnailFetchQueue()
-        let id = try XCTUnwrap(queue.pending.first { $0.videoID == "aaaaaaaaaaa" }?.id)
+        let listed = try await client.list(matching: "", scope: .all)
+        let id = try XCTUnwrap(listed.first { $0.videoID == "aaaaaaaaaaa" }?.id)
         let idle = try await client.frameSnapshotStatus(after: 0)
         XCTAssertFalse(idle.running)
         XCTAssertNil(idle.idleCaption)
@@ -473,11 +467,11 @@ final class IndexServerTests: XCTestCase {
             if try await !client.rescanStatus().running { break }
             try await Task.sleep(nanoseconds: 100_000_000)
         }
-        let queue = try await client.thumbnailFetchQueue()
-        XCTAssertEqual(queue.pending.count, 2)
-        let soundID = try XCTUnwrap(queue.pending.first { $0.videoID == "ddddddddddd" }?.id)
-        for target in queue.pending {
-            _ = try await client.recordThumbnailMiss(videoID: target.id)
+        let listed = try await client.list(matching: "", scope: .all)
+        XCTAssertEqual(listed.count, 2)
+        let soundID = try XCTUnwrap(listed.first { $0.videoID == "ddddddddddd" }?.id)
+        for row in listed {
+            _ = try await client.recordThumbnailMiss(videoID: row.id)
         }
         var status = try await client.frameSnapshotStatus(after: 0)
         for _ in 0..<200 where status.running {

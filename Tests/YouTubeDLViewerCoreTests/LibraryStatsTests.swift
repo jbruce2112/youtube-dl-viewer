@@ -230,7 +230,7 @@ final class LibraryStatsTests: XCTestCase {
         try await store.saveAvailability(youtubeID: "aaaaaaaaaaa", gone: false, at: now)
         let first = try await store.availabilityQueue(now: now)
         XCTAssertEqual(first.map(\.videoID), ["ccccccccccc"])
-        let later = try await store.availabilityQueue(now: now.addingTimeInterval(31 * 24 * 60 * 60))
+        let later = try await store.availabilityQueue(now: now.addingTimeInterval(91 * 24 * 60 * 60))
         XCTAssertEqual(later.map(\.videoID), ["ccccccccccc", "aaaaaaaaaaa"])
     }
 
@@ -324,8 +324,6 @@ final class LibraryStatsTests: XCTestCase {
         XCTAssertGreaterThan(stats.volumeBytes ?? 0, stats.freeBytes ?? 0)
         XCTAssertNotNil(stats.lastScan)
 
-        let queue = try await client.availabilityQueue()
-        XCTAssertEqual(queue.count, 2)
         try await client.saveAvailability(youtubeID: "aaaaaaaaaaa", gone: true)
         let after = try await client.stats()
         XCTAssertEqual(after.gone.map(\.title), ["Good"])

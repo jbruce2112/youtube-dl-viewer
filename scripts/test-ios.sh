@@ -59,7 +59,7 @@ RULES='(version 1)
     elif [[ -z "$pid" ]]; then
       env -u XAI_API_KEY \
         INDEX_CONFIG="$WORK/index-server.json" INDEX_DATA_ROOT="$WORK/data" INDEX_ARCHIVES="$ARCHIVE" \
-        INDEX_LISTEN_HOST=127.0.0.1 INDEX_LISTEN_PORT="$PORT" INDEX_TOKEN="$TOKEN" \
+        INDEX_LISTEN_HOST=127.0.0.1 INDEX_LISTEN_PORT="$PORT" INDEX_TOKEN="$TOKEN" INDEX_YTDLP=off \
         sandbox-exec -p "$RULES" "$SERVER" &
       pid=$!
     fi

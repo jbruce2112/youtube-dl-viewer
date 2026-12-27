@@ -851,13 +851,15 @@ public actor LibraryStore {
         return ThumbnailFetchQueue(pending: try pendingThumbnailTargets(), ready: ready)
     }
 
-    /// Rows whose YouTube id or page URL matches a key from `YouTubeTagLine.retryKey`.
+    /// Rows with no downloaded thumbnail whose YouTube id or page URL matches a key from `YouTubeTagLine.retryKey`.
     public func thumbnailFetchTargets(matchingKeys keys: Set<String>) throws -> [TagFetchTarget] {
         guard !keys.isEmpty else { return [] }
         let statement = try connection.prepare(
             """
             SELECT v.id, COALESCE(v.video_id, ''), COALESCE(v.webpage_url, '')
             FROM videos v
+            WHERE trim(COALESCE(v.thumbnail_path, '')) = ''
+               OR EXISTS (SELECT 1 FROM thumbnail_fetch f WHERE f.video_id = v.id AND f.found = 0)
             """
         )
         var targets: [TagFetchTarget] = []
