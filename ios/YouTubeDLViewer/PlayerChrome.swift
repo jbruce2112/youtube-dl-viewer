@@ -135,8 +135,8 @@ struct PlayerControls: View {
     @State private var scrubbing = false
 
     var body: some View {
-        let length = player.player.duration.map(LibraryPlayer.seconds) ?? 0
-        let position = LibraryPlayer.seconds(player.player.currentTime)
+        let length = player.shownLength ?? 0
+        let position = player.shownPosition
         VStack(alignment: .leading, spacing: 4) {
             HStack(spacing: 0) {
                 transportButton("gobackward.10", "Back 10 seconds") { player.skip(by: -10) }

@@ -61,6 +61,10 @@ final class LibraryPlayer {
 
     var isActive: Bool { videoID != nil }
 
+    /// Where the clock and slider are. A stream that broke off keeps its place, although the player itself reads zero.
+    var shownPosition: TimeInterval { interrupted ? lastPosition : Self.seconds(player.currentTime) }
+    var shownLength: TimeInterval? { interrupted ? lastLength : player.duration.map(Self.seconds) }
+
     func play(videoID: Int64, url: URL, path: String, resume: TimeInterval?) {
         capturePosition()
         loop?.cancel()
