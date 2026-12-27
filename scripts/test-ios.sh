@@ -23,7 +23,8 @@ fi
 
 ./scripts/make-sample-archive.sh "$ARCHIVE" >/dev/null
 RICK="$ARCHIVE/Never Gonna Give You Up [dQw4w9WgXcQ]"
-clip() { ffmpeg -nostdin -loglevel error -y -f lavfi -i testsrc2=size=640x360:rate=24 -f lavfi -i sine=frequency=440 "$@"; }
+# The sound track is silent, because the simulator plays through the Mac's speakers.
+clip() { ffmpeg -nostdin -loglevel error -y -f lavfi -i testsrc2=size=640x360:rate=24 -f lavfi -i anullsrc=r=48000:cl=stereo "$@"; }
 H264=(-c:v libx264 -preset ultrafast -pix_fmt yuv420p -c:a aac -movflags +faststart)
 clip -t 212 "${H264[@]}" "$RICK.mp4"
 clip -t 120 "${H264[@]}" "$ARCHIVE/Lecture Notes.mp4"
