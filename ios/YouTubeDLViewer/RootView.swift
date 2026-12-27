@@ -1,5 +1,4 @@
 import SwiftUI
-import UniformTypeIdentifiers
 
 struct RootView: View {
     @Bindable var model: LibraryModel
@@ -19,9 +18,6 @@ struct RootView: View {
             } else {
                 PhoneShell(model: model)
             }
-        }
-        .background {
-            FolderImporterPresenter(model: model)
         }
         .sheet(isPresented: $model.showSettings) {
             NavigationStack {
@@ -144,17 +140,6 @@ struct WelcomeView: View {
                          ? "A token is already saved. Leave the token blank to keep it."
                          : "The token stays on this iPhone. It is not written into the catalog.")
                 }
-                Section {
-                    Text(model.setupVideoURL?.path ?? model.setupFolderStatus ?? "Not chosen")
-                        .font(.callout)
-                        .foregroundStyle(model.setupVideoURL == nil ? .secondary : .primary)
-                        .textSelection(.enabled)
-                    Button("Choose Video Folder") { model.beginPick(.videos) }
-                } header: {
-                    Text("Videos On This iPhone")
-                } footer: {
-                    Text("Choose a folder only when the video files are on this iPhone. Playback from the share uses the address stored with the library.")
-                }
             }
             .navigationTitle("YouTube DL Viewer")
             .onAppear {
@@ -173,25 +158,6 @@ struct WelcomeView: View {
                 }
             }
         }
-    }
-}
-
-/// A fresh importer each time. SwiftUI's folder picker ignores a second request on the same modifier.
-private struct FolderImporterPresenter: View {
-    @Bindable var model: LibraryModel
-
-    var body: some View {
-        Color.clear
-            .fileImporter(
-                isPresented: Binding(
-                    get: { model.folderRequest != nil },
-                    set: { model.setFolderImporterPresented($0) }
-                ),
-                allowedContentTypes: [.folder],
-                allowsMultipleSelection: false,
-                onCompletion: model.completePick
-            )
-            .id(model.folderPickerID)
     }
 }
 

@@ -59,7 +59,7 @@ struct MiniPlayer: View {
                 model.selectedID = model.playingVideoID
             } label: {
                 HStack(spacing: 10) {
-                    PlayerSurface(player: model.player)
+                    PlayerSurface(model: model)
                         .frame(width: 96, height: 54)
                         .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
                     VStack(alignment: .leading, spacing: 2) {
@@ -95,8 +95,7 @@ struct MiniPlayer: View {
 
     private var miniStatus: String {
         if let playbackError = model.player.playbackError { return playbackError }
-        let whereFrom = model.player.playsFromShare ? " from the share" : ""
-        return model.player.player.isPlaybackRequestedActive ? "Playing\(whereFrom)" : "Paused"
+        return model.player.player.isPlaybackRequestedActive ? "Playing" : "Paused"
     }
 
     private var title: String {
@@ -111,11 +110,20 @@ struct MiniPlayer: View {
 }
 
 struct PlayerSurface: View {
-    var player: LibraryPlayer
+    var model: LibraryModel
 
     var body: some View {
-        VideoView(player.player)
+        VideoView(model.player.player)
             .background(.black)
+            .overlay {
+                if model.player.isPreparing, let id = model.player.videoID {
+                    VideoThumbnail(model: model, videoID: id, path: model.thumbnailPath(videoID: id), width: 860)
+                        .overlay { ProgressView().tint(.white) }
+                        .clipped()
+                }
+            }
+            .onAppear { model.player.surfaceAppeared() }
+            .onDisappear { model.player.surfaceDisappeared() }
     }
 }
 
@@ -138,12 +146,6 @@ struct PlayerControls: View {
                 ) { player.togglePaused() }
                 transportButton("goforward.10", "Forward 10 seconds") { player.skip(by: 10) }
                 Spacer(minLength: 8)
-                if player.playsFromShare {
-                    Text("Share")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(.secondary)
-                        .padding(.trailing, 8)
-                }
                 Text("\(Format.duration(scrubbing ? scrub : position)) / \(Format.duration(length > 0 ? length : nil))")
                     .font(.caption.monospacedDigit())
                     .foregroundStyle(.secondary)
@@ -190,7 +192,7 @@ struct FullPlayer: View {
         ZStack {
             Color.black.ignoresSafeArea()
             VStack(spacing: 12) {
-                PlayerSurface(player: model.player)
+                PlayerSurface(model: model)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                 PlayerControls(player: model.player, onClose: { model.stopPlayback() }, onExpand: nil)
                     .padding(.horizontal, 8)

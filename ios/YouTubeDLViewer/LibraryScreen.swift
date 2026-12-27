@@ -35,9 +35,7 @@ struct LibraryScreen: View {
                 ContentUnavailableView {
                     Label("No Videos Yet", systemImage: "film")
                 } description: {
-                    Text(model.folderMissing
-                         ? "The video folder isn't available."
-                         : "Rescan asks the index server to read the archive again.")
+                    Text("Rescan asks the index server to read the archive again.")
                 } actions: {
                     Button("Rescan") { model.rescan() }
                         .disabled(model.isScanning || !model.indexConnected)
@@ -215,7 +213,7 @@ private struct VideoCard: View {
         } label: {
             VStack(alignment: .leading, spacing: 8) {
                 ZStack(alignment: .bottomLeading) {
-                    VideoThumbnail(url: model.thumbnailURL(storedPath: row.thumbnailPath), maxPixel: 360)
+                    VideoThumbnail(model: model, videoID: row.id, path: row.thumbnailPath)
                         .aspectRatio(16 / 9, contentMode: .fill)
                         .frame(maxWidth: .infinity)
                         .clipped()
@@ -319,7 +317,7 @@ private struct VideoRow: View {
             model.selectedID = row.id
         } label: {
             HStack(spacing: 12) {
-                VideoThumbnail(url: model.thumbnailURL(storedPath: row.thumbnailPath), maxPixel: 180)
+                VideoThumbnail(model: model, videoID: row.id, path: row.thumbnailPath, width: 112)
                     .frame(width: 112, height: 63)
                     .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
                 VStack(alignment: .leading, spacing: 3) {

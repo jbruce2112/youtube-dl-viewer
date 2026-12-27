@@ -46,117 +46,16 @@ final class LibraryPathTests: XCTestCase {
 }
 
 final class NetworkPlaybackTests: XCTestCase {
-    func testSMBURLAppendsTheRelativeFileAndDropsCredentials() {
-        let url = NetworkPlayback.url(
-            archiveRoot: "smb://john:secret@BIG-MAMA.local/media/videos/youtube-dl/",
-            relativePath: "Never Gonna Give You Up [dQw4w9WgXcQ].mp4"
-        )
-        XCTAssertEqual(url?.scheme, "smb")
-        XCTAssertEqual(url?.host, "BIG-MAMA.local")
-        XCTAssertNil(url?.user)
-        let text = url?.absoluteString ?? ""
-        XCTAssertFalse(text.contains("secret"))
-        XCTAssertFalse(text.contains("john"))
-        XCTAssertTrue(text.hasPrefix("smb://BIG-MAMA.local/media/videos/youtube-dl/"))
-        XCTAssertTrue(text.contains("Never%20Gonna%20Give%20You%20Up%20%5BdQw4w9WgXcQ%5D.mp4"))
+    func testMediaURLKeepsOneSlashBeforeTheRoute() {
+        for root in ["http://192.168.1.20:8765", "http://192.168.1.20:8765/"] {
+            XCTAssertEqual(
+                URL(string: root).flatMap { NetworkPlayback.mediaURL(baseURL: $0, ticket: "ABC") }?.absoluteString,
+                "http://192.168.1.20:8765/v1/media/ABC"
+            )
+        }
     }
 
-    func testCanonicalRoot() {
-        XCTAssertEqual(
-            NetworkPlayback.canonicalRoot("smb://server/share/folder/"),
-            "smb://server/share/folder"
-        )
-        XCTAssertEqual(
-            NetworkPlayback.canonicalRoot("smb://john:secret@server/share/folder/"),
-            "smb://server/share/folder"
-        )
-        XCTAssertNil(NetworkPlayback.canonicalRoot("https://server/share"))
-        XCTAssertNil(NetworkPlayback.canonicalRoot("smb://"))
-    }
-
-    func testSMBURLJoinsDirectories() {
-        let url = NetworkPlayback.url(
-            archiveRoot: "smb://server/share/videos/youtube-dl",
-            relativePath: "Music/Live Show.mkv"
-        )
-        XCTAssertEqual(
-            url?.absoluteString,
-            "smb://server/share/videos/youtube-dl/Music/Live%20Show.mkv"
-        )
-    }
-
-    func testArchiveURLUsesTheSMBMountAndDropsTheAccount() {
-        let url = NetworkPlayback.archiveURL(
-            mountSource: "//john:secret@BIG-MAMA._smb._tcp.local/media",
-            mountPoint: "/Volumes/media",
-            archivePath: "/Volumes/media/videos/youtube-dl/"
-        )
-        XCTAssertEqual(url, "smb://BIG-MAMA._smb._tcp.local/media/videos/youtube-dl")
-        XCTAssertFalse(url?.contains("secret") ?? true)
-        XCTAssertFalse(url?.contains("john") ?? true)
-        XCTAssertNil(NetworkPlayback.archiveURL(
-            mountSource: "//host/share",
-            mountPoint: "/Volumes/other",
-            archivePath: "/Volumes/media/videos"
-        ))
-    }
-
-    func testServerChoicesKeepTheArchiveFolder() {
-        let archive = NetworkFolder.parse("smb://BIG-MAMA._smb._tcp.local/media/videos/youtube-dl")
-        XCTAssertEqual(archive?.server, "BIG-MAMA")
-        XCTAssertEqual(archive?.folder, "media/videos/youtube-dl")
-        let choices = NetworkFolder.choices(
-            archive: archive,
-            discoveredServers: ["BIG-MAMA", "Other"],
-            saved: nil
-        )
-        XCTAssertEqual(choices.map(\.server), ["BIG-MAMA", "Other"])
-        XCTAssertEqual(choices.map(\.folder), ["media/videos/youtube-dl", "media/videos/youtube-dl"])
-        XCTAssertEqual(choices[1].url, "smb://Other._smb._tcp.local/media/videos/youtube-dl")
-    }
-
-    func testCredentialOptionsStayOutOfTheURLAndKeepAColon() {
-        XCTAssertEqual(
-            NetworkPlayback.credentialOptions(username: " john ", password: "a:b\nc"),
-            [":smb-user=john", ":smb-pwd=a:bc"]
-        )
-        XCTAssertEqual(NetworkPlayback.credentialOptions(username: " ", password: "\n"), [])
-    }
-
-    func testPlaybackRootUsesTheCatalogWhenNothingIsSaved() {
-        XCTAssertEqual(
-            NetworkPlayback.playbackRoot(
-                saved: "smb://saved.local/share/folder/",
-                catalog: "smb://catalog.local/share/folder"
-            ),
-            "smb://saved.local/share/folder"
-        )
-        XCTAssertEqual(
-            NetworkPlayback.playbackRoot(saved: nil, catalog: "smb://catalog.local/share/folder/"),
-            "smb://catalog.local/share/folder"
-        )
-        XCTAssertEqual(
-            NetworkPlayback.playbackRoot(saved: "https://nope", catalog: "smb://catalog.local/share/folder"),
-            "smb://catalog.local/share/folder"
-        )
-        XCTAssertNil(NetworkPlayback.playbackRoot(saved: " ", catalog: nil))
-    }
-
-    func testPlaybackURLResolvesTheBonjourHost() {
-        let url = NetworkPlayback.playbackURL(
-            archiveRoot: "smb://BIG-MAMA._smb._tcp.local/media/videos/youtube-dl/",
-            relativePath: "Music/Live Show.mkv"
-        )
-        XCTAssertEqual(
-            url?.absoluteString,
-            "smb://BIG-MAMA.local/media/videos/youtube-dl/Music/Live%20Show.mkv"
-        )
-        XCTAssertEqual(
-            NetworkPlayback.playbackURL(archiveRoot: "smb://nas.local/share", relativePath: "A.mkv")?.host,
-            "nas.local"
-        )
-        XCTAssertEqual(NetworkPlayback.shareCachingOption, ":network-caching=300")
-        XCTAssertEqual(NetworkPlayback.sharePrefetchOption, ":prefetch-buffer-size=32768")
+    func testOnlyMP4FilesChangeTheDemuxer() {
         XCTAssertEqual(
             NetworkPlayback.httpDemuxOption(filePath: "/videos/Breaking Bad [seasons 1-5A].mp4"),
             ":demux=avformat"

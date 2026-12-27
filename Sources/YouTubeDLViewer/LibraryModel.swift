@@ -603,11 +603,7 @@ final class LibraryModel {
     }
 
     private static func mediaURL(ticket: String) -> URL? {
-        guard let base = IndexSettings.url() else { return nil }
-        let root = base.absoluteString.hasSuffix("/")
-            ? String(base.absoluteString.dropLast())
-            : base.absoluteString
-        return URL(string: root + "/v1/media/" + ticket)
+        IndexSettings.url().flatMap { NetworkPlayback.mediaURL(baseURL: $0, ticket: ticket) }
     }
 
     /// The first id is the most recently viewed.

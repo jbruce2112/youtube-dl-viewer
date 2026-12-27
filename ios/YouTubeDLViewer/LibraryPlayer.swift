@@ -3,7 +3,7 @@ import Observation
 import SwiftVLC
 import YouTubeDLViewerCore
 
-/// libVLC playback. Watch position is sampled from this player and stored by video id.
+/// libVLC playback of a video the index server streams. Watch position is sampled from this player and stored by video id.
 @MainActor
 @Observable
 final class LibraryPlayer {
@@ -23,71 +23,112 @@ final class LibraryPlayer {
     }()
 
     let player = Player(instance: LibraryPlayer.engine)
+    private(set) var videoID: Int64?
+    /// The file's path in the index. The stream's address does not say what kind of file it is.
     private(set) var path: String?
-    var onSample: ((String, WatchProgress) async -> Void)?
+    /// True from Play until the picture is at the right place. The thumbnail covers the start of the file until then.
+    private(set) var isPreparing = false
+    var onSample: ((Int64, WatchProgress) async -> Void)?
+    /// Asks for the same video again from this position, after its stream broke off.
+    var onContinue: ((Int64, TimeInterval) -> Void)?
     var onPlaybackError: ((String) -> Void)?
     var playbackError: String?
 
+    /// How long a resume may take before the video shows wherever it is.
+    private static let resumeLimit: TimeInterval = 10
+
+    private var pendingURL: URL?
+    /// Video views on screen. libVLC can drop the picture and keep only sound when it starts without one.
+    private var surfaces = 0
+    private var generation = 0
     private var pendingResume: TimeInterval?
-    private var didSeek = false
+    private var resumeDeadline = Date.distantFuture
     private var markedEnded = false
     private var reportedFailure = false
-    private var networkPlayback = false
-    private var shareNeedsLogin = false
+    /// The last place that was playing. The player's own clock can go back to zero once it stops.
+    private var lastPosition: TimeInterval = 0
+    private var lastLength: TimeInterval?
+    /// True after the stream broke off before the end, such as when the server restarts.
+    private var interrupted = false
+    /// Readings in a row that said the player stopped without reaching the end.
+    private var stoppedReadings = 0
+    private var hasPlayed = false
     private var lastRecord = Date.distantPast
     private var loop: Task<Void, Never>?
 
-    var isActive: Bool { path != nil }
-    var playsFromShare: Bool { networkPlayback }
+    var isActive: Bool { videoID != nil }
 
-    /// `progressPath` is the path stored in the index. An `smb://` address only has the path on the share, so watch progress uses `progressPath` when it is set.
-    func play(
-        url: URL,
-        resume: TimeInterval?,
-        progressPath: String? = nil,
-        smbUser: String? = nil,
-        smbPassword: String? = nil
-    ) throws {
+    func play(videoID: Int64, url: URL, path: String, resume: TimeInterval?) {
         capturePosition()
         loop?.cancel()
         loop = nil
-        path = progressPath ?? url.path
-        let resume = resume.flatMap { $0 >= WatchRules.minimumProgress ? $0 : nil }
-        pendingResume = resume
-        didSeek = resume == nil
+        generation += 1
+        self.videoID = videoID
+        self.path = path
+        pendingURL = url
+        pendingResume = resume.flatMap { $0 >= WatchRules.minimumProgress ? $0 : nil }
+        resumeDeadline = .distantFuture
+        isPreparing = true
         markedEnded = false
         reportedFailure = false
-        networkPlayback = url.scheme?.lowercased() == "smb"
-        let user = smbUser?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        let password = smbPassword?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        shareNeedsLogin = networkPlayback && user.isEmpty && password.isEmpty
+        lastPosition = pendingResume ?? 0
+        lastLength = nil
+        interrupted = false
+        stoppedReadings = 0
+        hasPlayed = false
         playbackError = nil
         lastRecord = .distantPast
-        do {
-            if networkPlayback {
-                let media = try Media(url: url)
-                let credentials = NetworkPlayback.credentialOptions(
-                    username: smbUser ?? "",
-                    password: smbPassword ?? ""
-                )
-                for option in credentials {
-                    media.addOption(option)
-                }
-                media.addOption(NetworkPlayback.shareCachingOption)
-                media.addOption(NetworkPlayback.sharePrefetchOption)
-                try player.play(media)
-            } else {
-                try player.play(url: url)
-            }
-        } catch {
-            path = nil
-            pendingResume = nil
-            networkPlayback = false
-            shareNeedsLogin = false
-            player.stop()
-            throw error
+        if surfaces > 0 {
+            commitPendingPlayback()
+            return
         }
-        startLoop()
+        let generation = generation
+        Task {
+            // The view reports in long before this. Without one, sound is better than nothing.
+            try? await Task.sleep(for: .seconds(1))
+            guard generation == self.generation else { return }
+            commitPendingPlayback()
+        }
+    }
+
+    func surfaceAppeared() {
+        surfaces += 1
+        guard pendingURL != nil else { return }
+        let generation = generation
+        Task {
+            // The view gets its size in the layout pass after it appears.
+            try? await Task.sleep(for: .milliseconds(50))
+            guard generation == self.generation else { return }
+            commitPendingPlayback()
+        }
+    }
+
+    func surfaceDisappeared() {
+        surfaces = max(0, surfaces - 1)
+    }
+
+    private func commitPendingPlayback() {
+        guard let url = pendingURL else { return }
+        pendingURL = nil
+        do {
+            let media = try Media(url: url)
+            media.addOption(NetworkPlayback.networkCachingOption)
+            if let path, let demux = NetworkPlayback.httpDemuxOption(filePath: path) {
+                media.addOption(demux)
+            }
+            try player.play(media)
+            startLoop()
+        } catch {
+            fail()
+        }
+    }
+
+    private func fail() {
+        reportedFailure = true
+        isPreparing = false
+        let message = "This video couldn't be played."
+        playbackError = message
+        onPlaybackError?(message)
     }
 
     func stop() {
@@ -99,11 +140,14 @@ final class LibraryPlayer {
     func tearDown() {
         loop?.cancel()
         loop = nil
+        generation += 1
         player.stop()
+        videoID = nil
         path = nil
+        pendingURL = nil
         pendingResume = nil
-        networkPlayback = false
-        shareNeedsLogin = false
+        isPreparing = false
+        interrupted = false
         playbackError = nil
     }
 
@@ -111,35 +155,58 @@ final class LibraryPlayer {
         capturePosition()
     }
 
-    func currentSample() -> (String, WatchProgress)? {
-        guard let path else { return nil }
-        let position = Self.seconds(player.currentTime)
-        let length = player.duration.map(Self.seconds)
+    func currentSample() -> (Int64, WatchProgress)? {
+        // Until the resume lands, the player reads the start of the file and the saved place is still right.
+        guard let videoID, pendingURL == nil, pendingResume == nil else { return nil }
+        let position: TimeInterval
+        let length: TimeInterval?
+        if interrupted {
+            position = lastPosition
+            length = lastLength
+        } else {
+            // A finished video is already stored as watched.
+            guard !player.didReachEnd else { return nil }
+            // A stopped player reads zero.
+            position = player.state == .stopped ? lastPosition : Self.seconds(player.currentTime)
+            length = player.duration.map(Self.seconds)
+        }
         guard let progress = WatchRules.record(position: position, duration: length) else { return nil }
-        return (path, progress)
+        return (videoID, progress)
     }
 
     private func capturePosition() {
-        guard let playing = path else { return }
-        let position = Self.seconds(player.currentTime)
-        let length = player.duration.map(Self.seconds)
-        guard let progress = WatchRules.record(position: position, duration: length) else { return }
+        guard let (playing, progress) = currentSample() else { return }
         let callback = onSample
         Task { await callback?(playing, progress) }
     }
 
     func togglePaused() {
+        if interrupted, let videoID {
+            onContinue?(videoID, lastPosition)
+            return
+        }
         player.togglePlayPause()
     }
 
     func seek(to seconds: TimeInterval) {
         guard seconds.isFinite, seconds >= 0 else { return }
+        if interrupted, let videoID {
+            onContinue?(videoID, seconds)
+            return
+        }
+        if pendingResume != nil {
+            // The resume has not landed yet, so it goes to the new place instead.
+            pendingResume = seconds
+            lastPosition = seconds
+            return
+        }
+        lastPosition = seconds
         try? player.seek(to: .seconds(seconds))
     }
 
     func skip(by seconds: TimeInterval) {
         guard seconds.isFinite, seconds != 0 else { return }
-        let position = Self.seconds(player.currentTime)
+        let position = interrupted || pendingResume != nil ? lastPosition : Self.seconds(player.currentTime)
         guard position.isFinite else { return }
         var target = position + seconds
         if target < 0 { target = 0 }
@@ -153,40 +220,93 @@ final class LibraryPlayer {
         loop?.cancel()
         loop = Task { [weak self] in
             while !Task.isCancelled {
-                try? await Task.sleep(for: .milliseconds(500))
+                // Looking often while the video opens makes the resume jump right away instead of after half a second.
+                let preparing = self?.isPreparing ?? false
+                try? await Task.sleep(for: .milliseconds(preparing ? 50 : 500))
+                guard !Task.isCancelled else { return }
                 await self?.tick()
             }
         }
     }
 
-    private func tick() async {
-        guard let path else { return }
-        let canSeek = player.state == .playing || player.state == .paused
-        if !didSeek, let resume = pendingResume, canSeek {
-            didSeek = true
-            try? player.seek(to: .seconds(resume))
-        }
-        if player.state == .error, !reportedFailure {
-            reportedFailure = true
-            let message = networkPlayback
-                ? (shareNeedsLogin
-                    ? "This video couldn't be played from the share. Add the username and password in Settings."
-                    : "This video couldn't be played from the share.")
-                : "This video couldn't be played."
-            playbackError = message
-            onPlaybackError?(message)
-        }
-        if player.didReachEnd, !markedEnded {
-            markedEnded = true
-            await onSample?(path, WatchRules.markWatched())
+    /// Jumps to the saved place once the player can. The picture stays covered until it gets there.
+    private func resumeIfReady() async {
+        guard let target = pendingResume else {
+            isPreparing = false
             return
         }
+        if resumeDeadline == .distantFuture { resumeDeadline = Date().addingTimeInterval(Self.resumeLimit) }
+        let generation = generation
+        if player.isSeekable, player.duration != nil {
+            let outcome = try? await player.requestSeek(to: .seconds(target)).outcome
+            guard generation == self.generation else { return }
+            // A seek during the wait asked for another place, which the next pass goes to.
+            if pendingResume != target { return }
+            if outcome == .settled || outcome == .inaccurate {
+                pendingResume = nil
+                isPreparing = false
+                return
+            }
+        }
+        if Date() >= resumeDeadline {
+            pendingResume = nil
+            isPreparing = false
+        }
+    }
+
+    private func tick() async {
+        guard let videoID else { return }
+        let generation = generation
+        if player.state == .playing || player.state == .paused {
+            hasPlayed = true
+            if isPreparing { await resumeIfReady() }
+            guard generation == self.generation, !Task.isCancelled else { return }
+            if !isPreparing {
+                let position = Self.seconds(player.currentTime)
+                if position > 0 { lastPosition = position }
+                if let length = player.duration.map(Self.seconds) { lastLength = length }
+            }
+        }
+        if player.state == .error, !reportedFailure {
+            if lastPosition >= WatchRules.minimumProgress, lastLength != nil {
+                reportedFailure = true
+                await noteInterruption(videoID)
+            } else {
+                fail()
+            }
+        }
+        if player.didReachEnd {
+            guard !markedEnded else { return }
+            markedEnded = true
+            if WatchRules.reachedEnd(position: lastPosition, duration: lastLength) {
+                await onSample?(videoID, WatchRules.markWatched())
+            } else {
+                await noteInterruption(videoID)
+            }
+            return
+        }
+        markedEnded = false
+        // When the server goes away, libVLC plays what it has buffered and then stops without an error or an end.
+        // The second reading rules out the moment between two videos. `stop()` ends this loop, so it is not seen here.
+        stoppedReadings = player.state == .stopped && hasPlayed ? stoppedReadings + 1 : 0
+        if stoppedReadings >= 2, !interrupted {
+            await noteInterruption(videoID)
+        }
+        guard !interrupted, stoppedReadings == 0, generation == self.generation else { return }
         guard Date().timeIntervalSince(lastRecord) >= 2 else { return }
         lastRecord = Date()
-        let position = Self.seconds(player.currentTime)
-        let length = player.duration.map(Self.seconds)
-        guard let progress = WatchRules.record(position: position, duration: length) else { return }
-        await onSample?(path, progress)
+        guard let (_, progress) = currentSample() else { return }
+        await onSample?(videoID, progress)
+    }
+
+    /// Playing it again needs a new address, because a restarted server does not know the old one.
+    private func noteInterruption(_ videoID: Int64) async {
+        interrupted = true
+        isPreparing = false
+        pendingResume = nil
+        playbackError = "Playback stopped before the end. Press Play to continue from here."
+        guard let progress = WatchRules.record(position: lastPosition, duration: lastLength) else { return }
+        await onSample?(videoID, progress)
     }
 
     static func seconds(_ duration: Duration) -> TimeInterval {

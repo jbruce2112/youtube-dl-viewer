@@ -55,7 +55,13 @@ The iOS app is in `ios/`. It needs iOS 27. Open `ios/YouTubeDLViewer.xcodeproj`,
 ./scripts/build-ios.sh
 ```
 
-The first screen asks for the index server address and token. When that server has more than one library, the next screen asks which one to open. A video folder is optional, and only for files that are already on the iPhone. Playback uses the same VLC engine, with a full-width player, a mini player, and full screen. The phone plays each video from the playback address stored with the library. Add the share username and password in Settings when that server asks for them. YouTube tag downloads and comment downloads stay on the Mac. The phone does not fetch or show comments. Subject grouping runs on the index server.
+The first screen asks for the index server address and token. When that server has more than one library, the next screen asks which one to open. Videos and thumbnails come from that server. Playback uses the same VLC engine, with a full-width player, a mini player, and full screen. If the server restarts during a video, Play continues from the same place. YouTube tag downloads and comment downloads stay on the Mac. The phone does not fetch or show comments. Subject grouping runs on the index server.
+
+To run the app's tests in the simulator, against a server and a sample archive made for the test (needs ffmpeg):
+
+```bash
+./scripts/test-ios.sh
+```
 
 To make a small archive for the server:
 
@@ -78,7 +84,7 @@ How to build and run it is in [windows/README.md](windows/README.md).
 
 ## Index server
 
-The Mac app, the Windows app, and the iPhone app talk to one server. That process is the only one that opens the database. The archive folder is set on the server, and the catalog stores that path. The Mac asks for each video by id and the server sends the bytes. The iPhone and Windows apps still open a file path; those will play from the server in a later change.
+The Mac app, the Windows app, and the iPhone app talk to one server. That process is the only one that opens the database. The archive folder is set on the server, and the catalog stores that path. The Mac and the iPhone ask for each video by id and the server sends the bytes. The Windows app still opens a file path; it will play from the server in a later change.
 
 The server has no library until `archives` names a folder. It does not open the index that already lives on the share. Leave that copy where it is until you decide to retire it. An old app that can still open the share file can replace it.
 

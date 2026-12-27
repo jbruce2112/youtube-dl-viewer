@@ -1,0 +1,46 @@
+#!/bin/bash
+# Runs the iPhone UI tests against a throwaway index server and sample archive. It does not touch a real library.
+# Needs ffmpeg, for clips and a thumbnail the app can really show.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+PORT="${TEST_INDEX_PORT:-8799}"
+TOKEN="ui-test-token"
+WORK="$(mktemp -d /tmp/ytv-ui-test.XXXXXX)"
+ARCHIVE="$WORK/youtube-dl-viewer-sample"
+SERVER_PID=""
+cleanup() {
+  [[ -n "$SERVER_PID" ]] && kill "$SERVER_PID" 2>/dev/null || true
+  rm -rf "$WORK"
+}
+trap cleanup EXIT
+
+command -v ffmpeg >/dev/null || { echo "Install ffmpeg first."; exit 1; }
+if curl -fsS "http://127.0.0.1:$PORT/v1/health" >/dev/null 2>&1; then
+  echo "Port $PORT is in use. Set TEST_INDEX_PORT to another one."
+  exit 1
+fi
+
+./scripts/make-sample-archive.sh "$ARCHIVE" >/dev/null
+RICK="$ARCHIVE/Never Gonna Give You Up [dQw4w9WgXcQ]"
+clip() { ffmpeg -nostdin -loglevel error -y -f lavfi -i testsrc2=size=640x360:rate=24 -f lavfi -i sine=frequency=440 -t 212 "$@"; }
+clip -c:v libx264 -preset ultrafast -pix_fmt yuv420p -c:a aac -movflags +faststart "$RICK.mp4"
+ffmpeg -nostdin -loglevel error -y -f lavfi -i testsrc2=size=1280x720 -frames:v 1 "$RICK.jpg"
+
+swift build --product YouTubeDLIndexServer
+env -u XAI_API_KEY \
+  INDEX_CONFIG="$WORK/index-server.json" INDEX_DATA_ROOT="$WORK/data" INDEX_ARCHIVES="$ARCHIVE" \
+  INDEX_LISTEN_HOST=127.0.0.1 INDEX_LISTEN_PORT="$PORT" INDEX_TOKEN="$TOKEN" \
+  "$(swift build --show-bin-path)/YouTubeDLIndexServer" &
+SERVER_PID=$!
+for _ in {1..50}; do
+  curl -fsS "http://127.0.0.1:$PORT/v1/health" >/dev/null 2>&1 && break
+  sleep 0.2
+done
+
+TEST_RUNNER_INDEX_URL="http://127.0.0.1:$PORT" TEST_RUNNER_INDEX_TOKEN="$TOKEN" xcodebuild \
+  -project ios/YouTubeDLViewer.xcodeproj \
+  -scheme YouTubeDLViewer \
+  -destination "${TEST_DESTINATION:-platform=iOS Simulator,name=iPhone 17,OS=27.3}" \
+  -derivedDataPath .derivedData/ios \
+  test "$@"

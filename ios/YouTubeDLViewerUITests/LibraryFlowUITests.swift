@@ -1,10 +1,8 @@
 import XCTest
 
-/// Drives the sample library: grid, detail, watch state, favorites, playback, search, and settings.
+/// Drives the sample library: grid, detail, watch state, favorites, playback, resume, search, and settings.
 ///
-/// Requires the archive from `scripts/make-sample-archive.sh` at `/tmp/youtube-dl-viewer-sample`,
-/// including a real mp4 for the Rick Astley file, and an index server that already has that folder.
-/// `--library` selects the video folder for this launch. The catalog comes from the index server.
+/// Run it with `scripts/test-ios.sh`, which starts an index server with a sample archive for the test.
 final class LibraryFlowUITests: XCTestCase {
     override func setUpWithError() throws {
         continueAfterFailure = false
@@ -12,9 +10,7 @@ final class LibraryFlowUITests: XCTestCase {
 
     @MainActor
     func testBrowseDetailPlaybackAndSearch() throws {
-        let app = XCUIApplication()
-        app.launchArguments = ["--library", "/tmp/youtube-dl-viewer-sample"]
-        app.launch()
+        let app = try launch()
 
         let favorites = app.buttons["favorites-filter"]
         if !favorites.waitForExistence(timeout: 10) {
@@ -119,6 +115,56 @@ final class LibraryFlowUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["Include subfolders"].waitForExistence(timeout: 3), app.debugDescription)
         attach(app, name: "07-settings")
         app.buttons["Done"].tap()
+    }
+
+    @MainActor
+    func testResumeStartsAtTheSavedPlace() throws {
+        let app = try launch()
+        let rick = app.buttons["Never Gonna Give You Up"]
+        XCTAssertTrue(rick.waitForExistence(timeout: 20), app.debugDescription)
+        rick.tap()
+        let fromStart = app.buttons["Play from Start"]
+        let play = app.buttons["Play"]
+        XCTAssertTrue(play.waitForExistence(timeout: 5) || fromStart.exists, app.debugDescription)
+        if fromStart.exists { fromStart.tap() } else { play.tap() }
+        XCTAssertTrue(waitForPosition(app, atLeast: 1), app.debugDescription)
+        for _ in 0..<4 { app.buttons["Forward 10 seconds"].tap() }
+        XCTAssertTrue(waitForPosition(app, atLeast: 40), app.debugDescription)
+        app.buttons["Close the player"].tap()
+
+        let resume = app.buttons["Resume"]
+        XCTAssertTrue(resume.waitForExistence(timeout: 5), app.debugDescription)
+        resume.tap()
+        XCTAssertTrue(waitForPosition(app, atLeast: 38), app.debugDescription)
+        attach(app, name: "08-resumed")
+    }
+
+    @MainActor
+    private func launch() throws -> XCUIApplication {
+        let environment = ProcessInfo.processInfo.environment
+        guard let url = environment["INDEX_URL"], let token = environment["INDEX_TOKEN"] else {
+            throw XCTSkip("Run scripts/test-ios.sh, which starts the index server this test needs.")
+        }
+        let app = XCUIApplication()
+        // Launch arguments win over saved settings and are not saved themselves.
+        app.launchArguments = ["-indexServerURL", url, "-indexServerToken", token]
+        app.launch()
+        return app
+    }
+
+    /// Reads the "0:41 / 3:32" label under the video.
+    @MainActor
+    private func waitForPosition(_ app: XCUIApplication, atLeast seconds: Int) -> Bool {
+        let label = app.staticTexts.matching(NSPredicate(format: "label MATCHES %@", "[0-9:]+ / [0-9:]+")).firstMatch
+        let deadline = Date().addingTimeInterval(15)
+        while Date() < deadline {
+            if label.exists, let position = label.label.components(separatedBy: " / ").first {
+                let value = position.split(separator: ":").reduce(0) { $0 * 60 + (Int($1) ?? 0) }
+                if value >= seconds { return true }
+            }
+            RunLoop.current.run(until: Date().addingTimeInterval(0.25))
+        }
+        return false
     }
 
     @MainActor
