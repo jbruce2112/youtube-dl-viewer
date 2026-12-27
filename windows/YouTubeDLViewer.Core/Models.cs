@@ -34,7 +34,8 @@ public sealed record IndexRevision(
     double NewestAssignment,
     double NewestTagFetch,
     double NewestCommentFetch = 0,
-    int CommentCount = 0)
+    int CommentCount = 0,
+    double NewestThumbnailFetch = 0)
 {
     /// <summary>Stable across launches. Clients store it where they used to store the database file size.</summary>
     public long Stamp
@@ -59,6 +60,7 @@ public sealed record IndexRevision(
             Mix(BitConverter.DoubleToUInt64Bits(NewestTagFetch));
             Mix(BitConverter.DoubleToUInt64Bits(NewestCommentFetch));
             Mix((ulong)CommentCount);
+            Mix(BitConverter.DoubleToUInt64Bits(NewestThumbnailFetch));
             return unchecked((long)hash);
         }
     }
@@ -79,6 +81,7 @@ public sealed class ScanSession
 
 public sealed record DetailSubject(string Tag, string Name);
 
+/// <summary>One video. The server leaves out what it does not know, so those members are not required.</summary>
 public sealed record VideoDetail
 {
     public required long Id { get; init; }
@@ -97,21 +100,21 @@ public sealed record VideoDetail
 
     public required DateTime FileModified { get; init; }
 
-    public required double? Duration { get; init; }
+    public double? Duration { get; init; }
 
     public required string Uploader { get; init; }
 
     public required string Channel { get; init; }
 
-    public required string? UploadDate { get; init; }
+    public string? UploadDate { get; init; }
 
     public required string VideoDescription { get; init; }
 
-    public required string? VideoId { get; init; }
+    public string? VideoId { get; init; }
 
-    public required string? WebpageUrl { get; init; }
+    public string? WebpageUrl { get; init; }
 
-    public required string? Extractor { get; init; }
+    public string? Extractor { get; init; }
 
     public required IReadOnlyList<string> Tags { get; init; }
 
@@ -120,9 +123,9 @@ public sealed record VideoDetail
 
     public required string Playlist { get; init; }
 
-    public required long? ViewCount { get; init; }
+    public long? ViewCount { get; init; }
 
-    public required string? ThumbnailPath { get; init; }
+    public string? ThumbnailPath { get; init; }
 
     public required bool HasInfoJson { get; init; }
 

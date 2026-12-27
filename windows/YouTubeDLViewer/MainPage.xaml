@@ -9,12 +9,15 @@
             <StackPanel MaxWidth="640" HorizontalAlignment="Center" VerticalAlignment="Center" Spacing="12">
                 <TextBlock Text="YouTube DL Viewer" FontSize="28" FontWeight="SemiBold" />
                 <TextBlock TextWrapping="Wrap">
-                    Enter the index server address and token. The catalog lives there. Choose a video folder only when the files are on this PC.
+                    Enter the index server address and token. Videos play from the server.
                 </TextBlock>
                 <TextBlock Text="Index server" FontWeight="SemiBold" />
                 <TextBox x:Name="ServerUrlBox" PlaceholderText="http://server:8765" />
                 <PasswordBox x:Name="ServerTokenBox" PlaceholderText="Access token" />
-                <TextBlock Text="Video folder" FontWeight="SemiBold" />
+                <TextBlock Text="Video folder (optional)" FontWeight="SemiBold" />
+                <TextBlock TextWrapping="Wrap" Opacity="0.75">
+                    Only for File Explorer, external players and Copy File Path, when the files can also be opened from this PC.
+                </TextBlock>
                 <Grid ColumnSpacing="8">
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="*" />
@@ -26,7 +29,7 @@
                 <TextBlock x:Name="CatalogPrompt" Text="This server has more than one library. Choose one." TextWrapping="Wrap" Visibility="Collapsed" />
                 <ListView x:Name="CatalogList" SelectionChanged="CatalogList_SelectionChanged" MaxHeight="160" />
                 <TextBlock x:Name="OpenErrorText" Foreground="{ThemeResource SystemFillColorCriticalBrush}" TextWrapping="Wrap" />
-                <Button Content="Open library" Click="Open_Click" Style="{ThemeResource AccentButtonStyle}" HorizontalAlignment="Left" />
+                <Button x:Name="OpenButton" Content="Open library" Click="Open_Click" Style="{ThemeResource AccentButtonStyle}" HorizontalAlignment="Left" />
             </StackPanel>
         </Grid>
 
@@ -94,7 +97,7 @@
             </Border>
             <StackPanel Grid.Row="1">
                 <InfoBar x:Name="MissingBanner" IsOpen="False" Severity="Warning" IsClosable="False"
-                         Title="The archive folder isn't available. This list is the saved index." />
+                         Title="The video folder isn't available. Videos still play from the server." />
                 <InfoBar x:Name="ErrorBanner" IsOpen="False" Severity="Error" IsClosable="True" Closed="Error_Closed" />
             </StackPanel>
             <Grid Grid.Row="2">
@@ -200,7 +203,7 @@
                                         <local:AspectBox>
                                             <Border Background="Black" CornerRadius="8">
                                                 <Grid>
-                                                    <local:Poster MediaPath="{Binding ThumbnailPath}" />
+                                                    <local:Poster Thumbnail="{Binding Thumbnail}" />
                                                     <TextBlock Text="♥" Margin="8" HorizontalAlignment="Left" VerticalAlignment="Top"
                                                                Foreground="IndianRed" FontSize="18" Visibility="{Binding HeartVisibility}" />
                                                     <TextBlock Text="✓" Margin="8" HorizontalAlignment="Right" VerticalAlignment="Top"
@@ -285,6 +288,10 @@
                         <Setter Property="VerticalContentAlignment" Value="Center" />
                     </Style>
                 </Grid.Resources>
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto" />
+                    <RowDefinition Height="Auto" />
+                </Grid.RowDefinitions>
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="Auto" />
                     <ColumnDefinition Width="Auto" />
@@ -330,9 +337,10 @@
                         </Grid>
                     </Viewbox>
                 </Button>
+                <TextBlock x:Name="PlayerError" Grid.Row="1" Grid.ColumnSpan="8" Margin="4,6,4,0" Foreground="White"
+                           TextWrapping="Wrap" Visibility="Collapsed" />
                 <TextBlock x:Name="PlayerTime" Grid.Column="3" VerticalAlignment="Center" Foreground="White" />
-                <Slider x:Name="PlayerSlider" Grid.Column="4" Minimum="0" Maximum="1" VerticalAlignment="Center" ValueChanged="Slider_Changed"
-                        PointerPressed="Slider_Pressed" PointerReleased="Slider_Released" />
+                <Slider x:Name="PlayerSlider" Grid.Column="4" Minimum="0" Maximum="1" VerticalAlignment="Center" ValueChanged="Slider_Changed" />
                 <TextBlock x:Name="PlayerLength" Grid.Column="5" VerticalAlignment="Center" Foreground="White" />
                 <Button x:Name="PipButton" Grid.Column="6" Style="{StaticResource PlayerButton}" Click="Pip_Click"
                         AutomationProperties.Name="Picture in picture" ToolTipService.ToolTip="Picture in picture">

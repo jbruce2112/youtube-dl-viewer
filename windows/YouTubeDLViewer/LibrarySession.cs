@@ -1,32 +1,37 @@
-using System.Collections.ObjectModel;
 using System.ComponentModel;
-using System.Globalization;
-using System.Net.Sockets;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using Microsoft.UI.Dispatching;
-using Microsoft.UI.Xaml;
 using Windows.Storage.Pickers;
 
 namespace YouTubeDLViewer;
 
+/// <summary>
+/// The open library and what the window shows of it. Everything here runs on the window's thread.
+/// Requests to the server are awaited, and an answer that arrives after the library, the search or the selection
+/// has changed is dropped.
+/// </summary>
 public sealed partial class LibrarySession : INotifyPropertyChanged
 {
     private readonly AppSettings _settings;
-    private readonly DispatcherQueue _queue;
     private readonly InlinePlayer _player;
-    private readonly List<(string Path, WatchProgress Progress)> _pendingSamples = [];
-    private readonly Dictionary<string, WatchProgress> _lastNoted = new(StringComparer.OrdinalIgnoreCase);
-    private readonly object _watchSaveLock = new();
-    private readonly object _snapshotGate = new();
-    private (RemoteIndex Store, string DatabasePath, string Path, WatchProgress Progress)? _queuedWatch;
-    private Task? _watchSaveTask;
+    private readonly Dictionary<long, WatchProgress> _lastNoted = [];
+
+    /// <summary>Watch positions that the server does not have yet, the newest for each video.</summary>
+    private readonly Dictionary<long, WatchProgress> _unsavedWatch = [];
+    private Task? _watchSaving;
+    private Task _watchRequest = Task.CompletedTask;
     private RemoteIndex? _store;
-    private ScanSession? _scanSession;
+
+    /// <summary>Counts connections. An answer for an earlier library is dropped.</summary>
+    private int _library;
     private int _scanGeneration;
-    private CancellationTokenSource? _groupCancel;
-    private string? _appDataRoot;
-    private bool _appDataIsDefault = true;
+    private int _groupGeneration;
+    private int _detailGeneration;
+    private int _playRequest;
+    private bool _reloadWanted;
+    private Task? _reloading;
+    private bool _closed;
     private string? _databaseName;
     private string? _storedRoot;
     private string? _videoFolder;
@@ -48,12 +53,9 @@ public sealed partial class LibrarySession : INotifyPropertyChanged
     private DateTime? _lastScan;
     private VideoDetail? _detail;
     private bool _groupingRunning;
-    private bool _groupingQuiet;
-    private int _groupGeneration;
     private string? _groupingNote;
     private StartupSnapshot? _snapshot;
     private string? _databasePath;
-    private string? _playbackUrl;
     private bool _indexUnavailable;
     private readonly List<CommentArchiveEntry> _archived = [];
     private CommentArchiveEntry? _archivedComment;
@@ -63,15 +65,18 @@ public sealed partial class LibrarySession : INotifyPropertyChanged
 
     public LibrarySession(DispatcherQueue queue)
     {
-        _queue = queue;
         _settings = AppSettings.Load();
         _player = new InlinePlayer(queue);
         _player.Sampled += OnSampled;
+        _player.Continue += ContinuePlayback;
         _player.Changed += () =>
         {
-            ThumbnailImages.SetPaused(_player.IsActive);
+            if (_closed)
+            {
+                return;
+            }
+
             Raise(nameof(PlayerActive));
-            Raise(nameof(PlayingFromShare));
             Raise(nameof(PlaybackError));
             Raise(nameof(PlayerPaused));
             Raise(nameof(StatusLine));
@@ -84,12 +89,11 @@ public sealed partial class LibrarySession : INotifyPropertyChanged
         _recentOnly = _settings.RecentOnly;
         _favoritesOnly = _recentOnly ? false : _settings.FavoritesOnly;
         PlayerHeight = _settings.PlayerHeight is >= 180 and <= 2000 ? _settings.PlayerHeight : 360;
-        ApiKeyIsSet = false;
         PendingServerURL = _settings.IndexServerURL;
     }
 
-    public ObservableCollection<VideoItem> Rows { get; } = [];
-    public ObservableCollection<VideoCollection> Collections { get; } = [];
+    public RowList<VideoItem> Rows { get; } = [];
+    public IReadOnlyList<VideoCollection> Collections { get; private set; } = [];
     public List<long> Selection { get; } = [];
     public List<AppDataCatalog.Entry> CatalogChoices { get; } = [];
 
@@ -97,11 +101,12 @@ public sealed partial class LibrarySession : INotifyPropertyChanged
     public bool IncludeSubfolders { get; set; }
     public double PlayerHeight { get; set; }
     public string? PendingVideoFolder { get; private set; }
-    public string? PendingAppData { get; private set; }
     public string? PendingServerURL { get; set; }
     public string PendingToken { get; set; } = "";
-    public bool PendingUseDefault { get; private set; } = true;
     public AppDataCatalog.Entry? ChosenCatalog { get; set; }
+
+    /// <summary>Waiting for the server that was just entered.</summary>
+    public bool Connecting { get; private set; }
 
     public bool OpenVisible
     {
@@ -111,7 +116,7 @@ public sealed partial class LibrarySession : INotifyPropertyChanged
 
     public bool HasLibrary => _store != null || _indexUnavailable || _snapshot != null;
 
-    /// <summary>The shared index is open, so grouping and a rescan can write.</summary>
+    /// <summary>The server is connected, so grouping and a rescan can start.</summary>
     public bool CanUseIndex => _store != null;
 
     public IReadOnlyList<CommentArchiveEntry> ArchivedComments => _archived;
@@ -135,7 +140,7 @@ public sealed partial class LibrarySession : INotifyPropertyChanged
     }
 
     public string? VideoFolder => _videoFolder;
-    public string FolderTitle => string.IsNullOrEmpty(_videoFolder) ? "YouTube DL Viewer" : Path.GetFileName(_videoFolder.TrimEnd('\\', '/'));
+    public string FolderTitle => LibraryPath.FolderName(_storedRoot ?? "") is { Length: > 0 } name ? name : "YouTube DL Viewer";
     public string SearchText
     {
         get => _searchText;
@@ -234,17 +239,9 @@ public sealed partial class LibrarySession : INotifyPropertyChanged
         private set => Assign(ref _groupingNote, value);
     }
 
-    public bool ApiKeyIsSet { get; private set; }
-    public bool ServerKeyConfigured { get; private set; }
-    public bool ApiKeyFromEnvironment => false;
-    public string AppDataDisplay => string.IsNullOrWhiteSpace(_settings.IndexServerURL) ? "Not set" : _settings.IndexServerURL;
-    public bool AppDataIsDefault => _appDataIsDefault;
     public bool PlayerActive => _player.IsActive;
-    public bool PlayingFromShare => _player.FromShare;
     public string? PlaybackError => _player.PlaybackError;
     public bool PlayerPaused => _player.IsPaused;
-    public string SortLabel => _sort + (_sortDescending ? " ↓" : " ↑");
-    public bool ThumbnailsPaused => _player.IsActive;
 
     public string Subtitle
     {
@@ -257,7 +254,7 @@ public sealed partial class LibrarySession : INotifyPropertyChanged
 
             if (!HasLibrary)
             {
-                return "No archive chosen";
+                return Connecting ? "Connecting…" : "No archive chosen";
             }
 
             if (_libraryCount == 0)
@@ -295,11 +292,6 @@ public sealed partial class LibrarySession : INotifyPropertyChanged
                     return playbackError;
                 }
 
-                if (_player.FromShare)
-                {
-                    return _player.IsPaused ? "Paused from the share" : "Playing from the share";
-                }
-
                 return _player.IsPaused ? "Paused" : "Playing";
             }
 
@@ -330,7 +322,7 @@ public sealed partial class LibrarySession : INotifyPropertyChanged
                 return "Indexed " + scan.ToLocalTime().ToString("g");
             }
 
-            return _store == null && _snapshot == null ? "Choose a folder to begin" : "Not scanned yet";
+            return _store == null && _snapshot == null ? "Connect to the index server to begin" : "Not scanned yet";
         }
     }
 
@@ -362,61 +354,38 @@ public sealed partial class LibrarySession : INotifyPropertyChanged
 
     public void Startup()
     {
+        ForgetShareLogin();
         if (string.IsNullOrWhiteSpace(_settings.IndexServerURL) || string.IsNullOrWhiteSpace(_settings.IndexServerToken))
         {
             PrepareOpen(_settings.VideoFolder);
             return;
         }
 
+        OpenVisible = false;
         if (!string.IsNullOrEmpty(_settings.DatabaseName))
         {
-            var key = IndexDirectory.SnapshotKey(_settings.IndexServerURL, _settings.DatabaseName);
-            _databasePath = key;
-            var snapshot = StartupCache.Load(key);
-            if (snapshot != null)
+            _databaseName = _settings.DatabaseName;
+            _databasePath = IndexDirectory.SnapshotKey(_settings.IndexServerURL, _databaseName);
+            _storedRoot = _settings.StoredRoot;
+            UseVideoFolder(_settings.VideoFolder);
+            if (StartupCache.Load(_databasePath) is { } snapshot)
             {
-                _databaseName = _settings.DatabaseName;
-                _storedRoot = _settings.StoredRoot;
-                _videoFolder = _settings.VideoFolder;
-                _folderMissing = !string.IsNullOrEmpty(_videoFolder) && !Directory.Exists(_videoFolder);
-                OpenVisible = false;
-                ApplyStartupSnapshot(snapshot);
-                Announce();
+                ShowSnapshot(snapshot);
             }
         }
 
-        var url = _settings.IndexServerURL;
-        var token = _settings.IndexServerToken;
-        var database = _settings.DatabaseName;
-        var video = _settings.VideoFolder;
-        _ = Task.Run(() => Connect(url, token!, database, video, persist: false));
+        Connecting = _snapshot == null;
+        Announce();
+        Attempt(() => Connect(_settings.IndexServerURL, _settings.IndexServerToken, _settings.DatabaseName, _settings.VideoFolder, chosen: false));
     }
 
     public void PrepareOpen(string? videoFolder)
     {
         PendingVideoFolder = videoFolder;
-        PendingUseDefault = string.IsNullOrEmpty(_settings.AppDataRoot);
-        PendingAppData = _settings.AppDataRoot;
         ChosenCatalog = null;
         CatalogChoices.Clear();
         OpenError = null;
-        RefreshCatalogChoices();
         OpenVisible = true;
-        Announce();
-    }
-
-    public void SetPendingDefault(bool useDefault)
-    {
-        PendingUseDefault = useDefault;
-        RefreshCatalogChoices();
-        Announce();
-    }
-
-    public void SetPendingAppData(string path)
-    {
-        PendingAppData = path;
-        PendingUseDefault = false;
-        RefreshCatalogChoices();
         Announce();
     }
 
@@ -429,19 +398,7 @@ public sealed partial class LibrarySession : INotifyPropertyChanged
         }
 
         PendingVideoFolder = folder;
-        RefreshCatalogChoices();
         Announce();
-    }
-
-    public async Task PickAppData(IntPtr window)
-    {
-        var folder = await PickFolder(window);
-        if (folder == null)
-        {
-            return;
-        }
-
-        SetPendingAppData(folder);
     }
 
     public void ConfirmOpen()
@@ -463,16 +420,23 @@ public sealed partial class LibrarySession : INotifyPropertyChanged
             return;
         }
 
-        _settings.IndexServerURL = url;
-        _settings.IndexServerToken = token;
-        _settings.Save();
         PendingToken = "";
         OpenError = null;
+        Connecting = true;
         Announce();
-        var chosen = ChosenCatalog?.Database;
         var video = string.IsNullOrWhiteSpace(PendingVideoFolder) ? null : LibraryPath.Normalize(PendingVideoFolder);
-        _ = Task.Run(() => Connect(url, token, chosen ?? _settings.DatabaseName, video, persist: true));
+        // Another folder can mean another library, so the last one is not assumed.
+        var last = string.Equals(video, _settings.VideoFolder, StringComparison.OrdinalIgnoreCase) || video == null
+            ? _settings.DatabaseName
+            : null;
+        Attempt(() => Connect(url, token, ChosenCatalog?.Database ?? last, video, chosen: true));
     }
+
+    /// <summary>True when Save in Settings has to connect again.</summary>
+    public bool ServerChanged(string url, string token) =>
+        _store == null
+        || !string.IsNullOrWhiteSpace(token)
+        || !string.Equals(url.Trim(), _settings.IndexServerURL, StringComparison.Ordinal);
 
     public void ShowFavorites(bool on)
     {
@@ -513,8 +477,8 @@ public sealed partial class LibrarySession : INotifyPropertyChanged
         }
 
         PersistBrowsing();
-        Reload();
         Raise(nameof(CollectionName));
+        Reload();
     }
 
     public void ShowEntireLibrary()
@@ -544,109 +508,90 @@ public sealed partial class LibrarySession : INotifyPropertyChanged
         }
 
         ApplySort();
-        Raise(nameof(SortLabel));
         Changed?.Invoke();
     }
 
     public void Rescan()
     {
-        if (_store == null || _isScanning)
+        if (_store is { } store && !_isScanning)
         {
-            return;
+            Attempt(() => Scan(store));
         }
+    }
 
-        _scanGeneration++;
-        var generation = _scanGeneration;
-        _scanSession?.Cancel();
+    private async Task Scan(RemoteIndex store)
+    {
+        var generation = ++_scanGeneration;
+        var started = DateTime.UtcNow;
         IsScanning = true;
         _scanProgress = ScanProgress.Empty;
         Announce();
-        var started = DateTime.UtcNow;
-        var include = IncludeSubfolders;
-        var store = _store;
-        _ = Task.Run(() =>
+        try
         {
-            try
+            var status = await store.StartRescan(IncludeSubfolders);
+            while (generation == _scanGeneration && status.Running)
             {
-                store.StartRescan(include);
-                while (generation == _scanGeneration)
+                await Task.Delay(400);
+                status = await store.RescanStatus();
+                if (generation == _scanGeneration && status.Progress is { } progress)
                 {
-                    var status = store.RescanStatus();
-                    _queue.TryEnqueue(() =>
+                    _scanProgress = progress;
+                    Raise(nameof(StatusLine));
+                    Changed?.Invoke();
+                    if (progress.WroteRows)
                     {
-                        if (generation != _scanGeneration)
-                        {
-                            return;
-                        }
-
-                        if (status.Progress != null)
-                        {
-                            _scanProgress = status.Progress;
-                            Raise(nameof(StatusLine));
-                            if (status.Progress.WroteRows)
-                            {
-                                Reload();
-                            }
-                        }
-                    });
-                    if (!status.Running)
-                    {
-                        _queue.TryEnqueue(() =>
-                        {
-                            if (generation != _scanGeneration)
-                            {
-                                return;
-                            }
-
-                            if (!string.IsNullOrEmpty(status.Error))
-                            {
-                                IsScanning = false;
-                                ErrorMessage = status.Error;
-                                Announce();
-                                return;
-                            }
-
-                            FinishScan(generation, status.Summary ?? new ScanSummary(0, 0, 0, 0, 0, false, false), started);
-                        });
-                        return;
+                        Reload();
                     }
-
-                    Thread.Sleep(400);
                 }
             }
-            catch (Exception ex)
+
+            if (generation != _scanGeneration)
             {
-                _queue.TryEnqueue(() =>
-                {
-                    if (generation == _scanGeneration)
-                    {
-                        IsScanning = false;
-                        ErrorMessage = ex.Message;
-                        Announce();
-                    }
-                });
+                return;
             }
-        });
+
+            if (!string.IsNullOrEmpty(status.Error))
+            {
+                ErrorMessage = status.Error;
+            }
+            else if (status.Summary is { } summary)
+            {
+                _statusBanner = Banner(summary, started);
+            }
+
+            EndScan();
+            ThumbnailImages.Reset(store.Thumbnail);
+            await ReloadNow();
+            await RefreshCollections();
+            await CaptureSnapshot();
+            await LoadArchivedComments();
+            LoadDetail();
+            WatchGrouping(store, start: false);
+        }
+        finally
+        {
+            if (generation == _scanGeneration && _isScanning)
+            {
+                EndScan();
+            }
+        }
+    }
+
+    private void EndScan()
+    {
+        IsScanning = false;
+        _scanProgress = null;
+        Announce();
     }
 
     public void StopScan()
     {
-        _scanSession?.Cancel();
         _scanGeneration++;
-        IsScanning = false;
-        _scanProgress = null;
-        var store = _store;
-        _ = Task.Run(() =>
+        EndScan();
+        if (_store is { } store)
         {
-            try
-            {
-                store?.StopRescan();
-            }
-            catch (Exception)
-            {
-            }
-        });
-        Announce();
+            Attempt(store.StopRescan);
+        }
     }
 
     public void SelectOnly(long id)
@@ -710,116 +655,110 @@ public sealed partial class LibrarySession : INotifyPropertyChanged
         Changed?.Invoke();
     }
 
+    /// <summary>Asks the server for an address and plays it in this window. Of several videos, the first one plays.</summary>
     public async Task PlayAsync(IReadOnlyList<long> ids, bool fromStart)
     {
         ErrorMessage = null;
-        var item = Rows.FirstOrDefault(row => ids.Contains(row.Id));
-        if (item == null || _storedRoot == null)
+        if (Rows.FirstOrDefault(row => ids.Contains(row.Id)) is not { } item)
         {
             return;
         }
 
-        var resume = fromStart ? 0 : item.ResumePosition;
-        var local = _videoFolder == null
-            ? null
-            : LibraryPath.LocalPath(item.IndexedPath, _storedRoot, _videoFolder);
-        if (local != null && File.Exists(local))
+        if (await Stream(item.Id, fromStart ? 0 : item.ResumePosition))
         {
-            try
+            NoteViewed([item.Id]);
+        }
+    }
+
+    private void ContinuePlayback(long id, double position) => Attempt(() => Stream(id, position));
+
+    private async Task<bool> Stream(long id, double position)
+    {
+        if (_store is not { } store)
+        {
+            ErrorMessage = StoreError.ServerUnavailable().Message;
+            return false;
+        }
+
+        // The newest request wins, however long the server takes over each one.
+        var request = ++_playRequest;
+        try
+        {
+            var url = await store.PlaybackUrl(id);
+            if (request != _playRequest || _closed)
             {
-                _player.PlayFile(item.IndexedPath, local, resume);
-                NoteViewed(item.Id);
+                return false;
             }
-            catch (Exception)
+
+            _player.Play(id, url, position);
+            return true;
+        }
+        catch (StoreError ex)
+        {
+            if (request == _playRequest)
             {
-                ErrorMessage = "Couldn't play that video.";
+                ErrorMessage = ex.Message;
             }
 
-            return;
+            return false;
         }
+    }
 
-        var relative = LibraryPath.RelativePath(item.IndexedPath, _storedRoot);
-        var catalogUrl = CurrentPlaybackUrl();
-        var root = catalogUrl == null ? null : NetworkPlayback.PlaybackRoot(null, catalogUrl);
-        if (relative == null || root == null || NetworkPlayback.PlaybackUrl(root, relative) is not string mrl)
-        {
-            ErrorMessage = "That video isn't on this PC, and this library has no share address.";
-            return;
-        }
+    /// <summary>False when none of these files is on this PC, so the caller plays the video in this window.</summary>
+    public Task<bool> OpenExternal(IReadOnlyList<long> ids) => OpenFiles(ids, ShellActions.OpenExternalPlayer);
 
-        var resolved = await ResolveShare(mrl);
-        var (user, password) = CredentialsForOpenArchive();
-        var failure = string.IsNullOrEmpty(user) && string.IsNullOrEmpty(password)
-            ? "Add the share username and password in Settings."
-            : "The video could not be played from the share.";
-        var options = new List<string>();
-        if (user != null && password != null)
+    public Task<bool> OpenDefault(IReadOnlyList<long> ids) => OpenFiles(ids, ShellActions.OpenDefault);
+
+    public Task<bool> OpenWith(IntPtr window, IReadOnlyList<long> ids) =>
+        OpenFiles([.. ids.Take(1)], path => ShellActions.OpenWith(window, path));
+
+    private async Task<bool> OpenFiles(IReadOnlyList<long> ids, Action<string> open)
+    {
+        var paths = await LocalPaths(ids);
+        if (paths.Count == 0)
         {
-            options.AddRange(NetworkPlayback.CredentialOptions(user, password));
+            return false;
         }
 
         try
         {
-            _player.PlayShare(item.IndexedPath, resolved, options, resume, failure);
-            NoteViewed(item.Id);
+            foreach (var path in paths)
+            {
+                open(path);
+            }
+
+            NoteViewed(ids);
         }
-        catch (Exception)
+        catch (Exception ex) when (ex is Win32Exception or IOException or COMException)
         {
-            ErrorMessage = failure;
+            ErrorMessage = ex.Message;
         }
+
+        return true;
     }
 
-    public void OpenExternal(IReadOnlyList<long> ids)
+    public void Reveal(IReadOnlyList<long> ids) => Attempt(async () =>
     {
-        foreach (var path in LocalPaths(ids))
+        if ((await LocalPaths(ids)).FirstOrDefault() is { } path)
         {
-            ShellActions.OpenExternalPlayer(path);
+            ShellActions.Reveal(path);
         }
-
-        NoteViewed(ids);
-    }
-
-    public void OpenDefault(IReadOnlyList<long> ids)
-    {
-        foreach (var path in LocalPaths(ids))
-        {
-            ShellActions.OpenDefault(path);
-        }
-
-        NoteViewed(ids);
-    }
-
-    public void OpenWith(IntPtr window, IReadOnlyList<long> ids)
-    {
-        var path = LocalPaths(ids).FirstOrDefault();
-        if (path == null)
+        else
         {
             ErrorMessage = "That file isn't on this PC.";
-            return;
         }
-
-        ShellActions.OpenWith(window, path);
-        NoteViewed(ids);
-    }
-
-    public void Reveal(IReadOnlyList<long> ids)
-    {
-        var path = LocalPaths(ids).FirstOrDefault();
-        if (path == null)
-        {
-            ErrorMessage = "That file isn't on this PC.";
-            return;
-        }
-
-        ShellActions.Reveal(path);
-    }
+    });
 
     public void OpenSource(IReadOnlyList<long> ids)
     {
         var url = Rows.FirstOrDefault(row => ids.Contains(row.Id))?.WebpageUrl;
         if (!string.IsNullOrWhiteSpace(url))
         {
-            ShellActions.OpenLink(url);
+            Attempt(() =>
+            {
+                ShellActions.OpenLink(url);
+                return Task.CompletedTask;
+            });
         }
     }
 
@@ -832,87 +771,92 @@ public sealed partial class LibrarySession : INotifyPropertyChanged
         }
     }
 
-    public void CopyPaths(IReadOnlyList<long> ids)
+    public void CopyPaths(IReadOnlyList<long> ids) => Attempt(async () =>
     {
-        var paths = LocalPaths(ids);
+        var paths = await LocalPaths(ids);
         if (paths.Count > 0)
         {
             ShellActions.CopyText(string.Join(Environment.NewLine, paths));
         }
-    }
+        else
+        {
+            ErrorMessage = "That file isn't on this PC.";
+        }
+    });
 
     public void Mark(IReadOnlyList<long> ids, bool watched)
     {
-        if (_store == null)
-        {
-            return;
-        }
-
         var progress = watched ? WatchRules.MarkWatched() : WatchRules.MarkUnwatched();
-        foreach (var id in ids)
-        {
-            _store.SetWatch(id, progress);
-            var item = Rows.FirstOrDefault(row => row.Id == id);
-            if (item != null)
+        Change(
+            ids,
+            async (store, id) =>
             {
-                _lastNoted[LibraryPath.Normalize(item.IndexedPath)] = progress;
+                // A position that is still waiting to be saved is older than this.
+                _unsavedWatch.Remove(id);
+                await store.SetWatch(id, progress);
+                _lastNoted[id] = progress;
+            },
+            item => item.ApplyWatch(progress.Status, progress.Position, item.IsFavorite));
+    }
+
+    public void SetFavorite(IReadOnlyList<long> ids, bool favorite) => Change(
+        ids,
+        (store, id) => store.SetFavorite(id, favorite),
+        item => item.ApplyWatch(item.WatchStatus, item.WatchPosition, favorite));
+
+    /// <summary>Stores a change on the server, shows it, and then reads the list again for the counts and the filters.</summary>
+    private void Change(IReadOnlyList<long> ids, Func<RemoteIndex, long, Task> write, Action<VideoItem> show)
+    {
+        if (_store is not { } store)
+        {
+            ErrorMessage = StoreError.ServerUnavailable().Message;
+            return;
+        }
+
+        var library = _library;
+        Attempt(async () =>
+        {
+            try
+            {
+                foreach (var id in ids)
+                {
+                    await write(store, id);
+                    if (library != _library)
+                    {
+                        return;
+                    }
+
+                    if (Rows.FirstOrDefault(row => row.Id == id) is { } item)
+                    {
+                        show(item);
+                    }
+                }
             }
-        }
-
-        CaptureSnapshot();
-        Reload();
-        LoadDetail();
+            finally
+            {
+                if (library == _library)
+                {
+                    Reload();
+                    LoadDetail();
+                }
+            }
+        });
     }
 
-    public void SetFavorite(IReadOnlyList<long> ids, bool favorite)
+    private void ForgetShareLogin()
     {
-        if (_store == null)
+        if (_settings.SmbUser is not { } user)
         {
             return;
         }
 
-        foreach (var id in ids)
-        {
-            _store.SetFavorite(id, favorite);
-        }
-
-        CaptureSnapshot();
-        Reload();
-        LoadDetail();
-    }
-
-    public void SaveShare(string username, string? password)
-    {
-        if (_storedRoot == null)
-        {
-            ErrorMessage = "Open a library before saving a share login.";
-            return;
-        }
-
-        var user = username.Trim();
-        if (user.Length == 0)
-        {
-            return;
-        }
-
-        SecretStore.SaveSmbPassword(user, password);
-        _settings.SmbUser = user;
-        _settings.SmbArchive = _storedRoot;
-        _settings.Save();
-    }
-
-    public void ClearShare()
-    {
-        SecretStore.ClearSmb(_settings.SmbUser);
         _settings.SmbUser = null;
-        _settings.SmbArchive = null;
         _settings.Save();
+        if (user.Trim().Length > 0)
+        {
+            _ = Task.Run(() => SecretStore.ClearSmb(user));
+        }
     }
-
-    public string SmbUser =>
-        _storedRoot != null && string.Equals(_settings.SmbArchive, _storedRoot, StringComparison.OrdinalIgnoreCase)
-            ? _settings.SmbUser ?? ""
-            : "";
 
     public void SaveIncludeSubfolders()
     {
@@ -937,80 +881,48 @@ public sealed partial class LibrarySession : INotifyPropertyChanged
         _settings.Save();
     }
 
-    public Task SwitchAppDataAsync(string? folder, bool useDefault)
-    {
-        _ = folder;
-        _ = useDefault;
-        ErrorMessage = "The catalog lives on the index server. Set that server in Settings.";
-        return Task.CompletedTask;
-    }
-
-    public void RevealAppData()
-    {
-    }
-
-    public Task ChangeAppDataAsync(IntPtr window)
-    {
-        _ = window;
-        return SwitchAppDataAsync(null, false);
-    }
-
-    public Task UseLocalAppDataAsync() => SwitchAppDataAsync(null, true);
-
     public void GroupNow()
     {
-        if (_store == null)
+        if (_store is not { } store)
         {
             ErrorMessage = "Connect to the index server before grouping.";
             return;
         }
 
-        if (_groupingRunning || _isScanning)
+        if (!_groupingRunning && !_isScanning)
         {
-            return;
+            WatchGrouping(store, start: true);
         }
-
-        StartGrouping(announce: true, only: null);
     }
 
     public void StopGrouping()
     {
-        _groupCancel?.Cancel();
-        Interlocked.Increment(ref _groupGeneration);
-        _groupingQuiet = false;
+        _groupGeneration++;
         GroupingRunning = false;
         GroupingNote = "Grouping stopped. Subjects already saved stay on the index server.";
-        var store = _store;
-        _ = Task.Run(() =>
+        Changed?.Invoke();
+        if (_store is { } store)
         {
-            try
-            {
-                store?.StopGrouping();
-            }
-            catch (Exception)
-            {
-            }
-        });
+            Attempt(store.StopGrouping);
+        }
     }
 
+    /// <summary>The app is closing. The last position and the startup list are written before this returns, but it does not wait long.</summary>
     public void Shutdown()
     {
-        _scanSession?.Cancel();
-        _groupCancel?.Cancel();
-        _player.Stop();
-        FlushSamples();
-        FinishWatchPersist();
-        lock (_snapshotGate)
+        if (_closed)
         {
-            if (_snapshot != null && _databasePath != null && _store != null)
-            {
-                StartupCache.Save(_snapshot, _databasePath);
-            }
+            return;
         }
 
-        _store?.Close();
+        _closed = true;
+        _player.Close(TimeSpan.FromSeconds(2));
+        FinishWatchSaves(TimeSpan.FromSeconds(3));
+        FinishSnapshotSave(TimeSpan.FromSeconds(3));
+        _library++;
+        _scanGeneration++;
+        _groupGeneration++;
         _store = null;
-        _player.Dispose();
         SavePlayerHeight();
     }
 
@@ -1020,7 +932,7 @@ public sealed partial class LibrarySession : INotifyPropertyChanged
         {
             if (!HasLibrary)
             {
-                return "Choose your archive";
+                return Connecting ? "Connecting to the index server…" : "Choose your archive";
             }
 
             if (_isScanning)
@@ -1058,7 +970,7 @@ public sealed partial class LibrarySession : INotifyPropertyChanged
         {
             if (!HasLibrary)
             {
-                return "Enter the index server address and token. Choose a video folder only when the files are on this PC.";
+                return "Enter the index server address and token. Videos play from the server.";
             }
 
             if (_recentOnly && _searchText.Trim().Length == 0 && _watchFilter == WatchFilter.All && _collectionTag == null)
@@ -1082,72 +994,145 @@ public sealed partial class LibrarySession : INotifyPropertyChanged
 
     public bool ShowRows => Rows.Count > 0;
 
-    private void FinishScan(int generation, ScanSummary summary, DateTime started)
+    private static string Banner(ScanSummary summary, DateTime started)
     {
-        if (generation != _scanGeneration)
-        {
-            return;
-        }
-
-        IsScanning = false;
-        _scanProgress = null;
         var elapsed = DisplayFormat.Elapsed((DateTime.UtcNow - started).TotalSeconds);
-        _statusBanner = summary.Cancelled
+        return summary.Cancelled
             ? $"Scan stopped · {DisplayFormat.Decimal(summary.Updated)} updated"
             : summary.IoErrors > 0
                 ? $"Scan finished in {elapsed} with errors · {DisplayFormat.Decimal(summary.Updated)} updated. Missing files were left in the index."
                 : $"Scan finished in {elapsed} · {DisplayFormat.Decimal(summary.Updated)} updated · {DisplayFormat.Decimal(summary.Removed)} removed";
-        Reload();
-        RefreshCollections();
-        CaptureSnapshot();
-        LoadDetail();
-        FlushSamples();
-        ScheduleGroupingRetry();
+    }
+
+    private void Reload() => Attempt(ReloadNow);
+
+    /// <summary>
+    /// Reads the list again. Letters typed in quick succession become one request, and only one runs at a time.
+    /// The task ends once the list on screen is the one that was asked for last.
+    /// </summary>
+    private Task ReloadNow()
+    {
+        if (_store == null)
+        {
+            ShowOfflineRows();
+            return Task.CompletedTask;
+        }
+
+        _reloadWanted = true;
+        return _reloading ??= RunReloads();
+    }
+
+    private async Task RunReloads()
+    {
+        try
+        {
+            while (_reloadWanted)
+            {
+                _reloadWanted = false;
+                await Task.Delay(80);
+                if (!_reloadWanted)
+                {
+                    await ReadList();
+                }
+            }
+        }
+        finally
+        {
+            _reloading = null;
+        }
+    }
+
+    private async Task ReadList()
+    {
+        if (_store is not { } store)
+        {
+            return;
+        }
+
+        var library = _library;
+        var asked = (_searchText, _searchScope, _watchFilter, _collectionTag, _favoritesOnly, _recentOnly);
+        IndexLibraryInfo info;
+        IReadOnlyList<VideoListRow> listed;
+        try
+        {
+            info = await store.Info();
+            listed = await store.List(_searchText, _searchScope, _watchFilter, _collectionTag, _favoritesOnly, _recentOnly);
+        }
+        catch (StoreError ex)
+        {
+            if (library == _library)
+            {
+                ErrorMessage = ex.Message;
+            }
+
+            return;
+        }
+
+        if (library != _library)
+        {
+            return;
+        }
+
+        if (asked != (_searchText, _searchScope, _watchFilter, _collectionTag, _favoritesOnly, _recentOnly))
+        {
+            _reloadWanted = true;
+            return;
+        }
+
+        ShowCounts(info.Revision, info.Scan);
+        ShowRowsOf(listed);
         Announce();
     }
 
-    private void Reload()
+    private void ShowCounts(IndexRevision revision, ScanInfo scan)
     {
-        if (SnapshotIsCurrent())
+        _libraryCount = revision.VideoCount;
+        _favoriteCount = revision.FavoriteCount;
+        _recentCount = revision.RecentCount;
+        _lastScan = scan.FinishedAt;
+    }
+
+    /// <summary>Rows that did not change stay the same objects, so their thumbnails and the scroll position stay.</summary>
+    private void ShowRowsOf(IReadOnlyList<VideoListRow> listed)
+    {
+        var shown = new Dictionary<long, VideoItem>();
+        foreach (var item in Rows)
         {
-            ApplyStartupSnapshot(_snapshot!);
-            MarkSelection();
-            Announce();
-            return;
+            shown[item.Id] = item;
         }
 
-        if (_store == null)
+        var items = new List<VideoItem>(listed.Count);
+        foreach (var row in listed)
         {
-            if (_indexUnavailable && _snapshot != null && _snapshot.DisplayedRows(_watchFilter, _favoritesOnly, _recentOnly, Searching, _collectionTag) != null)
+            if (shown.TryGetValue(row.Id, out var item)
+                && item.Row with { WatchStatus = row.WatchStatus, WatchPosition = row.WatchPosition, IsFavorite = row.IsFavorite } == row)
             {
-                ApplyStartupSnapshot(_snapshot);
-                MarkSelection();
-                Announce();
-                return;
+                if (item.Row != row)
+                {
+                    item.ApplyWatch(row.WatchStatus, row.WatchPosition, row.IsFavorite);
+                }
+
+                items.Add(item);
             }
-
-            Rows.Clear();
-            Announce();
-            return;
+            else
+            {
+                items.Add(new VideoItem(row));
+            }
         }
 
-        try
+        HoldRows(() => Rows.Show(Sorted(items)));
+
+        // A search that hides the chosen video leaves its details open, as on the Mac.
+        if (!Searching)
         {
-            var listed = _store.List(_searchText, _searchScope, _watchFilter, _collectionTag, _favoritesOnly, _recentOnly);
-            _libraryCount = _store.Count();
-            _favoriteCount = _store.FavoriteCount();
-            _recentCount = _store.RecentCount();
-            var info = _store.ScanInfo();
-            _lastScan = info.FinishedAt;
-            ReplaceRows(listed);
-        }
-        catch (Exception ex)
-        {
-            ErrorMessage = ex.Message;
+            var valid = listed.Select(row => row.Id).ToHashSet();
+            if (Selection.RemoveAll(id => !valid.Contains(id)) > 0)
+            {
+                LoadDetail();
+            }
         }
 
         MarkSelection();
-        Announce();
     }
 
     private void MarkSelection()
@@ -1161,79 +1146,30 @@ public sealed partial class LibrarySession : INotifyPropertyChanged
 
     private bool ApplySort()
     {
-        if (_recentOnly)
-        {
-            return Reorder(Rows.OrderByDescending(row => row.ViewedAt).ThenBy(row => row.Id).ToList());
-        }
-
-        var sorted = _sort switch
-        {
-            SortColumn.Title => Order(Rows, row => row.Title, text: true),
-            SortColumn.Channel => Order(Rows, row => row.Channel, text: true),
-            SortColumn.Duration => Order(Rows, row => row.DurationSort, text: false),
-            SortColumn.Size => Order(Rows, row => row.SizeSort, text: false),
-            SortColumn.Progress => Order(Rows, row => row.ProgressSort, text: false),
-            _ => Order(Rows, row => row.DateSort, text: false),
-        };
-        return Reorder(sorted.ToList());
-    }
-
-    /// <summary>Same objects, new order. Clearing the list would drop the selection and rebuild the window.</summary>
-    private bool Reorder(List<VideoItem> sorted)
-    {
-        if (sorted.Count == Rows.Count)
-        {
-            var same = true;
-            for (var i = 0; i < sorted.Count; i++)
-            {
-                if (!ReferenceEquals(Rows[i], sorted[i]))
-                {
-                    same = false;
-                    break;
-                }
-            }
-
-            if (same)
-            {
-                return false;
-            }
-        }
-
         var changed = false;
-        HoldRows(() =>
-        {
-            var sameItems = sorted.Count == Rows.Count && sorted.All(Rows.Contains);
-            if (!sameItems)
-            {
-                Rows.Clear();
-                foreach (var row in sorted)
-                {
-                    Rows.Add(row);
-                }
-
-                changed = true;
-                return;
-            }
-
-            for (var target = 0; target < sorted.Count; target++)
-            {
-                if (ReferenceEquals(Rows[target], sorted[target]))
-                {
-                    continue;
-                }
-
-                var current = Rows.IndexOf(sorted[target]);
-                if (current >= 0)
-                {
-                    Rows.Move(current, target);
-                    changed = true;
-                }
-            }
-        });
+        HoldRows(() => changed = Rows.Show(Sorted(Rows)));
         return changed;
     }
 
-    private IEnumerable<VideoItem> Order<T>(IEnumerable<VideoItem> rows, Func<VideoItem, T> key, bool text)
+    private IReadOnlyList<VideoItem> Sorted(IReadOnlyList<VideoItem> rows)
+    {
+        if (_recentOnly)
+        {
+            return rows.OrderByDescending(row => row.ViewedAt).ThenBy(row => row.Id).ToList();
+        }
+
+        return _sort switch
+        {
+            SortColumn.Title => Order(rows, row => row.Title, text: true),
+            SortColumn.Channel => Order(rows, row => row.Channel, text: true),
+            SortColumn.Duration => Order(rows, row => row.DurationSort, text: false),
+            SortColumn.Size => Order(rows, row => row.SizeSort, text: false),
+            SortColumn.Progress => Order(rows, row => row.ProgressSort, text: false),
+            _ => Order(rows, row => row.DateSort, text: false),
+        };
+    }
+
+    private List<VideoItem> Order<T>(IReadOnlyList<VideoItem> rows, Func<VideoItem, T> key, bool text)
         where T : IComparable<T>
     {
         var list = rows.ToList();
@@ -1252,45 +1188,42 @@ public sealed partial class LibrarySession : INotifyPropertyChanged
         return list;
     }
 
-    private void RefreshCollections()
+    private async Task RefreshCollections()
     {
-        Collections.Clear();
-        if (_store == null)
+        if (_store is not { } store)
         {
             return;
         }
 
-        try
+        var library = _library;
+        await store.RefreshLocalTags();
+        var listed = await store.SubjectCollections();
+        if (library != _library)
         {
-            _store.RefreshLocalTags();
-            foreach (var collection in _store.SubjectCollections())
-            {
-                Collections.Add(collection);
-            }
-
-            if (_collectionTag != null && Collections.All(item => item.Tag != _collectionTag))
-            {
-                _collectionTag = null;
-                Reload();
-            }
+            return;
         }
-        catch (Exception ex)
+
+        Collections = listed;
+        if (_collectionTag != null && listed.All(item => item.Tag != _collectionTag))
         {
-            ErrorMessage = ex.Message;
+            _collectionTag = null;
+            Reload();
         }
 
         Raise(nameof(CollectionName));
+        Changed?.Invoke();
     }
 
+    /// <summary>Reads the chosen video again. The details on screen stay until the new ones arrive.</summary>
     private void LoadDetail()
     {
-        if (_store == null || Selection.Count != 1)
+        var generation = ++_detailGeneration;
+        if (_store is not { } store || Selection.Count != 1)
         {
             _detail = null;
             if (_archivedComment == null)
             {
-                DetailComments = [];
-                DetailCommentsFetched = false;
+                ShowComments(null);
             }
 
             Raise(nameof(Detail));
@@ -1298,121 +1231,113 @@ public sealed partial class LibrarySession : INotifyPropertyChanged
             return;
         }
 
-        try
+        var id = Selection[0];
+        Attempt(async () =>
         {
-            _detail = _store.Detail(Selection[0]);
-            LoadComments(_detail?.VideoId);
-        }
-        catch (Exception ex)
-        {
-            ErrorMessage = ex.Message;
-            _detail = null;
-            DetailComments = [];
-            DetailCommentsFetched = false;
-        }
+            try
+            {
+                var detail = await store.Detail(id);
+                if (generation != _detailGeneration)
+                {
+                    return;
+                }
 
-        Raise(nameof(Detail));
-        Changed?.Invoke();
+                if (_detail?.Id != id)
+                {
+                    ShowComments(null);
+                }
+
+                _detail = detail;
+                Raise(nameof(Detail));
+                Changed?.Invoke();
+                await LoadComments(store, detail?.VideoId, generation);
+            }
+            catch (StoreError) when (generation != _detailGeneration)
+            {
+            }
+        });
     }
 
-    private void NoteViewed(long id) => NoteViewed([id]);
-
+    /// <summary>The first id is the most recently viewed.</summary>
     private void NoteViewed(IReadOnlyList<long> ids)
     {
-        if (_store == null || ids.Count == 0)
+        if (_store is not { } store || ids.Count == 0)
         {
             return;
         }
 
-        var now = DateTime.UtcNow;
-        for (var i = 0; i < ids.Count; i++)
+        var library = _library;
+        Attempt(async () =>
         {
-            _store.RecordView(ids[i], now.AddSeconds(-i));
-        }
+            var now = DateTime.UtcNow;
+            // Stored oldest first, so each one is the newest view when it is recorded.
+            for (var i = ids.Count - 1; i >= 0; i--)
+            {
+                await store.RecordView(ids[i], now.AddSeconds(-i));
+            }
 
-        _recentCount = _store.RecentCount();
-        CaptureSnapshot();
-        if (_recentOnly)
-        {
-            Reload();
-        }
-        else
-        {
-            Raise(nameof(RecentCount));
-            Raise(nameof(Subtitle));
-        }
+            var info = await store.Info();
+            if (library != _library)
+            {
+                return;
+            }
+
+            ShowCounts(info.Revision, info.Scan);
+            Announce();
+            if (_recentOnly)
+            {
+                Reload();
+            }
+        });
     }
 
-    private void OnSampled(string path, WatchProgress progress)
+    private void OnSampled(long id, WatchProgress progress)
     {
-        if (_store == null)
+        if (_store == null
+            || (_lastNoted.TryGetValue(id, out var previous)
+                && previous.Status == progress.Status
+                && Math.Abs(previous.Position - progress.Position) < 5))
         {
             return;
         }
 
-        if (_isScanning)
-        {
-            _pendingSamples.Add((path, progress));
-            return;
-        }
-
-        ApplySample(path, progress);
-    }
-
-    private void FlushSamples()
-    {
-        foreach (var sample in _pendingSamples.ToArray())
-        {
-            ApplySample(sample.Path, sample.Progress);
-        }
-
-        _pendingSamples.Clear();
-    }
-
-    private void ApplySample(string path, WatchProgress progress)
-    {
-        if (_store == null || _databasePath == null)
+        _lastNoted[id] = progress;
+        SaveWatch(id, progress);
+        PatchSnapshot(id, progress);
+        if (_closed)
         {
             return;
         }
 
-        var normalized = LibraryPath.Normalize(path);
-        if (_lastNoted.TryGetValue(normalized, out var previous)
-            && previous.Status == progress.Status
-            && Math.Abs(previous.Position - progress.Position) < 5)
-        {
-            return;
-        }
-
-        _lastNoted[normalized] = progress;
-        QueueWatchPersist(_store, _databasePath, normalized, progress);
-        var item = Rows.FirstOrDefault(row => string.Equals(LibraryPath.Normalize(row.IndexedPath), normalized, StringComparison.OrdinalIgnoreCase));
-        if (item == null)
-        {
-            return;
-        }
-
-        var statusChanged = item.WatchStatus != progress.Status;
-        if (_detail?.Id == item.Id)
+        if (_detail?.Id == id)
         {
             _detail.WatchStatus = progress.Status;
             _detail.WatchPosition = progress.Position;
         }
 
-        if (!Matches(progress.Status))
+        if (Rows.FirstOrDefault(row => row.Id == id) is not { } item)
         {
-            Rows.Remove(item);
-            if (Selection.Contains(item.Id))
-            {
-                Selection.Remove(item.Id);
-            }
-
-            LoadDetail();
+            ProgressNoted?.Invoke();
             return;
         }
 
+        if (!Matches(progress.Status))
+        {
+            HoldRows(() => Rows.Remove(item));
+            if (Selection.Remove(id))
+            {
+                LoadDetail();
+            }
+
+            Announce();
+            return;
+        }
+
+        var statusChanged = item.WatchStatus != progress.Status;
         item.ApplyWatch(progress.Status, progress.Position, item.IsFavorite);
-        var reordered = ApplySort();
+
+        // The other columns do not change while a video plays.
+        var reordered = _sort == SortColumn.Progress && !_recentOnly && ApplySort();
         if (statusChanged || reordered)
         {
             Changed?.Invoke();
@@ -1422,91 +1347,74 @@ public sealed partial class LibrarySession : INotifyPropertyChanged
         ProgressNoted?.Invoke();
     }
 
-    /// <summary>
-    /// The shared index and the startup list live on the network. Writing them from the clock
-    /// would stop the window whenever the share is busy with playback.
-    /// </summary>
-    private void QueueWatchPersist(RemoteIndex store, string databasePath, string path, WatchProgress progress)
+    private void SaveWatch(long id, WatchProgress progress)
     {
-        lock (_watchSaveLock)
+        _unsavedWatch[id] = progress;
+        if (_store is { } store && !_closed && _watchSaving is not { IsCompleted: false })
         {
-            _queuedWatch = (store, databasePath, path, progress);
-            if (_watchSaveTask is { IsCompleted: false })
-            {
-                return;
-            }
-
-            _watchSaveTask = Task.Run(DrainWatchPersist);
+            _watchSaving = SaveWatches(store, _library);
         }
     }
 
-    private void DrainWatchPersist()
+    /// <summary>One request at a time, so an older position cannot arrive after a newer one.</summary>
+    private async Task SaveWatches(RemoteIndex store, int library)
     {
-        while (true)
-        {
-            (RemoteIndex Store, string DatabasePath, string Path, WatchProgress Progress) job;
-            lock (_watchSaveLock)
-            {
-                if (_queuedWatch == null)
-                {
-                    return;
-                }
-
-                job = _queuedWatch.Value;
-                _queuedWatch = null;
-            }
-
-            try
-            {
-                if (job.Store.SetWatch(job.Path, job.Progress))
-                {
-                    PatchStartupWatch(job.DatabasePath, job.Path, job.Progress);
-                }
-            }
-            catch (Exception)
-            {
-            }
-        }
-    }
-
-    private void FinishWatchPersist()
-    {
-        Task? running;
-        lock (_watchSaveLock)
-        {
-            running = _watchSaveTask;
-        }
-
         try
         {
-            running?.Wait();
+            while (library == _library && !_closed && _unsavedWatch.Count > 0)
+            {
+                var (id, progress) = _unsavedWatch.First();
+                var request = store.SetWatch(id, progress);
+                _watchRequest = request;
+                await request;
+                if (library == _library && _unsavedWatch.TryGetValue(id, out var newest) && newest == progress)
+                {
+                    _unsavedWatch.Remove(id);
+                }
+            }
         }
-        catch (Exception)
+        catch (StoreError ex)
         {
+            // Without a server the position is kept, and goes along with the next one. A refusal would only be repeated.
+            if (library == _library && !ex.IsServerUnavailable)
+            {
+                _unsavedWatch.Clear();
+            }
         }
+    }
 
-        (RemoteIndex Store, string DatabasePath, string Path, WatchProgress Progress)? leftover;
-        lock (_watchSaveLock)
-        {
-            leftover = _queuedWatch;
-            _queuedWatch = null;
-        }
-
-        if (leftover is not { } job)
+    /// <summary>Blocks, so it may only be used while the app closes. These requests do not need the window's thread.</summary>
+    private void FinishWatchSaves(TimeSpan limit)
+    {
+        if (_store is not { } store)
         {
             return;
         }
 
-        try
+        var running = _watchRequest;
+        var left = _unsavedWatch.ToList();
+        _unsavedWatch.Clear();
+        Task.Run(async () =>
         {
-            if (job.Store.SetWatch(job.Path, job.Progress))
+            try
             {
-                PatchStartupWatch(job.DatabasePath, job.Path, job.Progress);
+                await running.ConfigureAwait(false);
             }
-        }
-        catch (Exception)
-        {
-        }
+            catch (StoreError)
+            {
+            }
+
+            try
+            {
+                foreach (var (id, progress) in left)
+                {
+                    await store.SetWatch(id, progress).ConfigureAwait(false);
+                }
+            }
+            catch (StoreError)
+            {
+            }
+        }).Wait(limit);
     }
 
     private bool Matches(WatchStatus status) => _watchFilter switch
@@ -1517,175 +1425,54 @@ public sealed partial class LibrarySession : INotifyPropertyChanged
         _ => true,
     };
 
-    private void ReopenCurrent()
+    /// <summary>The files that are on this PC. A folder on a sleeping disk or a share can take seconds to answer.</summary>
+    private Task<List<string>> LocalPaths(IReadOnlyList<long> ids)
     {
-        if (string.IsNullOrWhiteSpace(_settings.IndexServerURL) || string.IsNullOrWhiteSpace(_settings.IndexServerToken))
+        if (_videoFolder is not { Length: > 0 } folder || _storedRoot is not { } root)
         {
-            return;
+            return Task.FromResult(new List<string>());
         }
 
-        var url = _settings.IndexServerURL;
-        var token = _settings.IndexServerToken!;
-        var database = _databaseName;
-        var video = _videoFolder;
-        _ = Task.Run(() => Connect(url, token, database, video, persist: false));
+        var stored = Rows.Where(row => ids.Contains(row.Id)).Select(row => row.IndexedPath).ToList();
+        return Task.Run(() => stored
+            .Select(path => LibraryPath.LocalPath(path, root, folder))
+            .OfType<string>()
+            .Where(File.Exists)
+            .ToList());
     }
 
-    private void RefreshCatalogChoices()
+    private void UseVideoFolder(string? folder)
     {
-        CatalogChoices.Clear();
-        ChosenCatalog = null;
-        if (string.IsNullOrWhiteSpace(PendingVideoFolder))
+        _videoFolder = folder;
+        FolderMissing = false;
+        if (!string.IsNullOrEmpty(folder))
         {
-            return;
-        }
-
-        var root = PendingUseDefault || string.IsNullOrWhiteSpace(PendingAppData)
-            ? AppDataStore.DefaultRoot()
-            : PendingAppData;
-        var catalog = ReadCatalog(root!);
-        if (catalog == null)
-        {
-            return;
-        }
-
-        CatalogChoices.AddRange(AppDataStore.Archives(LibraryPath.FolderName(PendingVideoFolder), catalog));
-        if (CatalogChoices.Count == 1)
-        {
-            ChosenCatalog = CatalogChoices[0];
+            Attempt(async () =>
+            {
+                var missing = !await Task.Run(() => Directory.Exists(folder));
+                if (folder == _videoFolder && missing != FolderMissing)
+                {
+                    FolderMissing = missing;
+                    Changed?.Invoke();
+                }
+            });
         }
     }
 
-    private static AppDataCatalog? ReadCatalog(string root)
+    /// <summary>Runs work that nobody waits for. A failure is shown in the window instead of ending the app.</summary>
+    private async void Attempt(Func<Task> work)
     {
         try
         {
-            return AppDataStore.LoadCatalog(root);
+            await work();
         }
-        catch (Exception)
+        catch (Exception ex)
         {
-            return null;
-        }
-    }
-
-    private static void EnsureAppData(string root, bool useDefault)
-    {
-        if (!Directory.Exists(root))
-        {
-            if (!useDefault)
+            if (!_closed)
             {
-                throw new StoreError(AppDataStore.UnavailableMessage);
-            }
-
-            return;
-        }
-
-        var libraries = Path.Combine(root, AppDataStore.LibrariesName);
-        if (!IndexDatabase.VolumeIsLocal(root) && !Directory.Exists(libraries))
-        {
-            throw new StoreError(AppDataStore.UnavailableMessage);
-        }
-    }
-
-    private string? CurrentPlaybackUrl() => _playbackUrl;
-
-    private (string? User, string? Password) CredentialsForOpenArchive()
-    {
-        if (_storedRoot == null || !string.Equals(_settings.SmbArchive, _storedRoot, StringComparison.OrdinalIgnoreCase))
-        {
-            return (null, null);
-        }
-
-        var user = _settings.SmbUser?.Trim();
-        if (string.IsNullOrEmpty(user))
-        {
-            return (null, null);
-        }
-
-        return (user, SecretStore.SmbPassword(user));
-    }
-
-    private static async Task<string> ResolveShare(string url)
-    {
-        const string prefix = "smb://";
-        if (!url.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
-        {
-            return url;
-        }
-
-        var rest = url[prefix.Length..];
-        var slash = rest.IndexOf('/');
-        var host = slash < 0 ? rest : rest[..slash];
-        if (System.Net.IPAddress.TryParse(host, out var parsed) && parsed.AddressFamily == System.Net.Sockets.AddressFamily.InterNetwork)
-        {
-            return url;
-        }
-
-        try
-        {
-            using var client = new TcpClient();
-            var connect = client.ConnectAsync(host, 445);
-            var finished = await Task.WhenAny(connect, Task.Delay(2000));
-            if (finished != connect)
-            {
-                return url;
-            }
-
-            await connect;
-            if (client.Client.RemoteEndPoint is System.Net.IPEndPoint end
-                && end.Address.AddressFamily == AddressFamily.InterNetwork)
-            {
-                return prefix + end.Address + (slash < 0 ? "" : rest[slash..]);
+                ErrorMessage = ex.Message;
             }
         }
-        catch (Exception)
-        {
-            return url;
-        }
-
-        return url;
-    }
-
-    /// <summary>
-    /// Thumbnail file on this PC. The index keeps the archive path, which is the Mac path for a shared library.
-    /// </summary>
-    public string? ThumbnailFile(string? storedPath)
-    {
-        if (string.IsNullOrWhiteSpace(storedPath))
-        {
-            return null;
-        }
-
-        if (!string.IsNullOrEmpty(_storedRoot) && !string.IsNullOrEmpty(_videoFolder))
-        {
-            var local = LibraryPath.LocalPath(storedPath, _storedRoot, _videoFolder);
-            if (!string.IsNullOrEmpty(local))
-            {
-                return local;
-            }
-        }
-
-        return storedPath;
-    }
-
-    private List<string> LocalPaths(IReadOnlyList<long> ids)
-    {
-        var paths = new List<string>();
-        if (_videoFolder == null || _storedRoot == null)
-        {
-            return paths;
-        }
-
-        foreach (var item in Rows.Where(row => ids.Contains(row.Id)))
-        {
-            var local = LibraryPath.LocalPath(item.IndexedPath, _storedRoot, _videoFolder);
-            if (local != null && File.Exists(local))
-            {
-                paths.Add(local);
-            }
-        }
-
-        return paths;
     }
 
     private void PersistBrowsing()
@@ -1706,15 +1493,6 @@ public sealed partial class LibrarySession : INotifyPropertyChanged
         WinRT.Interop.InitializeWithWindow.Initialize(picker, window);
         var folder = await picker.PickSingleFolderAsync();
         return folder?.Path;
-    }
-
-    private static bool IsInside(string folder, string archive)
-    {
-        var chosen = LibraryPath.Normalize(folder);
-        var root = LibraryPath.Normalize(archive);
-        return string.Equals(chosen, root, StringComparison.OrdinalIgnoreCase)
-            || chosen.StartsWith(root + "\\", StringComparison.OrdinalIgnoreCase)
-            || chosen.StartsWith(root + "/", StringComparison.OrdinalIgnoreCase);
     }
 
     private static int IndexOf(IReadOnlyList<VideoItem> rows, long id)
@@ -1742,7 +1520,6 @@ public sealed partial class LibrarySession : INotifyPropertyChanged
         Raise(nameof(LibraryCount));
         Raise(nameof(FavoriteCount));
         Raise(nameof(RecentCount));
-        Raise(nameof(AppDataDisplay));
         Raise(nameof(VideoFolder));
         Changed?.Invoke();
     }
