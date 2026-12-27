@@ -110,7 +110,7 @@ struct LibraryScreen: View {
 
     private var columns: [GridItem] {
         let minimum: CGFloat = sizeClass == .regular ? 210 : 156
-        return [GridItem(.adaptive(minimum: minimum), spacing: 14)]
+        return [GridItem(.adaptive(minimum: minimum), spacing: 14, alignment: .top)]
     }
 
     @ToolbarContentBuilder
@@ -252,6 +252,8 @@ private struct VideoCard: View {
                     .padding(8)
                     .foregroundStyle(.white)
                 }
+                // The row can be taller than this card when a neighbor's title takes two lines.
+                .aspectRatio(16 / 9, contentMode: .fit)
                 .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
                 .overlay {
                     if model.selectedID == row.id {
