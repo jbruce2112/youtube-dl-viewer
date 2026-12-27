@@ -135,6 +135,15 @@ public actor RemoteIndex {
         )
     }
 
+    /// Remembers on the server that each of `ids` is a different video than each of `others`, or forgets it.
+    public func dismissDuplicates(_ ids: [Int64], from others: [Int64], dismissed: Bool) async throws -> DuplicateReport {
+        try await send(
+            "PUT",
+            library("duplicates/different"),
+            body: try IndexJSON.data(DuplicateDismissal(ids: ids, others: others, dismissed: dismissed))
+        )
+    }
+
     /// The files of every marked copy.
     public func duplicateFiles() async throws -> DuplicateFileList {
         try await get(library("duplicates/files"))
@@ -215,10 +224,6 @@ public actor RemoteIndex {
             library("comments/targets"),
             body: try IndexJSON.data(IndexYouTubeIDs(youtubeIDs: youtubeIDs))
         )
-    }
-
-    public func archivedComments() async throws -> [CommentArchiveEntry] {
-        try await get(library("comments/archived"))
     }
 
     public func discardEmptyCommentFetches() async throws -> Int {
@@ -322,14 +327,11 @@ public actor RemoteIndex {
     }
 
     /// `confirmedRemovals` is the number of missing videos the user agreed to remove, from `ScanSummary.withheld`.
-    public func startRescan(includeSubfolders: Bool, confirmedRemovals: Int? = nil) async throws -> IndexScanStatus {
+    public func startRescan(confirmedRemovals: Int? = nil) async throws -> IndexScanStatus {
         try await send(
             "POST",
             library("rescan"),
-            body: try IndexJSON.data(IndexRescanBody(
-                includeSubfolders: includeSubfolders,
-                confirmedRemovals: confirmedRemovals
-            ))
+            body: try IndexJSON.data(IndexRescanBody(confirmedRemovals: confirmedRemovals))
         )
     }
 

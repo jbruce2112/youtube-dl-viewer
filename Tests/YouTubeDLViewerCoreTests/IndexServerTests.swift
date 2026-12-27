@@ -29,7 +29,7 @@ final class IndexServerTests: XCTestCase {
         let catalog = try await IndexDirectory.catalog(baseURL: base, token: "test-token")
         let library = try XCTUnwrap(catalog.libraries.first)
         let client = RemoteIndex(baseURL: base, token: "test-token", database: library.database)
-        _ = try await client.startRescan(includeSubfolders: true)
+        _ = try await client.startRescan()
         for _ in 0..<50 {
             let scan = try await client.rescanStatus()
             if !scan.running { break }
@@ -70,7 +70,7 @@ final class IndexServerTests: XCTestCase {
         let client = RemoteIndex(
             baseURL: base, token: "test-token", database: try XCTUnwrap(catalog.libraries.first?.database)
         )
-        _ = try await client.startRescan(includeSubfolders: true)
+        _ = try await client.startRescan()
         for _ in 0..<100 {
             if try await !client.rescanStatus().running { break }
             try await Task.sleep(nanoseconds: 50_000_000)
@@ -140,7 +140,7 @@ final class IndexServerTests: XCTestCase {
         }
 
         let client = RemoteIndex(baseURL: base, token: "test-token", database: created.database)
-        let started = try await client.startRescan(includeSubfolders: true)
+        let started = try await client.startRescan()
         XCTAssertTrue(started.running)
         var summary: ScanSummary?
         var scanError: String?
@@ -272,7 +272,7 @@ final class IndexServerTests: XCTestCase {
         let catalog = try await IndexDirectory.catalog(baseURL: base, token: "test-token")
         let created = try XCTUnwrap(catalog.libraries.first)
         let client = RemoteIndex(baseURL: base, token: "test-token", database: created.database)
-        _ = try await client.startRescan(includeSubfolders: true)
+        _ = try await client.startRescan()
         var summary: ScanSummary?
         for _ in 0..<50 {
             let status = try await client.rescanStatus()
@@ -328,7 +328,7 @@ final class IndexServerTests: XCTestCase {
         XCTAssertGreaterThan(revision.newestThumbnailFetch, 0)
 
         try Data("video-edited".utf8).write(to: upload)
-        _ = try await client.startRescan(includeSubfolders: true)
+        _ = try await client.startRescan()
         var rescanned = false
         for _ in 0..<50 {
             let status = try await client.rescanStatus()
@@ -384,7 +384,7 @@ final class IndexServerTests: XCTestCase {
         let catalog = try await IndexDirectory.catalog(baseURL: base, token: "test-token")
         let database = try XCTUnwrap(catalog.libraries.first?.database)
         let client = RemoteIndex(baseURL: base, token: "test-token", database: database)
-        _ = try await client.startRescan(includeSubfolders: true)
+        _ = try await client.startRescan()
         for _ in 0..<50 {
             if try await !client.rescanStatus().running { break }
             try await Task.sleep(nanoseconds: 100_000_000)
@@ -468,7 +468,7 @@ final class IndexServerTests: XCTestCase {
         let catalog = try await IndexDirectory.catalog(baseURL: base, token: "test-token")
         let database = try XCTUnwrap(catalog.libraries.first?.database)
         let client = RemoteIndex(baseURL: base, token: "test-token", database: database)
-        _ = try await client.startRescan(includeSubfolders: true)
+        _ = try await client.startRescan()
         for _ in 0..<50 {
             if try await !client.rescanStatus().running { break }
             try await Task.sleep(nanoseconds: 100_000_000)

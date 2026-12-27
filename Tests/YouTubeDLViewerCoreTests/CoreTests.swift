@@ -46,117 +46,16 @@ final class LibraryPathTests: XCTestCase {
 }
 
 final class NetworkPlaybackTests: XCTestCase {
-    func testSMBURLAppendsTheRelativeFileAndDropsCredentials() {
-        let url = NetworkPlayback.url(
-            archiveRoot: "smb://john:secret@BIG-MAMA.local/media/videos/youtube-dl/",
-            relativePath: "Never Gonna Give You Up [dQw4w9WgXcQ].mp4"
-        )
-        XCTAssertEqual(url?.scheme, "smb")
-        XCTAssertEqual(url?.host, "BIG-MAMA.local")
-        XCTAssertNil(url?.user)
-        let text = url?.absoluteString ?? ""
-        XCTAssertFalse(text.contains("secret"))
-        XCTAssertFalse(text.contains("john"))
-        XCTAssertTrue(text.hasPrefix("smb://BIG-MAMA.local/media/videos/youtube-dl/"))
-        XCTAssertTrue(text.contains("Never%20Gonna%20Give%20You%20Up%20%5BdQw4w9WgXcQ%5D.mp4"))
+    func testMediaURLKeepsOneSlashBeforeTheRoute() {
+        for root in ["http://192.168.1.20:8765", "http://192.168.1.20:8765/"] {
+            XCTAssertEqual(
+                URL(string: root).flatMap { NetworkPlayback.mediaURL(baseURL: $0, ticket: "ABC") }?.absoluteString,
+                "http://192.168.1.20:8765/v1/media/ABC"
+            )
+        }
     }
 
-    func testCanonicalRoot() {
-        XCTAssertEqual(
-            NetworkPlayback.canonicalRoot("smb://server/share/folder/"),
-            "smb://server/share/folder"
-        )
-        XCTAssertEqual(
-            NetworkPlayback.canonicalRoot("smb://john:secret@server/share/folder/"),
-            "smb://server/share/folder"
-        )
-        XCTAssertNil(NetworkPlayback.canonicalRoot("https://server/share"))
-        XCTAssertNil(NetworkPlayback.canonicalRoot("smb://"))
-    }
-
-    func testSMBURLJoinsDirectories() {
-        let url = NetworkPlayback.url(
-            archiveRoot: "smb://server/share/videos/youtube-dl",
-            relativePath: "Music/Live Show.mkv"
-        )
-        XCTAssertEqual(
-            url?.absoluteString,
-            "smb://server/share/videos/youtube-dl/Music/Live%20Show.mkv"
-        )
-    }
-
-    func testArchiveURLUsesTheSMBMountAndDropsTheAccount() {
-        let url = NetworkPlayback.archiveURL(
-            mountSource: "//john:secret@BIG-MAMA._smb._tcp.local/media",
-            mountPoint: "/Volumes/media",
-            archivePath: "/Volumes/media/videos/youtube-dl/"
-        )
-        XCTAssertEqual(url, "smb://BIG-MAMA._smb._tcp.local/media/videos/youtube-dl")
-        XCTAssertFalse(url?.contains("secret") ?? true)
-        XCTAssertFalse(url?.contains("john") ?? true)
-        XCTAssertNil(NetworkPlayback.archiveURL(
-            mountSource: "//host/share",
-            mountPoint: "/Volumes/other",
-            archivePath: "/Volumes/media/videos"
-        ))
-    }
-
-    func testServerChoicesKeepTheArchiveFolder() {
-        let archive = NetworkFolder.parse("smb://BIG-MAMA._smb._tcp.local/media/videos/youtube-dl")
-        XCTAssertEqual(archive?.server, "BIG-MAMA")
-        XCTAssertEqual(archive?.folder, "media/videos/youtube-dl")
-        let choices = NetworkFolder.choices(
-            archive: archive,
-            discoveredServers: ["BIG-MAMA", "Other"],
-            saved: nil
-        )
-        XCTAssertEqual(choices.map(\.server), ["BIG-MAMA", "Other"])
-        XCTAssertEqual(choices.map(\.folder), ["media/videos/youtube-dl", "media/videos/youtube-dl"])
-        XCTAssertEqual(choices[1].url, "smb://Other._smb._tcp.local/media/videos/youtube-dl")
-    }
-
-    func testCredentialOptionsStayOutOfTheURLAndKeepAColon() {
-        XCTAssertEqual(
-            NetworkPlayback.credentialOptions(username: " john ", password: "a:b\nc"),
-            [":smb-user=john", ":smb-pwd=a:bc"]
-        )
-        XCTAssertEqual(NetworkPlayback.credentialOptions(username: " ", password: "\n"), [])
-    }
-
-    func testPlaybackRootUsesTheCatalogWhenNothingIsSaved() {
-        XCTAssertEqual(
-            NetworkPlayback.playbackRoot(
-                saved: "smb://saved.local/share/folder/",
-                catalog: "smb://catalog.local/share/folder"
-            ),
-            "smb://saved.local/share/folder"
-        )
-        XCTAssertEqual(
-            NetworkPlayback.playbackRoot(saved: nil, catalog: "smb://catalog.local/share/folder/"),
-            "smb://catalog.local/share/folder"
-        )
-        XCTAssertEqual(
-            NetworkPlayback.playbackRoot(saved: "https://nope", catalog: "smb://catalog.local/share/folder"),
-            "smb://catalog.local/share/folder"
-        )
-        XCTAssertNil(NetworkPlayback.playbackRoot(saved: " ", catalog: nil))
-    }
-
-    func testPlaybackURLResolvesTheBonjourHost() {
-        let url = NetworkPlayback.playbackURL(
-            archiveRoot: "smb://BIG-MAMA._smb._tcp.local/media/videos/youtube-dl/",
-            relativePath: "Music/Live Show.mkv"
-        )
-        XCTAssertEqual(
-            url?.absoluteString,
-            "smb://BIG-MAMA.local/media/videos/youtube-dl/Music/Live%20Show.mkv"
-        )
-        XCTAssertEqual(
-            NetworkPlayback.playbackURL(archiveRoot: "smb://nas.local/share", relativePath: "A.mkv")?.host,
-            "nas.local"
-        )
-        XCTAssertEqual(NetworkPlayback.shareCachingOption, ":network-caching=300")
-        XCTAssertEqual(NetworkPlayback.sharePrefetchOption, ":prefetch-buffer-size=32768")
+    func testOnlyMP4FilesChangeTheDemuxer() {
         XCTAssertEqual(
             NetworkPlayback.httpDemuxOption(filePath: "/videos/Breaking Bad [seasons 1-5A].mp4"),
             ":demux=avformat"
@@ -280,6 +179,75 @@ final class MetadataTests: XCTestCase {
 }
 
 final class LibraryScannerTests: XCTestCase {
+    func testDownloadDateComesFromTheInfoJSONAndNeverFromTheVideoFile() async throws {
+        let harness = try TestHarness()
+        defer { harness.destroy() }
+        let folder = harness.archive
+        let noon = 1_600_000_000.0
+        func setDate(_ name: String, _ time: TimeInterval) throws {
+            try FileManager.default.setAttributes(
+                [.modificationDate: Date(timeIntervalSince1970: time)],
+                ofItemAtPath: folder.appendingPathComponent(name).path
+            )
+        }
+        func detail(_ title: String) async throws -> VideoDetail {
+            let rows = try await harness.rows(matching: title, scope: .filename)
+            let found = try await harness.detail(XCTUnwrap(rows.first).id)
+            return try IndexJSON.value(VideoDetail.self, from: IndexJSON.data(found))
+        }
+        for name in ["modern", "classic", "future", "bare"] {
+            try harness.write("\(name).mp4", "video")
+            try setDate("\(name).mp4", noon - 9_000_000)
+        }
+        try harness.write("modern.info.json", #"{"id":"aaaaaaaaaaa","title":"modern","epoch":1600000000}"#)
+        try harness.write("classic.info.json", #"{"id":"bbbbbbbbbbb","title":"classic"}"#)
+        try harness.write("future.info.json", #"{"id":"ccccccccccc","title":"future","epoch":99999999999}"#)
+        for name in ["modern", "classic", "future"] {
+            try setDate("\(name).info.json", noon + 5_000_000)
+        }
+        _ = try await harness.scan()
+
+        let modern = try await detail("modern")
+        XCTAssertEqual(modern.downloadedAt, Date(timeIntervalSince1970: noon))
+        XCTAssertNil(modern.downloadedBy)
+        XCTAssertEqual(modern.downloadedLabel, Format.isoDay(from: Date(timeIntervalSince1970: noon)))
+        // youtube-dl wrote no time, and one in the future is wrong. The date of the .info.json is only a limit.
+        for name in ["classic", "future"] {
+            let limited = try await detail(name)
+            XCTAssertNil(limited.downloadedAt)
+            let day = Format.isoDay(from: Date(timeIntervalSince1970: noon + 5_000_000))
+            XCTAssertEqual(limited.downloadedLabel, "\(day) or earlier")
+        }
+        let bare = try await detail("bare")
+        XCTAssertNil(bare.downloadedLabel)
+
+        // A library scanned before the date was kept gets it from an ordinary rescan.
+        await harness.store.close()
+        let database = try SQLiteConnection(path: harness.root.appendingPathComponent("index.sqlite").path)
+        try database.exec("DROP TABLE download_time")
+        try database.exec("UPDATE videos SET metadata_version = 2")
+        database.close()
+        let store = try LibraryStore(path: harness.root.appendingPathComponent("index.sqlite").path)
+        func scan() async throws -> ScanSummary {
+            try await LibraryScanner.scan(root: folder, store: store, session: ScanSession(), progress: { _ in })
+        }
+        let before = try await store.detail(id: modern.id)
+        XCTAssertNil(before?.downloadedAt)
+        let rescan = try await scan()
+        XCTAssertEqual(rescan.updated, 4)
+        let after = try await store.detail(id: modern.id)
+        XCTAssertEqual(after?.downloadedAt, Date(timeIntervalSince1970: noon))
+        let settled = try await scan()
+        XCTAssertEqual(settled.unchanged, 4)
+
+        // The date goes when the .info.json that gave it does.
+        try harness.remove("modern.info.json")
+        _ = try await scan()
+        let gone = try await store.detail(id: modern.id)
+        XCTAssertNil(gone?.downloadedLabel)
+        await store.close()
+    }
+
     func testScanIndexesMetadataAndScopesSearch() async throws {
         let harness = try TestHarness()
         defer { harness.destroy() }
@@ -391,22 +359,16 @@ final class LibraryScannerTests: XCTestCase {
         let vimeoDetail = try await harness.detail(vimeo[0].id)
         XCTAssertNil(vimeoDetail.webpageURL)
 
-        let topOnly = try await harness.scan(subfolders: false)
-        XCTAssertEqual(topOnly.videosFound, 4)
-        XCTAssertEqual(topOnly.removed, 0, "A scan that skips subfolders can't say their videos are gone.")
-        let topCount = try await harness.count()
-        XCTAssertEqual(topCount, 5)
-
         try harness.write("zebra-file [ddddddddddd].info.json", """
         {"id":"ddddddddddd","title":"Emerald Lecture","description":"brand new comet fact","extractor_key":"Youtube"}
         """)
-        let refreshed = try await harness.scan(subfolders: false)
+        let refreshed = try await harness.scan()
         XCTAssertEqual(refreshed.updated, 1)
         let comet = try await harness.rows(matching: "comet", scope: .metadata)
         XCTAssertEqual(comet.count, 1)
 
         try harness.remove("Lecture Notes.mp4")
-        let pruned = try await harness.scan(subfolders: false)
+        let pruned = try await harness.scan()
         XCTAssertEqual(pruned.removed, 1)
         let archivalGone = try await harness.rows(matching: "archival", scope: .all)
         XCTAssertTrue(archivalGone.isEmpty)
@@ -880,17 +842,6 @@ final class ContainerTagTests: XCTestCase {
         XCTAssertEqual(jsonRows.first?.durationLabel, "0:10")
         await harness.store.close()
     }
-
-    func testRealYouTubeDLHeaderWhenPresent() throws {
-        let path = "/Volumes/media/videos/youtube-dl/500 days of Summer (Expectations VS Reality).mkv"
-        guard FileManager.default.fileExists(atPath: path) else { return }
-        let tags = ContainerTags.read(url: URL(fileURLWithPath: path))
-        XCTAssertEqual(tags.artist, "edit_your_friends")
-        XCTAssertEqual(tags.uploadDate, "20160223")
-        XCTAssertEqual(tags.webpageURL, "https://www.youtube.com/watch?v=yj_48w1pfIk")
-        XCTAssertFalse(tags.videoDescription?.isEmpty ?? true)
-        XCTAssertEqual(tags.duration ?? 0, 170.908, accuracy: 0.001)
-    }
 }
 
 private func matroskaFixture() -> Data {
@@ -992,10 +943,9 @@ private final class TestHarness {
         try FileManager.default.removeItem(at: archive.appendingPathComponent(relative))
     }
 
-    func scan(subfolders: Bool = true, session: ScanSession = ScanSession(), root: URL? = nil) async throws -> ScanSummary {
+    func scan(session: ScanSession = ScanSession(), root: URL? = nil) async throws -> ScanSummary {
         try await LibraryScanner.scan(
             root: root ?? archive,
-            includeSubfolders: subfolders,
             store: store,
             session: session,
             progress: { _ in }
@@ -1540,7 +1490,6 @@ final class SharedArchivePathTests: XCTestCase {
     private func scan(_ harness: TestHarness, storedRoot: String) async throws -> ScanSummary {
         try await LibraryScanner.scan(
             root: harness.archive,
-            includeSubfolders: true,
             store: harness.store,
             session: ScanSession(),
             storedRoot: storedRoot,
@@ -1651,6 +1600,14 @@ final class LibraryChangeTests: XCTestCase {
         var after = start.revision
         after.newestWatchUpdate = 60
         XCTAssertNil(start.applying(.watch(watched), to: [1], before: earlier, after: after))
+        // Comments that arrived since the list was read do not make it old. Anything it shows does.
+        var commented = start.revision
+        commented.newestCommentFetch = 90
+        commented.commentCount = 30
+        commented.newestWatchUpdate += 0.0000001
+        XCTAssertFalse(start.matches(revision: commented, databaseSize: commented.stamp))
+        XCTAssertTrue(start.caughtUp(with: commented).matches(revision: commented, databaseSize: commented.stamp))
+        XCTAssertFalse(start.caughtUp(with: earlier).matches(revision: earlier, databaseSize: earlier.stamp))
         after.newestWatchUpdate = 62
         XCTAssertNil(start.applying(.watch(watched), to: [1], before: start.revision, after: after))
         after.newestWatchUpdate = 60
@@ -1732,7 +1689,7 @@ final class CommentTests: XCTestCase {
         XCTAssertNil(YouTubeComments.parse(data: #"{"id":"abc","comments":{"bad":true}}"#.data(using: .utf8)!))
     }
 
-    func testSavedCommentsSurvivePruneAndStayOnSchemaSix() async throws {
+    func testSavedCommentsGoWithTheLastCopyAndStayOnSchemaSix() async throws {
         let root = FileManager.default.temporaryDirectory
             .appendingPathComponent("ytviewer-comments-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
@@ -1804,23 +1761,28 @@ final class CommentTests: XCTestCase {
         let keptBeforePrune = try await store.comments(for: "abc123")
         XCTAssertEqual(keptBeforePrune?.map(\.id), ["c1", "c2"])
 
-        let removed = try await store.prune(keeping: [])
-        XCTAssertEqual(removed, 3)
+        try await store.saveAvailability(youtubeID: "abc123", gone: true)
+        let first = try await store.prune(keeping: ["/tmp/b.mkv", "/tmp/c.mkv"])
+        XCTAssertEqual(first, 1)
+        let shared = try await store.comments(for: "abc123")
+        XCTAssertEqual(shared?.map(\.text), ["Nice", "Second"], "Another copy still uses them.")
+
+        let removed = try await store.prune(keeping: ["/tmp/c.mkv"])
+        XCTAssertEqual(removed, 1)
         let left = try await store.count()
-        XCTAssertEqual(left, 0)
+        XCTAssertEqual(left, 1)
         let archived = try await store.archivedComments()
-        XCTAssertEqual(archived.map(\.id), ["abc123"])
-        XCTAssertEqual(archived.first?.title, "Kept Title")
-        XCTAssertEqual(archived.first?.channel, "Channel Name")
-        XCTAssertEqual(archived.first?.commentCount, 2)
-        let kept = try await store.comments(for: "abc123")
-        XCTAssertEqual(kept?.map(\.text), ["Nice", "Second"])
-        let gone = try await store.commentTargets(youtubeIDs: ["abc123", "def456"])
-        XCTAssertEqual(gone, [])
+        XCTAssertEqual(archived, [])
+        let gone = try await store.comments(for: "abc123")
+        XCTAssertNil(gone)
+        let targets = try await store.commentTargets(youtubeIDs: ["abc123", "def456"])
+        XCTAssertEqual(targets.map(\.youtubeID), ["def456"])
         await store.close()
 
         let check = try SQLiteConnection(path: path)
         XCTAssertEqual(try check.queryInt64("PRAGMA user_version"), 6)
+        XCTAssertEqual(try check.queryInt64("SELECT COUNT(*) FROM video_comment"), 0)
+        XCTAssertEqual(try check.queryInt64("SELECT COUNT(*) FROM youtube_availability"), 0)
         check.close()
     }
 }

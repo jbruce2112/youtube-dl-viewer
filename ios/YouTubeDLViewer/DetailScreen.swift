@@ -85,7 +85,7 @@ struct DetailScreen: View {
     private func player(_ detail: VideoDetail) -> some View {
         if model.playingVideoID == detail.id, model.player.isActive, !model.playerExpanded {
             VStack(spacing: 8) {
-                PlayerSurface(player: model.player)
+                PlayerSurface(model: model)
                     .aspectRatio(16 / 9, contentMode: .fit)
                     .frame(maxWidth: .infinity)
                     .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
@@ -97,10 +97,8 @@ struct DetailScreen: View {
             }
         } else {
             ZStack {
-                VideoThumbnail(url: model.thumbnailURL(storedPath: detail.thumbnailPath), maxPixel: 900)
-                    .aspectRatio(16 / 9, contentMode: .fill)
-                    .frame(maxWidth: .infinity)
-                    .clipped()
+                VideoThumbnail(model: model, videoID: detail.id, path: detail.thumbnailPath, width: 860)
+                    .wide()
                 if model.playingVideoID == detail.id, model.playerExpanded {
                     Text("Playing full screen")
                         .font(.callout.weight(.semibold))
@@ -147,17 +145,15 @@ struct DetailScreen: View {
             Button("Play from Start") { model.play(id: detail.id, fromStart: true) }
                 .buttonStyle(.bordered)
         }
-        if let file = model.fileURL(storedPath: detail.path) {
-            ShareLink(item: file, preview: SharePreview(detail.title)) {
-                Label("Share", systemImage: "square.and.arrow.up")
-            }
-            .buttonStyle(.bordered)
-        }
         if let raw = detail.webpageURL, let url = URL(string: raw) {
             Button {
                 openURL(url)
             } label: {
                 Label(sourceTitle(url), systemImage: "safari")
+            }
+            .buttonStyle(.bordered)
+            ShareLink(item: url, preview: SharePreview(detail.title)) {
+                Label("Share", systemImage: "square.and.arrow.up")
             }
             .buttonStyle(.bordered)
             Button("Copy Link") {
@@ -175,12 +171,6 @@ struct DetailScreen: View {
             Label(detail.isFavorite ? "Favorited" : "Favorite", systemImage: detail.isFavorite ? "heart.fill" : "heart")
         }
         .buttonStyle(.bordered)
-        if let file = model.fileURL(storedPath: detail.path) {
-            Button("Copy Path") {
-                UIPasteboard.general.string = file.path
-            }
-            .buttonStyle(.bordered)
-        }
     }
 
     @ViewBuilder
@@ -223,12 +213,7 @@ struct DetailScreen: View {
             if !detail.relativeDirectory.isEmpty {
                 LabeledRow(label: "Folder", value: detail.relativeDirectory)
             }
-            if let local = model.fileURL(storedPath: detail.path) {
-                LabeledRow(label: "On this iPhone", value: local.path)
-            }
-            if model.sharedArchivePath != nil {
-                LabeledRow(label: "Index path", value: detail.path)
-            }
+            LabeledRow(label: "Path on server", value: detail.path)
         }
     }
 

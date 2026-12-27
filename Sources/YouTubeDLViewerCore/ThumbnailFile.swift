@@ -62,6 +62,13 @@ public enum ThumbnailFile {
         return videoDir != thumbDir
     }
 
+    /// The video a server-stored image belongs to: `12.jpg` for a download, `12-frame.jpg` for a frame. Nil for any other name.
+    static func videoID(ofStoredFile name: String) -> Int64? {
+        guard let id = Int64(name.prefix { $0.isASCII && $0.isNumber }) else { return nil }
+        let names = extensions.map { "\(id).\($0)" } + [FrameSnapshot.fileName(videoID: id)]
+        return names.contains(name) ? id : nil
+    }
+
     /// The first real image in a yt-dlp output folder. A matching name with the wrong bytes is skipped.
     public static func preferredImageData(in directory: URL) -> Data? {
         let keys: Set<URLResourceKey> = [.isRegularFileKey, .fileSizeKey]
