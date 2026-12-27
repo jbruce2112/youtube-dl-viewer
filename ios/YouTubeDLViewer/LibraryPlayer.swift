@@ -272,6 +272,14 @@ final class LibraryPlayer {
     private func tick() async {
         guard let videoID else { return }
         let generation = generation
+        if interrupted {
+            // Play in the small window starts the old address over from zero. It goes on from the saved place instead.
+            if player.state == .opening || player.state == .buffering || player.state == .playing {
+                player.stop()
+                onContinue?(videoID, lastPosition)
+            }
+            return
+        }
         if player.state == .playing || player.state == .paused {
             hasPlayed = true
             if isPreparing { await resumeIfReady() }
