@@ -11,6 +11,8 @@ final class LibraryModel {
     var selection: Set<Int64> = []
     var detail: VideoDetail?
     var thumbnail: NSImage?
+    /// Goes up when a stored thumbnail may have changed without its path changing.
+    private(set) var thumbnailEpoch = 0
     var searchText = ""
     var searchScope: SearchScope
     var watchFilter: WatchFilter
@@ -471,6 +473,12 @@ final class LibraryModel {
     func thumbnailData(videoID: Int64) async -> Data? {
         guard let store else { return nil }
         return try? await store.thumbnailData(videoID: videoID)
+    }
+
+    /// Loads the grid's pictures again. A scan can find a different image at the same path.
+    private func forgetThumbnails() {
+        ThumbnailCache.shared.removeAll()
+        thumbnailEpoch += 1
     }
 
     private static func mediaURL(ticket: String) -> URL? {
@@ -1293,6 +1301,7 @@ final class LibraryModel {
                     let path = try await store.saveThumbnail(videoID: target.id, image: data)
                     thumbnailRetries.clear(key)
                     savedChange = true
+                    if rows.first(where: { $0.id == target.id })?.thumbnailPath == path { forgetThumbnails() }
                     showFetchedThumbnail(videoID: target.id, path: path)
                 } catch {
                     if announce {
@@ -1577,6 +1586,7 @@ final class LibraryModel {
         stopAvailabilityCheck()
         availabilityCheckNote = nil
         libraryToken += 1
+        forgetThumbnails()
         collectionTag = nil
         collections = []
         tagFetchNote = nil
@@ -1743,6 +1753,7 @@ final class LibraryModel {
                     } else if let summary = status.summary {
                         statusBanner = Self.banner(for: summary, started: started)
                     }
+                    forgetThumbnails()
                     await reloadAndWait()
                     guard scanGeneration == generation else { return }
                     await refreshCollections()

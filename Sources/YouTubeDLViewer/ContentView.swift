@@ -462,7 +462,7 @@ struct VideoGrid: View {
     @Bindable var model: LibraryModel
     @State private var selectionAnchor: Int64?
 
-    private let columns = [GridItem(.adaptive(minimum: 220, maximum: 300), spacing: 16)]
+    private let columns = [GridItem(.adaptive(minimum: 220, maximum: ThumbnailCache.cardWidth), spacing: 16)]
 
     var body: some View {
         ScrollView {
@@ -525,7 +525,8 @@ private struct VideoGridCard: View {
     var model: LibraryModel
     var row: VideoListRow
     var selected: Bool
-    @State private var image: NSImage?
+    @Environment(\.displayScale) private var displayScale
+    @State private var image: CGImage?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -573,17 +574,24 @@ private struct VideoGridCard: View {
                 .strokeBorder(selected ? Color.accentColor : Color.clear, lineWidth: 2)
         }
         .contentShape(RoundedRectangle(cornerRadius: 12))
-        .task(id: row.thumbnailPath) {
-            guard let path = row.thumbnailPath, !path.isEmpty else {
+        .task(id: thumbnailKey) {
+            guard let key = thumbnailKey else {
                 image = nil
                 return
             }
-            guard let data = await model.thumbnailData(videoID: row.id) else {
-                image = nil
-                return
+            let loaded = await ThumbnailCache.shared.image(key) {
+                await model.thumbnailData(videoID: row.id)
             }
-            image = ThumbnailCache.shared.image(key: path, data: data)
+            guard !Task.isCancelled else { return }
+            image = loaded
         }
+        // The grid keeps the state of cards that scrolled away. The cache decides which pictures stay in memory.
+        .onDisappear { image = nil }
+    }
+
+    private var thumbnailKey: ThumbnailKey? {
+        guard let path = row.thumbnailPath, !path.isEmpty else { return nil }
+        return ThumbnailKey(videoID: row.id, path: path, epoch: model.thumbnailEpoch, scale: displayScale)
     }
 
     /// Duration stays on the picture. Watch progress sits beside it, with a bar while a video is in progress.
@@ -622,8 +630,8 @@ private struct VideoGridCard: View {
 
     @ViewBuilder
     private var thumbnail: some View {
-        if let image {
-            Image(nsImage: image)
+        if let shown = image ?? thumbnailKey.flatMap(ThumbnailCache.shared.cached) {
+            Image(decorative: shown, scale: displayScale)
                 .resizable()
                 .scaledToFill()
         } else {
@@ -900,22 +908,3 @@ private struct SidebarJobRow: View {
             .disabled(!action.isEnabled)
     }
 }
-
-@MainActor
-private final class ThumbnailCache {
-    static let shared = ThumbnailCache()
-    private let cache = NSCache<NSString, NSImage>()
-
-    init() {
-        cache.countLimit = 300
-    }
-
-    func image(key: String, data: Data) -> NSImage? {
-        let cached = key as NSString
-        if let hit = cache.object(forKey: cached) { return hit }
-        guard let image = NSImage(data: data) else { return nil }
-        cache.setObject(image, forKey: cached)
-        return image
-    }
-}
-
