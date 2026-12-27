@@ -1,5 +1,18 @@
 import Foundation
 
+/// What the server found when it compared the picture and sound of two likely matches.
+public enum DuplicateMatch: String, Codable, Sendable {
+    case pictureAndSound
+    /// The same sound over other pictures.
+    case soundOnly
+    /// The same pictures with other sound.
+    case pictureOnly
+    /// Compared, without a clear answer.
+    case unclear
+    /// Not compared yet.
+    case waiting
+}
+
 /// One file in a group of duplicates, with everything the comparison shows.
 public struct DuplicateCopy: Codable, Sendable, Equatable, Identifiable {
     public var id: Int64
@@ -74,6 +87,11 @@ public struct DuplicateCopy: Codable, Sendable, Equatable, Identifiable {
         self.isMarked = isMarked
     }
 
+    /// The YouTube id outlives a rename or another download of the same video. The row's id stands in without one.
+    var dismissalKey: String {
+        youtubeID.isEmpty ? "file:\(id)" : "youtube:\(youtubeID)"
+    }
+
     var knownDuration: Double? {
         duration.flatMap { $0.isFinite && $0 > 0 ? $0 : nil }
     }
@@ -110,13 +128,51 @@ public struct DuplicateGroup: Codable, Sendable, Equatable, Identifiable {
     public var caution: String?
     /// Every copy is marked, and no other file has the YouTube id of one of them.
     public var noneStays = false
+    /// How likely copies match, by the weakest pair. Nil for the same YouTube video, and from an older server.
+    public var match: DuplicateMatch?
+    /// The user said that these are different videos. Nil means no.
+    public var dismissed: Bool?
 
-    public var id: String { "\(kind.rawValue) \(copies.map(\.id).min() ?? 0)" }
+    public var id: String {
+        "\(dismissed == true ? "dismissed" : kind.rawValue) \(copies.map(\.id).min() ?? 0)"
+    }
     public var suggestedID: Int64 { copies.first?.id ?? 0 }
 }
 
 public struct DuplicateReport: Codable, Sendable, Equatable {
     public var groups: [DuplicateGroup]
+    /// Videos the user said are different, which are left out of `groups`. Nil from an older server.
+    public var dismissed: [DuplicateGroup]?
+    /// Videos whose picture and sound the server has yet to compare.
+    public var comparing: Int?
+}
+
+/// Says that each of `ids` is a different video than each of `others`, or takes that back.
+struct DuplicateDismissal: Codable, Sendable {
+    var ids: [Int64]
+    var others: [Int64]
+    var dismissed: Bool
+}
+
+/// Two videos the user said are different, in either order.
+struct DuplicatePair: Hashable, Sendable {
+    var first: String
+    var second: String
+
+    init(_ lhs: String, _ rhs: String) {
+        first = min(lhs, rhs)
+        second = max(lhs, rhs)
+    }
+
+    init(_ lhs: DuplicateCopy, _ rhs: DuplicateCopy) {
+        self.init(lhs.dismissalKey, rhs.dismissalKey)
+    }
+}
+
+/// What is known about likely matches beyond their titles and lengths.
+struct DuplicateEvidence: Sendable {
+    var prints: [Int64: ContentPrint] = [:]
+    var dismissed: Set<DuplicatePair> = []
 }
 
 struct DuplicateMarks: Codable, Sendable {
@@ -130,7 +186,26 @@ struct DuplicateFolder: Codable, Sendable {
 
 enum DuplicateFinder {
     /// Same-video groups first, each kind with the most space to regain on top.
-    static func groups(_ copies: [DuplicateCopy]) -> [DuplicateGroup] {
+    static func groups(
+        _ copies: [DuplicateCopy],
+        evidence: DuplicateEvidence = DuplicateEvidence()
+    ) -> [DuplicateGroup] {
+        let (same, singles) = split(copies)
+        var groups = sorted(same) + sorted(likely(singles, evidence))
+        for index in groups.indices {
+            let group = groups[index]
+            guard group.copies.allSatisfy(\.isMarked) else { continue }
+            let ids = Set(group.copies.map(\.id))
+            // A likely match is no proof that the video stays, so only a copy with the same YouTube id counts.
+            groups[index].noneStays = !same.contains { other in
+                other.copies.contains { ids.contains($0.id) } && other.copies.contains { !$0.isMarked }
+            }
+        }
+        return groups
+    }
+
+    /// Groups with the same YouTube id, and one copy of every video to compare with other uploads.
+    private static func split(_ copies: [DuplicateCopy]) -> (same: [DuplicateGroup], singles: [DuplicateCopy]) {
         var byID: [String: [DuplicateCopy]] = [:]
         var singles: [DuplicateCopy] = []
         for copy in copies {
@@ -151,17 +226,29 @@ enum DuplicateFinder {
                 singles.append(group.copies[0])
             }
         }
-        var groups = sorted(same) + sorted(likely(singles).map { makeGroup(.likely, $0) })
-        for index in groups.indices {
-            let group = groups[index]
-            guard group.copies.allSatisfy(\.isMarked) else { continue }
-            let ids = Set(group.copies.map(\.id))
-            // A likely match is no proof that the video stays, so only a copy with the same YouTube id counts.
-            groups[index].noneStays = !same.contains { other in
-                other.copies.contains { ids.contains($0.id) } && other.copies.contains { !$0.isMarked }
+        return (same, singles)
+    }
+
+    /// Videos the user said are different, joined where they share one.
+    static func dismissedGroups(_ copies: [DuplicateCopy], pairs: Set<DuplicatePair>) -> [DuplicateGroup] {
+        guard !pairs.isEmpty else { return [] }
+        let present = Dictionary(split(copies).singles.map { ($0.dismissalKey, $0) }) { first, _ in first }
+        var sets: [Set<String>] = []
+        for pair in pairs where present[pair.first] != nil && present[pair.second] != nil {
+            var joined: Set<String> = [pair.first, pair.second]
+            sets.removeAll { set in
+                guard !set.isDisjoint(with: joined) else { return false }
+                joined.formUnion(set)
+                return true
             }
+            sets.append(joined)
         }
-        return groups
+        return sorted(sets.map { keys in
+            var group = makeGroup(.likely, keys.compactMap { present[$0] })
+            group.caution = nil
+            group.dismissed = true
+            return group
+        })
     }
 
     /// This video and its copies, nearest first, then the copies of those.
@@ -196,31 +283,105 @@ enum DuplicateFinder {
 
     static let lengthTolerance = 3.0
 
-    private static func likely(_ copies: [DuplicateCopy]) -> [[DuplicateCopy]] {
-        struct Entry {
-            var copy: DuplicateCopy
-            var length: Double
-            var title: TitleKey
-        }
-        let entries = copies.compactMap { copy -> Entry? in
+    private struct Entry {
+        var copy: DuplicateCopy
+        var length: Double
+        var title: TitleKey
+    }
+
+    /// Shortest first.
+    private static func entries(_ copies: [DuplicateCopy]) -> [Entry] {
+        copies.compactMap { copy -> Entry? in
             guard let length = copy.knownDuration, let title = TitleKey(copy.title) else { return nil }
             return Entry(copy: copy, length: length, title: title)
         }.sorted { $0.length == $1.length ? $0.copy.id < $1.copy.id : $0.length < $1.length }
+    }
 
+    /// Videos whose title and length are close enough to another's to compare their picture and sound.
+    static func worthComparing(_ copies: [DuplicateCopy], dismissed: Set<DuplicatePair>) -> Set<Int64> {
+        let entries = entries(split(copies).singles)
+        var result: Set<Int64> = []
+        for (index, entry) in entries.enumerated() {
+            for other in entries[(index + 1)...] {
+                guard other.length - entry.length <= lengthTolerance else { break }
+                if entry.title.nearlyEquals(other.title), !dismissed.contains(DuplicatePair(entry.copy, other.copy)) {
+                    result.formUnion([entry.copy.id, other.copy.id])
+                }
+            }
+        }
+        return result
+    }
+
+    /// Nil when these are different videos.
+    private static func match(_ lhs: Entry, _ rhs: Entry, _ evidence: DuplicateEvidence) -> DuplicateMatch? {
+        guard lhs.title.nearlyEquals(rhs.title),
+              !evidence.dismissed.contains(DuplicatePair(lhs.copy, rhs.copy)) else { return nil }
+        // Another name in the same place, as in two songs from one concert. Only the videos can say otherwise.
+        let renamed = lhs.title.swapsWord(with: rhs.title)
+        guard let left = evidence.prints[lhs.copy.id], let right = evidence.prints[rhs.copy.id] else {
+            return renamed ? nil : .waiting
+        }
+        let sound = ContentPrint.sound(left, right)
+        let picture = ContentPrint.picture(left, right)
+        switch (sound, picture) {
+        case (.same, .different): return .soundOnly
+        case (.same, _): return .pictureAndSound
+        case (.different, .same):
+            // Two songs can share an album cover.
+            return left.isStill && right.isStill ? nil : .pictureOnly
+        case (.different, _), (.unknown, .different): return nil
+        case (.unclear, .same), (.unknown, .same): return .pictureAndSound
+        case (.unclear, _), (.unknown, _): return renamed ? nil : .unclear
+        }
+    }
+
+    private static func likely(_ copies: [DuplicateCopy], _ evidence: DuplicateEvidence) -> [DuplicateGroup] {
+        let entries = entries(copies)
         var groups: [[Entry]] = []
+        var matches: [Set<DuplicateMatch>] = []
         // Lengths only grow, so a group whose shortest member is too far behind can't gain another.
         var open: [Int] = []
         for entry in entries {
             open.removeAll { entry.length - groups[$0][0].length > lengthTolerance }
             // A new member has to match everyone, so near matches can't chain into unrelated videos.
-            if let match = open.first(where: { groups[$0].allSatisfy { $0.title.nearlyEquals(entry.title) } }) {
-                groups[match].append(entry)
-            } else {
+            var joined = false
+            for index in open {
+                let found = groups[index].map { match($0, entry, evidence) }
+                guard !found.contains(nil) else { continue }
+                groups[index].append(entry)
+                matches[index].formUnion(found.compactMap { $0 })
+                joined = true
+                break
+            }
+            if !joined {
                 open.append(groups.count)
                 groups.append([entry])
+                matches.append([])
             }
         }
-        return groups.filter { $0.count > 1 }.map { $0.map(\.copy) }
+        let weakest: [DuplicateMatch] = [.waiting, .unclear, .soundOnly, .pictureOnly, .pictureAndSound]
+        return groups.indices.filter { groups[$0].count > 1 }.map { index in
+            var group = makeGroup(.likely, groups[index].map(\.copy))
+            group.match = weakest.first { matches[index].contains($0) }
+            group.caution = group.match.map(caution)
+            return group
+        }
+    }
+
+    private static func caution(_ match: DuplicateMatch) -> String {
+        switch match {
+        case .pictureAndSound:
+            "The picture and sound match, but these are different uploads. Take a look before you mark one."
+        case .soundOnly:
+            "The sound is the same and the picture is different. Deleting one loses its picture."
+        case .pictureOnly:
+            "The picture is the same and the sound is different. Deleting one loses its sound."
+        case .unclear:
+            "The titles and lengths match. The server couldn't tell from the picture and sound, "
+                + "so check that they are the same video."
+        case .waiting:
+            "Only the titles and lengths match so far. The server has not compared the picture and sound."
+        }
     }
 
     /// The words of a title, ignoring case, accents, and punctuation.
@@ -244,6 +405,31 @@ enum DuplicateFinder {
             guard numbers == other.numbers else { return false }
             let shared = words.intersection(other.words).count
             return Double(shared) >= 0.75 * Double(words.union(other.words).count)
+        }
+
+        /// Words that describe an upload and not what is in it.
+        private static let describing: Set<String> = [
+            "official", "video", "videos", "audio", "music", "clip", "lyric", "lyrics", "visualizer", "hd", "hq", "uhd",
+            "sd", "fhd", "remaster", "remastered", "restored", "upscaled", "full", "complete", "version", "original",
+            "quality", "high", "best", "new", "reupload", "reuploaded", "upload", "the", "a", "an", "and", "of", "in",
+            "on", "at", "by", "from", "with", "feat", "ft", "featuring",
+        ]
+
+        /// Each title has a word of its own that the other lacks, such as the name of another song.
+        func swapsWord(with other: TitleKey) -> Bool {
+            let mine = words.subtracting(other.words).subtracting(Self.describing)
+            let theirs = other.words.subtracting(words).subtracting(Self.describing)
+            guard !theirs.isEmpty else { return false }
+            return mine.contains { word in !theirs.contains { Self.isSpelling(word, of: $0) } }
+        }
+
+        /// One letter added, dropped, or changed, as in "colour" and "color".
+        private static func isSpelling(_ lhs: String, of rhs: String) -> Bool {
+            let (short, long) = lhs.count <= rhs.count ? (Array(lhs), Array(rhs)) : (Array(rhs), Array(lhs))
+            guard short.count >= 4, long.count - short.count <= 1 else { return false }
+            let head = zip(short, long).prefix { $0 == $1 }.count
+            let tail = zip(short.reversed(), long.reversed()).prefix { $0 == $1 }.count
+            return head + tail >= long.count - 1
         }
     }
 

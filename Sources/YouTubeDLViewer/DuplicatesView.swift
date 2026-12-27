@@ -8,6 +8,10 @@ struct DuplicatesView: View {
 
     var model: LibraryModel
     @State private var groups: [DuplicateGroup]?
+    /// What the user said is not a duplicate. Nil when the server is too old to remember it.
+    @State private var dismissed: [DuplicateGroup]?
+    /// Videos whose picture and sound the server has yet to compare.
+    @State private var comparing = 0
     @State private var selection: DuplicateGroup.ID?
     @State private var problem: String?
     @State private var saving = false
@@ -18,7 +22,7 @@ struct DuplicatesView: View {
     var body: some View {
         Group {
             if let groups {
-                if groups.isEmpty {
+                if groups.isEmpty, dismissed?.isEmpty != false {
                     ContentUnavailableView(
                         "No Duplicates",
                         systemImage: "checkmark.circle",
@@ -37,6 +41,7 @@ struct DuplicatesView: View {
         .task(id: Source(folder: model.folderURL, scan: model.lastScan)) {
             await refresh()
             await followReading()
+            await followComparing()
         }
         .sheet(isPresented: $showingFiles) {
             DuplicateFilesSheet(model: model)
@@ -54,18 +59,41 @@ struct DuplicatesView: View {
             if let reading {
                 DuplicateReadingProgress(stats: reading, busy: saving) { Task { await refresh() } }
                 Divider()
+            } else if comparing > 0 {
+                HStack(spacing: 8) {
+                    ProgressView()
+                        .controlSize(.small)
+                    Text(
+                        "The server is comparing the picture and sound of likely matches · "
+                            + "\(comparing) \(comparing == 1 ? "video" : "videos") left"
+                    )
+                    .monospacedDigit()
+                    Spacer(minLength: 0)
+                }
+                .font(.callout)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 8)
+                Divider()
             }
             HSplitView {
                 List(selection: $selection) {
                     section("Same YouTube video", groups.filter { $0.kind == .sameVideo })
-                    section("Likely the same video", groups.filter { $0.kind == .likely })
+                    section("Likely the same video", groups.filter { $0.kind == .likely && $0.match != .soundOnly })
+                    let soundOnly = groups.filter { $0.match == .soundOnly }
+                    if !soundOnly.isEmpty { section("Same sound, different picture", soundOnly) }
+                    if let dismissed, !dismissed.isEmpty { section("Not duplicates", dismissed) }
                 }
                 .frame(minWidth: 260, idealWidth: 320, maxWidth: 460)
                 Group {
-                    if let group = groups.first(where: { $0.id == selection }) {
-                        DuplicateComparison(model: model, group: group, saving: saving) { ids, marked in
-                            mark(ids, marked)
-                        }
+                    if let group = (groups + (dismissed ?? [])).first(where: { $0.id == selection }) {
+                        DuplicateComparison(
+                            model: model,
+                            group: group,
+                            saving: saving,
+                            canDismiss: dismissed != nil,
+                            mark: mark,
+                            dismiss: dismiss
+                        )
                         .id(group.id)
                     } else {
                         ContentUnavailableView("Select a video to compare its copies", systemImage: "square.on.square")
@@ -125,6 +153,12 @@ struct DuplicatesView: View {
         }.flatMap { $0.copies.dropFirst().map(\.id) }
     }
 
+    /// In the order of the list.
+    private var shown: [DuplicateGroup] {
+        let groups = groups ?? []
+        return groups.filter { $0.match != .soundOnly } + groups.filter { $0.match == .soundOnly }
+    }
+
     private func refresh() async {
         await update { try await model.duplicateReport() }
     }
@@ -147,6 +181,23 @@ struct DuplicatesView: View {
         }
     }
 
+    /// Counts down while the server compares likely matches, then shows what it found.
+    private func followComparing() async {
+        while !Task.isCancelled, comparing > 0 {
+            try? await Task.sleep(for: .seconds(5))
+            guard !Task.isCancelled, !saving, let report = try? await model.duplicateReport() else { continue }
+            if let left = report.comparing, left > 0 {
+                comparing = left
+            } else {
+                await refresh()
+            }
+        }
+    }
+
+    private func dismiss(_ ids: [Int64], _ others: [Int64], _ dismissed: Bool) {
+        Task { await update { try await model.dismissDuplicates(ids, from: others, dismissed: dismissed) } }
+    }
+
     private func mark(_ ids: [Int64], _ marked: Bool) {
         Task { await update { try await model.markDuplicates(ids, marked: marked) } }
     }
@@ -157,9 +208,15 @@ struct DuplicatesView: View {
         do {
             let report = try await request()
             guard !Task.isCancelled else { return }
+            let place = shown.firstIndex { $0.id == selection } ?? 0
             groups = report?.groups
+            dismissed = report?.dismissed
+            comparing = report?.comparing ?? 0
             problem = report == nil ? "Set the index server in Settings." : nil
-            if let groups, !groups.contains(where: { $0.id == selection }) { selection = groups.first?.id }
+            // The next one takes the place of a group that left the list.
+            if !shown.contains(where: { $0.id == selection }) {
+                selection = shown.indices.contains(place) ? shown[place].id : shown.last?.id
+            }
         } catch {
             guard !Task.isCancelled else { return }
             problem = error.localizedDescription
@@ -236,7 +293,13 @@ private struct DuplicateComparison: View {
     var model: LibraryModel
     var group: DuplicateGroup
     var saving: Bool
+    var canDismiss: Bool
     var mark: ([Int64], Bool) -> Void
+    /// Says whether some copies are different videos than others.
+    var dismiss: ([Int64], [Int64], Bool) -> Void
+
+    private var isDismissed: Bool { group.dismissed == true }
+    private var ids: [Int64] { group.copies.map(\.id) }
 
     private static let columnWidth: CGFloat = 250
 
@@ -248,6 +311,18 @@ private struct DuplicateComparison: View {
                 }
                 if let caution = group.caution {
                     note(caution, "eye", .secondary)
+                }
+                if isDismissed {
+                    HStack(spacing: 12) {
+                        note("You said these are different videos.", "checkmark.circle", .secondary)
+                        Button("Compare Them Again") { dismiss(ids, ids, false) }
+                            .help("Forgets your choice, so these can be listed as duplicates again")
+                    }
+                    .disabled(saving)
+                } else if canDismiss, group.kind == .likely {
+                    Button("Not Duplicates") { dismiss(ids, ids, true) }
+                        .disabled(saving)
+                        .help("Remembers that these are different videos. You can undo this from the list.")
                 }
                 Grid(alignment: .topLeading, horizontalSpacing: 18, verticalSpacing: 8) {
                     GridRow {
@@ -296,16 +371,24 @@ private struct DuplicateComparison: View {
                 .font(.callout.weight(.medium))
                 .lineLimit(2, reservesSpace: true)
                 .help(copy.title)
-            Toggle("Delete this copy", isOn: Binding(
-                get: { copy.isMarked },
-                set: { mark([copy.id], $0) }
-            ))
-            .toggleStyle(.checkbox)
-            .disabled(saving)
-            Text(copy.id == group.suggestedID ? "Suggested to keep: \(group.suggestionReason)" : " ")
-                .font(.caption)
-                .foregroundStyle(.green)
-                .lineLimit(2, reservesSpace: true)
+            if !isDismissed {
+                Toggle("Delete this copy", isOn: Binding(
+                    get: { copy.isMarked },
+                    set: { mark([copy.id], $0) }
+                ))
+                .toggleStyle(.checkbox)
+                .disabled(saving)
+                Text(copy.id == group.suggestedID ? "Suggested to keep: \(group.suggestionReason)" : " ")
+                    .font(.caption)
+                    .foregroundStyle(.green)
+                    .lineLimit(2, reservesSpace: true)
+            }
+            if canDismiss, !isDismissed, group.kind == .likely, group.copies.count > 2 {
+                Button("Not the Same as the Others") { dismiss([copy.id], ids, true) }
+                    .buttonStyle(.link)
+                    .font(.caption)
+                    .disabled(saving)
+            }
             Button("Show in Library") { model.showVideo(copy.id) }
                 .buttonStyle(.link)
                 .font(.caption)

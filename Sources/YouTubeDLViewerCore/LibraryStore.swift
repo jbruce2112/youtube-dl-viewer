@@ -449,6 +449,8 @@ public actor LibraryStore {
         try connection.exec("DELETE FROM media_info WHERE video_id NOT IN (SELECT id FROM videos)")
         try connection.exec("DELETE FROM duplicate_mark WHERE video_id NOT IN (SELECT id FROM videos)")
         try discardOrphanedYouTubeData()
+        try connection.exec("DELETE FROM content_print WHERE video_id NOT IN (SELECT id FROM videos)")
+        try dropOrphanDismissals()
         let after = try count()
         return before - after
     }
@@ -1467,6 +1469,18 @@ extension SQLiteConnection {
         video_id INTEGER PRIMARY KEY,
         file_size INTEGER NOT NULL,
         file_mtime REAL NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS duplicate_dismissal (
+        first TEXT NOT NULL,
+        second TEXT NOT NULL,
+        PRIMARY KEY (first, second)
+    );
+    CREATE TABLE IF NOT EXISTS content_print (
+        video_id INTEGER PRIMARY KEY,
+        file_size INTEGER NOT NULL,
+        file_mtime REAL NOT NULL,
+        version INTEGER NOT NULL,
+        data TEXT NOT NULL
     );
     CREATE TABLE IF NOT EXISTS library_setting (
         name TEXT PRIMARY KEY,

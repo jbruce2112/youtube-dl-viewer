@@ -835,6 +835,10 @@ final class LibraryModel {
         try await store?.markDuplicates(ids, marked: marked)
     }
 
+    func dismissDuplicates(_ ids: [Int64], from others: [Int64], dismissed: Bool) async throws -> DuplicateReport? {
+        try await store?.dismissDuplicates(ids, from: others, dismissed: dismissed)
+    }
+
     func duplicateFiles() async throws -> DuplicateFileList? {
         try await store?.duplicateFiles()
     }
