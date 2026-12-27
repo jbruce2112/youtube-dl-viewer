@@ -42,6 +42,16 @@ public class ScreensTests
     }
 
     [Fact]
+    public void DownloadDayIsShownWhenTheServerKnowsIt()
+    {
+        // Noon here, so the day is the same in every time zone.
+        var day = new DateTime(2026, 12, 16, 12, 0, 0, DateTimeKind.Local).ToUniversalTime();
+        Assert.Null(Detail([], []).DownloadedLabel);
+        Assert.Equal("2026-12-16", (Detail([], []) with { DownloadedAt = day }).DownloadedLabel);
+        Assert.Equal("2026-12-16 or earlier", (Detail([], []) with { DownloadedBy = day }).DownloadedLabel);
+    }
+
+    [Fact]
     public void TagsOpenTheirCollectionAndDoNotRepeatASubject()
     {
         var key = TopicTags.Normalize("Woodworking")!.Key;

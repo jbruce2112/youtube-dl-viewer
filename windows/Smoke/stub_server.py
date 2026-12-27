@@ -95,6 +95,7 @@ class Library:
             "uploader": "", "videoDescription": "A short test video.", "subjects": [],
             "tags": ["smoke", "Woodworking"] + [f"another tag {n}" for n in range(12)],
             "readable": True, "videoCodec": "h264", "audioCodec": "aac", "width": 1920, "height": 1080,
+            "downloadedBy": 1551528000,
             "playlist": "", "hasInfoJSON": False, "duration": 60,
         }
 

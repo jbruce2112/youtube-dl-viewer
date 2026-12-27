@@ -171,6 +171,7 @@ def use(app, window, handle, stub):
 def screens(app, window, stub, text, said, press):
     """The library status window, the details from the file, tags, the library menu and the shortcuts."""
     check("resolution and codec are shown", said("1080p (1920") is not None and said("H.264") is not None)
+    check("the download day is shown", said("2019-03-02 or earlier") is not None)
     tag = wait(lambda: next((e for e in window.descendants(control_type="Button") if e.window_text() == "Woodworking"), None))
     check("a tag with a collection is a button", tag is not None)
     if tag:

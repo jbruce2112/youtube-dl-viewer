@@ -516,6 +516,7 @@ public sealed partial class MainPage : Page
             AddFact("Published", published);
         }
 
+        AddFact("Downloaded", detail.DownloadedLabel);
         if (detail.Duration != null)
         {
             AddFact("Duration", DisplayFormat.Duration(detail.Duration));

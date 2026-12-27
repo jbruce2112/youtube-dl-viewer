@@ -146,6 +146,18 @@ public sealed record VideoDetail
 
     public int? Height { get; init; }
 
+    /// <summary>When yt-dlp says it fetched this video.</summary>
+    public DateTime? DownloadedAt { get; init; }
+
+    /// <summary>Set only when <see cref="DownloadedAt"/> is not known. The download was on this day or before it.</summary>
+    public DateTime? DownloadedBy { get; init; }
+
+    /// <summary>Null when nothing says when the video was downloaded.</summary>
+    public string? DownloadedLabel =>
+        DownloadedAt is { } at ? Format.IsoDay(at)
+        : DownloadedBy is { } by ? Format.IsoDay(by) + " or earlier"
+        : null;
+
     /// <summary>Null until the server has read the file, and for a file with no picture.</summary>
     public string? ResolutionLabel => Readable == true && VideoCodec != null ? MediaLabels.Picture(Width, Height) : null;
 
