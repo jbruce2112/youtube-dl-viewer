@@ -199,6 +199,9 @@ struct DetailView: View {
                     if let published = Format.isoDay(from: detail.uploadDate ?? "") {
                         LabeledRow(label: "Published", value: published)
                     }
+                    if let downloaded = detail.downloadedLabel {
+                        LabeledRow(label: "Downloaded", value: downloaded)
+                    }
                     if detail.duration != nil {
                         LabeledRow(label: "Duration", value: Format.duration(detail.duration))
                     }

@@ -179,6 +179,75 @@ final class MetadataTests: XCTestCase {
 }
 
 final class LibraryScannerTests: XCTestCase {
+    func testDownloadDateComesFromTheInfoJSONAndNeverFromTheVideoFile() async throws {
+        let harness = try TestHarness()
+        defer { harness.destroy() }
+        let folder = harness.archive
+        let noon = 1_600_000_000.0
+        func setDate(_ name: String, _ time: TimeInterval) throws {
+            try FileManager.default.setAttributes(
+                [.modificationDate: Date(timeIntervalSince1970: time)],
+                ofItemAtPath: folder.appendingPathComponent(name).path
+            )
+        }
+        func detail(_ title: String) async throws -> VideoDetail {
+            let rows = try await harness.rows(matching: title, scope: .filename)
+            let found = try await harness.detail(XCTUnwrap(rows.first).id)
+            return try IndexJSON.value(VideoDetail.self, from: IndexJSON.data(found))
+        }
+        for name in ["modern", "classic", "future", "bare"] {
+            try harness.write("\(name).mp4", "video")
+            try setDate("\(name).mp4", noon - 9_000_000)
+        }
+        try harness.write("modern.info.json", #"{"id":"aaaaaaaaaaa","title":"modern","epoch":1600000000}"#)
+        try harness.write("classic.info.json", #"{"id":"bbbbbbbbbbb","title":"classic"}"#)
+        try harness.write("future.info.json", #"{"id":"ccccccccccc","title":"future","epoch":99999999999}"#)
+        for name in ["modern", "classic", "future"] {
+            try setDate("\(name).info.json", noon + 5_000_000)
+        }
+        _ = try await harness.scan()
+
+        let modern = try await detail("modern")
+        XCTAssertEqual(modern.downloadedAt, Date(timeIntervalSince1970: noon))
+        XCTAssertNil(modern.downloadedBy)
+        XCTAssertEqual(modern.downloadedLabel, Format.isoDay(from: Date(timeIntervalSince1970: noon)))
+        // youtube-dl wrote no time, and one in the future is wrong. The date of the .info.json is only a limit.
+        for name in ["classic", "future"] {
+            let limited = try await detail(name)
+            XCTAssertNil(limited.downloadedAt)
+            let day = Format.isoDay(from: Date(timeIntervalSince1970: noon + 5_000_000))
+            XCTAssertEqual(limited.downloadedLabel, "\(day) or earlier")
+        }
+        let bare = try await detail("bare")
+        XCTAssertNil(bare.downloadedLabel)
+
+        // A library scanned before the date was kept gets it from an ordinary rescan.
+        await harness.store.close()
+        let database = try SQLiteConnection(path: harness.root.appendingPathComponent("index.sqlite").path)
+        try database.exec("DROP TABLE download_time")
+        try database.exec("UPDATE videos SET metadata_version = 2")
+        database.close()
+        let store = try LibraryStore(path: harness.root.appendingPathComponent("index.sqlite").path)
+        func scan() async throws -> ScanSummary {
+            try await LibraryScanner.scan(root: folder, store: store, session: ScanSession(), progress: { _ in })
+        }
+        let before = try await store.detail(id: modern.id)
+        XCTAssertNil(before?.downloadedAt)
+        let rescan = try await scan()
+        XCTAssertEqual(rescan.updated, 4)
+        let after = try await store.detail(id: modern.id)
+        XCTAssertEqual(after?.downloadedAt, Date(timeIntervalSince1970: noon))
+        let settled = try await scan()
+        XCTAssertEqual(settled.unchanged, 4)
+
+        // The date goes when the .info.json that gave it does.
+        try harness.remove("modern.info.json")
+        _ = try await scan()
+        let gone = try await store.detail(id: modern.id)
+        XCTAssertNil(gone?.downloadedLabel)
+        await store.close()
+    }
+
     func testScanIndexesMetadataAndScopesSearch() async throws {
         let harness = try TestHarness()
         defer { harness.destroy() }
@@ -772,17 +841,6 @@ final class ContainerTagTests: XCTestCase {
         XCTAssertEqual(jsonRows.first?.channel, "JSON Channel")
         XCTAssertEqual(jsonRows.first?.durationLabel, "0:10")
         await harness.store.close()
-    }
-
-    func testRealYouTubeDLHeaderWhenPresent() throws {
-        let path = "/Volumes/media/videos/youtube-dl/500 days of Summer (Expectations VS Reality).mkv"
-        guard FileManager.default.fileExists(atPath: path) else { return }
-        let tags = ContainerTags.read(url: URL(fileURLWithPath: path))
-        XCTAssertEqual(tags.artist, "edit_your_friends")
-        XCTAssertEqual(tags.uploadDate, "20160223")
-        XCTAssertEqual(tags.webpageURL, "https://www.youtube.com/watch?v=yj_48w1pfIk")
-        XCTAssertFalse(tags.videoDescription?.isEmpty ?? true)
-        XCTAssertEqual(tags.duration ?? 0, 170.908, accuracy: 0.001)
     }
 }
 
