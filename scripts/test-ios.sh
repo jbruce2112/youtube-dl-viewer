@@ -34,6 +34,11 @@ for kind in webm mp4; do
   ffmpeg -nostdin -loglevel error -y -i "$ARCHIVE/AV1 Clip.mkv" -c copy "$ARCHIVE/AV1 in $kind.$kind"
 done
 ffmpeg -nostdin -loglevel error -y -f lavfi -i testsrc2=size=1280x720 -frames:v 1 "$RICK.jpg"
+# An audio track and no picture.
+ffmpeg -nostdin -loglevel error -y -f lavfi -i anullsrc=r=48000:cl=stereo -t 30 -c:a aac "$ARCHIVE/Radio Hour.mp4"
+printf 'not a video\n' > "$ARCHIVE/Broken File.mp4"
+# Old dates put these two last, so the other cards stay clear of the mini player.
+touch -t 200001010000 "$ARCHIVE/Radio Hour.mp4" "$ARCHIVE/Broken File.mp4"
 
 swift build --product YouTubeDLIndexServer
 SERVER="$(swift build --show-bin-path)/YouTubeDLIndexServer"
@@ -66,6 +71,34 @@ for _ in {1..50}; do
   curl -fsS "http://127.0.0.1:$PORT/v1/health" >/dev/null 2>&1 && break
   sleep 0.2
 done
+
+api() {
+  local method="$1" path="$2"
+  shift 2
+  curl -fsS -X "$method" -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
+    "http://127.0.0.1:$PORT/v1/libraries$path" "$@"
+}
+DATABASE="$(curl -fsS -H "Authorization: Bearer $TOKEN" "http://127.0.0.1:$PORT/v1/catalog" | python3 -c 'import json, sys; print(json.load(sys.stdin)["libraries"][0]["database"])')"
+api POST "/$DATABASE/rescan" -d '{"includeSubfolders": true}' >/dev/null
+for _ in {1..100}; do
+  sleep 0.2
+  api GET "/$DATABASE/rescan" | grep -Eq '"running" ?: ?true' || break
+done
+
+# Made-up comments for one video.
+api PUT "/$DATABASE/comments" -d '{
+  "youtubeID": "dQw4w9WgXcQ", "title": "Never Gonna Give You Up", "channel": "Rick Astley",
+  "webpageURL": "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+  "comments": [
+    {"id": "a", "author": "Test Viewer", "text": "A made-up comment for the test.", "likeCount": 1200, "publishedAt": 1600000000},
+    {"id": "b", "author": "", "text": "Another one, with no name and no date.", "likeCount": 1}
+  ]}' >/dev/null
+
+# Only the xAI job writes subjects, and this server has no key. This is the throwaway database.
+sqlite3 -cmd ".timeout 5000" "$WORK/data/libraries/$DATABASE" "
+  INSERT INTO video_tag (video_id, tag, display, source)
+  SELECT id, 'test footage', 'Test Footage', 'model' FROM videos
+  WHERE filename LIKE 'Never Gonna%' OR filename LIKE 'Lecture%' OR filename LIKE 'Live in%';"
 
 TEST_RUNNER_INDEX_WORK="$WORK" TEST_RUNNER_INDEX_ARCHIVE="$ARCHIVE" \
 TEST_RUNNER_INDEX_URL="http://127.0.0.1:$PORT" TEST_RUNNER_INDEX_TOKEN="$TOKEN" xcodebuild \
