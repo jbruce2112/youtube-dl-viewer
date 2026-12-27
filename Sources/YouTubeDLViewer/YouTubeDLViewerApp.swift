@@ -74,7 +74,6 @@ struct LibraryCommands: Commands {
 struct SettingsView: View {
     var model: LibraryModel
     @AppStorage(Players.preferredKey) private var preferredPlayerID = "system"
-    @AppStorage("includeSubfolders") private var includeSubfolders = true
     @State private var serverURLDraft = ""
     @State private var serverTokenDraft = ""
 
@@ -92,8 +91,12 @@ struct SettingsView: View {
                 .font(.callout)
                 .foregroundStyle(.secondary)
 
-            Toggle("Include subfolders", isOn: $includeSubfolders)
-            Text("Applies the next time you rescan.")
+            Toggle("Include subfolders", isOn: Binding(
+                get: { model.includeSubfolders ?? true },
+                set: { model.setIncludeSubfolders($0) }
+            ))
+            .disabled(model.includeSubfolders == nil)
+            Text("Kept on the index server for every app. Applies from the next rescan.")
                 .font(.callout)
                 .foregroundStyle(.secondary)
 

@@ -3,14 +3,17 @@ import YouTubeDLViewerCore
 
 struct SettingsScreen: View {
     @Bindable var model: LibraryModel
-    @AppStorage("includeSubfolders") private var includeSubfolders = true
     @State private var serverURLDraft = ""
     @State private var serverTokenDraft = ""
 
     var body: some View {
         Form {
             Section {
-                Toggle("Include subfolders", isOn: $includeSubfolders)
+                Toggle("Include subfolders", isOn: Binding(
+                    get: { model.includeSubfolders ?? true },
+                    set: { model.setIncludeSubfolders($0) }
+                ))
+                .disabled(model.includeSubfolders == nil)
                 if model.isScanning {
                     Text(model.statusLine)
                         .font(.callout)
@@ -23,7 +26,7 @@ struct SettingsScreen: View {
             } header: {
                 Text("Archive")
             } footer: {
-                Text("Rescan reads filenames and file headers. It does not play the videos or delete files. Include subfolders applies the next time you rescan.")
+                Text("Rescan reads filenames and file headers. It does not play the videos or delete files. Include subfolders is kept on the index server for every app and applies from the next rescan.")
             }
 
             Section {

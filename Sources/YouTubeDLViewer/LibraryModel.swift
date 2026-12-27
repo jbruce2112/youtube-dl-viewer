@@ -34,6 +34,8 @@ final class LibraryModel {
     var errorMessage: String?
     /// Videos the last rescan found missing and kept. The window asks whether to remove them.
     var missingVideos: Int?
+    /// The server's setting. Nil until the app connects, and with a server that does not keep it yet.
+    private(set) var includeSubfolders: Bool?
     var indexServerURL = ""
     var indexTokenIsSet = false
     var collections: [VideoCollection] = []
@@ -99,6 +101,7 @@ final class LibraryModel {
     private var fetchPauseNote: String?
     private var toldAboutVLCControl = false
     private var activeObserver: NSObjectProtocol?
+    private var subfolderSave: Task<Void, Never>?
     /// The server's revision when `rows` was read. The startup snapshot can be newer than what is listed.
     private var listedRevision: IndexRevision?
     /// The revision whose videos the downloads were last started for. Nil until the library has opened.
@@ -143,7 +146,6 @@ final class LibraryModel {
     private let availabilityCheckBox = TagFetchBox()
 
     private init() {
-        UserDefaults.standard.register(defaults: ["includeSubfolders": true])
         let raw = UserDefaults.standard.string(forKey: "searchScope") ?? SearchScope.all.rawValue
         searchScope = SearchScope(rawValue: raw) ?? .all
         let filterRaw = UserDefaults.standard.string(forKey: "watchFilter") ?? WatchFilter.all.rawValue
@@ -379,6 +381,7 @@ final class LibraryModel {
         guard let info = try? await store.info() else { return }
         guard library == libraryToken, !isScanning, let fetchedRevision else { return }
         lastScan = info.scan.finishedAt
+        includeSubfolders = info.includeSubfolders
         let newVideos = info.revision.hasOtherVideos(than: fetchedRevision)
         if listedRevision.map({ info.revision.hasOtherList(than: $0) }) ?? true {
             if newVideos { forgetThumbnails() }
@@ -445,6 +448,29 @@ final class LibraryModel {
                 confirmedRemovals: confirmedRemovals
             )
         }
+    }
+
+    func setIncludeSubfolders(_ included: Bool) {
+        guard let store, let previous = includeSubfolders else { return }
+        includeSubfolders = included
+        let library = libraryToken
+        let earlier = subfolderSave
+        subfolderSave = Task {
+            await earlier?.value
+            do {
+                try await store.setIncludeSubfolders(included)
+            } catch {
+                guard library == libraryToken else { return }
+                includeSubfolders = previous
+                errorMessage = error.localizedDescription
+            }
+        }
+    }
+
+    /// A server that does not keep the setting needs it with each rescan.
+    private var subfoldersForOlderServer: Bool? {
+        guard includeSubfolders == nil else { return nil }
+        return UserDefaults.standard.object(forKey: "includeSubfolders") as? Bool ?? true
     }
 
     func stopScan() {
@@ -1881,6 +1907,7 @@ final class LibraryModel {
         groupingCompleted = 0
         groupingTotal = 0
         serverKeyConfigured = false
+        includeSubfolders = nil
         scanGeneration += 1
         scanSession?.cancel()
         playback?.stop()
@@ -1954,6 +1981,7 @@ final class LibraryModel {
             guard attempt == libraryToken else { return }
             folderURL = URL(fileURLWithPath: info.archivePath, isDirectory: true)
             serverKeyConfigured = info.keyConfigured
+            includeSubfolders = info.includeSubfolders
         } catch {
             guard attempt == libraryToken else { return }
             store = nil
@@ -2006,10 +2034,10 @@ final class LibraryModel {
             }
         }
         guard let store else { return }
-        let includeSubfolders = UserDefaults.standard.object(forKey: "includeSubfolders") as? Bool ?? true
+        await subfolderSave?.value
         do {
             _ = try await store.startRescan(
-                includeSubfolders: includeSubfolders,
+                includeSubfolders: subfoldersForOlderServer,
                 confirmedRemovals: confirmedRemovals
             )
             while scanGeneration == generation {

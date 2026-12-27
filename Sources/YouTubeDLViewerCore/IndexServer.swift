@@ -729,6 +729,8 @@ private actor IndexService {
             return await groupStatus(database)
         case ("POST", "rescan", []):
             return await startRescan(database, body: body)
+        case ("PUT", "rescan", ["settings"]):
+            return await catching { try await self.saveScanSettings(database, body: body) }
         case ("POST", "rescan", ["stop"]):
             return await stopRescan(database)
         case ("GET", "rescan", []):
@@ -758,7 +760,8 @@ private actor IndexService {
             playbackURL: record.playbackURL,
             revision: try await store.indexRevision(),
             scan: try await store.scanInfo(),
-            keyConfigured: xaiKey != nil
+            keyConfigured: xaiKey != nil,
+            includeSubfolders: try await store.scansSubfolders()
         )
     }
 
@@ -1177,11 +1180,10 @@ private actor IndexService {
             let request = try decode(IndexRescanBody.self, from: body)
             let store = try libraryStore(database)
             let record = try catalogEntry(database)
-            // A scheduled rescan looks in the same places as the last one asked for.
-            try await store.setScansSubfolders(request.includeSubfolders)
+            let saved = try await store.scansSubfolders()
             beginScan(
                 database, archivePath: record.archivePath, store: store,
-                includeSubfolders: request.includeSubfolders,
+                includeSubfolders: request.includeSubfolders ?? saved,
                 confirmedRemovals: request.confirmedRemovals ?? 0
             )
             return scanResult(database)
@@ -1190,6 +1192,12 @@ private actor IndexService {
         } catch {
             return .failure(error.localizedDescription, status: 400)
         }
+    }
+
+    private func saveScanSettings(_ database: String, body: Data) async throws -> IndexAck {
+        let request = try decode(IndexScanSettings.self, from: body)
+        try await libraryStore(database).setScansSubfolders(request.includeSubfolders)
+        return IndexAck(ok: true)
     }
 
     /// Does nothing while a rescan of this library is running.

@@ -325,7 +325,7 @@ extension LibraryStore {
         try statement.stepDone()
     }
 
-    /// Whether the last rescan an app asked for looked in subfolders.
+    /// Whether a rescan looks in subfolders.
     func scansSubfolders() throws -> Bool {
         let statement = try connection.prepare("SELECT value FROM library_setting WHERE name = 'scan_subfolders'")
         return try statement.step() ? statement.columnString(0) != "0" : true

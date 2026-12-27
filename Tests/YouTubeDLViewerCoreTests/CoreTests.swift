@@ -1550,6 +1550,14 @@ final class LibraryChangeTests: XCTestCase {
         var after = start.revision
         after.newestWatchUpdate = 60
         XCTAssertNil(start.applying(.watch(watched), to: [1], before: earlier, after: after))
+        // Comments that arrived since the list was read do not make it old. Anything it shows does.
+        var commented = start.revision
+        commented.newestCommentFetch = 90
+        commented.commentCount = 30
+        commented.newestWatchUpdate += 0.0000001
+        XCTAssertFalse(start.matches(revision: commented, databaseSize: commented.stamp))
+        XCTAssertTrue(start.caughtUp(with: commented).matches(revision: commented, databaseSize: commented.stamp))
+        XCTAssertFalse(start.caughtUp(with: earlier).matches(revision: earlier, databaseSize: earlier.stamp))
         after.newestWatchUpdate = 62
         XCTAssertNil(start.applying(.watch(watched), to: [1], before: start.revision, after: after))
         after.newestWatchUpdate = 60

@@ -71,6 +71,10 @@ final class LibraryModel {
     var lastScan: Date?
     var statusBanner: String?
     var errorMessage: String?
+    /// Videos the last rescan kept although their files are gone, waiting for an answer.
+    var missingVideos: Int?
+    /// The server's setting. Nil until the app connects, and with a server that does not keep it yet.
+    private(set) var includeSubfolders: Bool?
     var indexServerURL = ""
     var indexTokenIsSet = false
     var indexReady = false
@@ -104,13 +108,18 @@ final class LibraryModel {
     private var startupSnapshot: StartupSnapshot?
     private var groupingTask: Task<Void, Never>?
     private var groupingToken = 0
-    private var groupingSuppressed = false
+    /// The server's revision when `rows` was read. The startup snapshot can be newer than what is listed.
+    private var listedRevision: IndexRevision?
+    /// The revision that the pictures and collections were last loaded for. Nil until the library has opened.
+    private var shownRevision: IndexRevision?
+    private var changeCheck: Task<Void, Never>?
+    private var changeTimer: Task<Void, Never>?
+    private var reconnectTask: Task<Void, Never>?
+    private var subfolderSave: Task<Void, Never>?
+    private var startupSaveTask: Task<Void, Never>?
 
     init() {
-        UserDefaults.standard.register(defaults: [
-            "includeSubfolders": true,
-            "libraryLayout": LibraryLayout.grid.rawValue,
-        ])
+        UserDefaults.standard.register(defaults: ["libraryLayout": LibraryLayout.grid.rawValue])
         let scopeRaw = UserDefaults.standard.string(forKey: "searchScope") ?? SearchScope.all.rawValue
         searchScope = SearchScope(rawValue: scopeRaw) ?? .all
         let filterRaw = UserDefaults.standard.string(forKey: "watchFilter") ?? WatchFilter.all.rawValue
@@ -227,6 +236,58 @@ final class LibraryModel {
         ShareSettings.forget()
         await connect()
         didStart = true
+        guard changeTimer == nil else { return }
+        changeTimer = Task {
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(300))
+                checkForChanges()
+            }
+        }
+    }
+
+    func cameToFront() {
+        guard didStart else { return }
+        reconnectNow()
+        checkForChanges()
+    }
+
+    /// The server rescans by itself, and other devices change the library too. This asks for its revision, which
+    /// is one small request, and reads the list again only when that shows a change.
+    private func checkForChanges() {
+        guard changeCheck == nil, shownRevision != nil, !isScanning else { return }
+        changeCheck = Task {
+            await performChangeCheck()
+            changeCheck = nil
+        }
+    }
+
+    private func performChangeCheck() async {
+        guard let store else { return }
+        let library = libraryToken
+        // An unreachable server is asked again next time.
+        guard let info = try? await store.info() else { return }
+        guard library == libraryToken, !isScanning, let shownRevision else { return }
+        lastScan = info.scan.finishedAt
+        includeSubfolders = info.includeSubfolders
+        let revision = info.revision
+        let newVideos = revision.hasOtherVideos(than: shownRevision)
+        let newSubjects = newVideos || revision.newestAssignment != shownRevision.newestAssignment
+            || revision.newestTagFetch != shownRevision.newestTagFetch
+        let newList = listedRevision.map {
+            revision.hasOtherList(than: $0) || revision.newestThumbnailFetch != $0.newestThumbnailFetch
+        } ?? true
+        if newVideos { forgetThumbnails() }
+        if newList {
+            await reloadAndWait()
+            if let selectedID { await loadDetail(id: selectedID) }
+        }
+        if newSubjects { try? await reloadSubjectCollections() }
+        guard library == libraryToken, !isScanning else { return }
+        if newList || newSubjects {
+            self.shownRevision = revision
+            await captureStartupSnapshot()
+        }
+        watchSubjectGrouping()
     }
 
     func saveIndexServer(url: String, token: String) {
@@ -239,18 +300,37 @@ final class LibraryModel {
         Task { await connect() }
     }
 
+    func setIncludeSubfolders(_ included: Bool) {
+        guard let store, let previous = includeSubfolders else { return }
+        includeSubfolders = included
+        let library = libraryToken
+        let earlier = subfolderSave
+        subfolderSave = Task {
+            await earlier?.value
+            do {
+                try await store.setIncludeSubfolders(included)
+            } catch {
+                guard library == libraryToken else { return }
+                includeSubfolders = previous
+                errorMessage = error.localizedDescription
+            }
+        }
+    }
+
     func chooseLibrary(_ entry: AppDataCatalog.Entry) async {
         guard !isScanning else {
             errorMessage = "Wait until the scan finishes before changing the library."
             return
         }
-        await prepareForNewLibrary()
-        await openRemote(entry)
+        let attempt = await prepareForNewLibrary()
+        await openRemote(entry, attempt: attempt)
     }
 
-    func rescan() {
+    /// `confirmedRemovals` is how many missing videos the user agreed to remove. The server removes them from the
+    /// library. No file is touched.
+    func rescan(confirmedRemovals: Int? = nil) {
         guard store != nil, !isScanning else { return }
-        stopSubjectGrouping(suppress: groupingSuppressed)
+        stopWatchingGrouping()
         scanGeneration += 1
         let generation = scanGeneration
         let session = ScanSession()
@@ -260,7 +340,7 @@ final class LibraryModel {
         statusBanner = nil
         let started = Date()
         Task {
-            await self.performScan(generation: generation, started: started)
+            await self.performScan(generation: generation, started: started, confirmedRemovals: confirmedRemovals)
         }
     }
 
@@ -270,7 +350,15 @@ final class LibraryModel {
         isScanning = false
         scanProgress = nil
         let store = store
-        Task { try? await store?.stopRescan() }
+        let generation = scanGeneration
+        Task {
+            _ = try? await store?.stopRescan()
+            guard generation == scanGeneration, store != nil else { return }
+            await reloadAndWait()
+            guard generation == scanGeneration else { return }
+            await captureStartupSnapshot()
+            watchSubjectGrouping()
+        }
     }
 
     func searchChanged() {
@@ -365,6 +453,8 @@ final class LibraryModel {
             let loaded = try await store.detail(id: id)
             guard generation == detailGeneration else { return }
             detail = loaded
+            // Its file is gone and a rescan dropped it.
+            if loaded == nil, selectedID == id { selectedID = nil }
         } catch {
             guard generation == detailGeneration else { return }
             errorMessage = error.localizedDescription
@@ -436,17 +526,10 @@ final class LibraryModel {
     }
 
     private func noteViewed(_ id: Int64) {
+        let date = Date()
         Task {
-            guard let store else { return }
-            do {
-                try await store.recordView(videoID: id)
-                if recentOnly {
-                    await reloadAndWait()
-                } else {
-                    recentCount = try await store.recentCount()
-                }
-            } catch {
-                errorMessage = error.localizedDescription
+            await apply(.viewed(date), to: [id]) { store in
+                try await store.recordView(videoID: id, at: date)
             }
         }
     }
@@ -479,6 +562,7 @@ final class LibraryModel {
         Task {
             try? await Task.sleep(for: .milliseconds(500))
             await store?.flush()
+            await flushStartupSave()
         }
     }
 
@@ -535,58 +619,104 @@ final class LibraryModel {
     func mark(ids: Set<Int64>, watched: Bool) {
         let progress = watched ? WatchRules.markWatched() : WatchRules.markUnwatched()
         Task {
-            guard let store else { return }
-            do {
+            await apply(.watch(progress), to: ids) { store in
                 for id in ids {
                     try await store.setWatch(videoID: id, progress: progress)
-                    lastNoted[id] = progress
-                    if let index = rows.firstIndex(where: { $0.id == id }) {
-                        rows[index].watchStatus = progress.status
-                        rows[index].watchPosition = progress.position
-                    }
-                    if var current = detail, current.id == id {
-                        current.watchStatus = progress.status
-                        current.watchPosition = progress.position
-                        detail = current
-                    }
+                    self.lastNoted[id] = progress
                 }
-            } catch {
-                errorMessage = error.localizedDescription
-            }
-            applySort()
-            await reloadAndWait()
-            if let selectedID {
-                await loadDetail(id: selectedID)
             }
         }
     }
 
     func setFavorite(ids: Set<Int64>, isFavorite: Bool) {
         Task {
-            guard let store else { return }
-            do {
+            await apply(.favorite(isFavorite), to: ids) { store in
                 for id in ids {
                     try await store.setFavorite(videoID: id, isFavorite: isFavorite)
-                    if let index = rows.firstIndex(where: { $0.id == id }) {
-                        if !isFavorite, favoritesOnly {
-                            rows.remove(at: index)
-                        } else {
-                            rows[index].isFavorite = isFavorite
-                        }
-                    }
-                    if var current = detail, current.id == id {
-                        current.isFavorite = isFavorite
-                        detail = current
-                    }
                 }
-            } catch {
-                errorMessage = error.localizedDescription
-            }
-            await reloadAndWait()
-            if let selectedID {
-                await loadDetail(id: selectedID)
             }
         }
+    }
+
+    /// Stores a change on the server and shows it here. The whole list is read again only when the server's revision
+    /// says that something else changed too, such as from another device.
+    private func apply(
+        _ change: LibraryChange,
+        to ids: Set<Int64>,
+        write: (RemoteIndex) async throws -> Void
+    ) async {
+        guard let store, !ids.isEmpty else { return }
+        let library = libraryToken
+        let before = try? await store.indexRevision()
+        var stored = true
+        do {
+            try await write(store)
+        } catch {
+            errorMessage = error.localizedDescription
+            stored = false
+        }
+        guard library == libraryToken else { return }
+        if stored { showInDetail(change, for: ids) }
+        let after = try? await store.indexRevision()
+        guard library == libraryToken else { return }
+        if stored, let before, let after,
+           let snapshot = startupSnapshot?.caughtUp(with: before)
+               .applying(change, to: ids, before: before, after: after) {
+            startupSnapshot = snapshot
+            scheduleStartupSave()
+            if let listedRevision, !before.hasOtherList(than: listedRevision) { self.listedRevision = after }
+            favoriteCount = after.favoriteCount
+            recentCount = after.recentCount
+            await show(change, for: ids)
+            return
+        }
+        await reloadAndWait()
+        if !stored, let selectedID { await loadDetail(id: selectedID) }
+        await captureStartupSnapshot()
+    }
+
+    private func show(_ change: LibraryChange, for ids: Set<Int64>) async {
+        // A row that is not listed may belong there now, and Recent has its own order and length.
+        var isView = false
+        if case .viewed = change { isView = true }
+        guard isView ? !recentOnly : ids.isSubset(of: Set(rows.map(\.id))) else {
+            await reloadAndWait()
+            return
+        }
+        guard !isView else { return }
+        var listed = rows
+        for index in listed.indices where ids.contains(listed[index].id) {
+            switch change {
+            case .watch(let progress):
+                listed[index].watchStatus = progress.status
+                listed[index].watchPosition = progress.position
+            case .favorite(let isFavorite):
+                listed[index].isFavorite = isFavorite
+            case .viewed:
+                break
+            }
+        }
+        listed.removeAll {
+            ids.contains($0.id) && (!matchesFilter($0.watchStatus) || (favoritesOnly && !$0.isFavorite))
+        }
+        rows = listed
+        applySort()
+        // A list that is being read right now may be from before the change.
+        if reloadTask != nil { scheduleReload() }
+    }
+
+    private func showInDetail(_ change: LibraryChange, for ids: Set<Int64>) {
+        guard var current = detail, ids.contains(current.id) else { return }
+        switch change {
+        case .watch(let progress):
+            current.watchStatus = progress.status
+            current.watchPosition = progress.position
+        case .favorite(let isFavorite):
+            current.isFavorite = isFavorite
+        case .viewed:
+            return
+        }
+        detail = current
     }
 
     private func resumeTime(for id: Int64, fromStart: Bool) -> TimeInterval? {
@@ -606,112 +736,143 @@ final class LibraryModel {
     }
 
     func groupSubjectsNow() {
-        groupingSuppressed = false
-        startSubjectGrouping()
+        stopWatchingGrouping()
+        watchSubjectGrouping(start: true)
     }
 
     func stopGroupingSubjects() {
-        stopSubjectGrouping(suppress: true)
+        stopWatchingGrouping()
         groupingNote = "Grouping stopped. Subjects already saved stay on the index server."
         let store = store
         Task { try? await store?.stopGrouping() }
     }
 
-    private func connect() async {
-        await prepareForNewLibrary()
+    /// The server was away when the app connected, so this asks until it is back.
+    private func waitForServer(firstWait: TimeInterval = 5) {
+        reconnectTask?.cancel()
+        reconnectTask = Task {
+            var wait = firstWait
+            while true {
+                try? await Task.sleep(for: .seconds(wait))
+                guard !Task.isCancelled, let base = IndexSettings.url(), let token = IndexSettings.token() else { return }
+                if (try? await IndexDirectory.catalog(baseURL: base, token: token)) != nil {
+                    guard !Task.isCancelled else { return }
+                    // Connecting cancels this task, so it runs in its own.
+                    Task { await self.connect(keepingPlace: true) }
+                    return
+                }
+                wait = min(max(wait, 5) * 2, 60)
+            }
+        }
+    }
+
+    /// Someone who comes back to the app does not wait for the next try.
+    private func reconnectNow() {
+        guard reconnectTask != nil else { return }
+        waitForServer(firstWait: 0)
+    }
+
+    /// `keepingPlace` leaves the open video, the collection, and the list as they are while the app connects again.
+    private func connect(keepingPlace: Bool = false) async {
+        let attempt = await prepareForNewLibrary(keepingPlace: keepingPlace)
         guard let base = IndexSettings.url(), let token = IndexSettings.token() else {
             indexReady = false
-            indexConnected = false
             statusBanner = "Add the index server in Settings."
             return
         }
         indexServerURL = base.absoluteString
         let savedDatabase = UserDefaults.standard.string(forKey: IndexSettings.databaseKey)
+        // The last list shows at once. Away from home, the server can take a minute to fail.
+        if !keepingPlace, let savedDatabase, showSnapshot(base: base, database: savedDatabase) {
+            indexReady = true
+            didStart = true
+            statusBanner = "Connecting…"
+        }
         do {
             let catalog = try await IndexDirectory.catalog(baseURL: base, token: token)
+            guard attempt == libraryToken else { return }
             catalogMatches = catalog.libraries
             if let savedDatabase, let match = catalog.libraries.first(where: { $0.database == savedDatabase }) {
-                await openRemote(match)
+                await openRemote(match, attempt: attempt)
             } else if catalog.libraries.count == 1, let only = catalog.libraries.first {
-                await openRemote(only)
+                await openRemote(only, attempt: attempt)
             } else if catalog.libraries.isEmpty {
                 indexReady = false
-                indexConnected = false
                 statusBanner = "The index server has no library yet. Add one from the Mac."
             } else {
                 identityChoices = catalog.libraries
                 indexReady = false
-                indexConnected = false
             }
         } catch {
-            await showOfflineSnapshot(base: base, database: savedDatabase, error: error)
+            guard attempt == libraryToken else { return }
+            showOffline(base: base, database: savedDatabase, error: error)
         }
     }
 
-    private func openRemote(_ entry: AppDataCatalog.Entry) async {
+    private func openRemote(_ entry: AppDataCatalog.Entry, attempt: Int) async {
         identityChoices = nil
         guard let base = IndexSettings.url(), let token = IndexSettings.token() else {
             indexReady = false
-            indexConnected = false
             statusBanner = "Add the index server in Settings."
             return
         }
         UserDefaults.standard.set(entry.database, forKey: IndexSettings.databaseKey)
-        let snapshotKey = IndexSettings.snapshotKey(base: base, database: entry.database)
-        startupDatabasePath = snapshotKey
-        if let snapshot = StartupCache.load(databasePath: snapshotKey) {
-            applyStartupSnapshot(snapshot)
-        }
+        _ = showSnapshot(base: base, database: entry.database)
         let remote = RemoteIndex(baseURL: base, token: token, database: entry.database)
-        store = remote
         do {
             let info = try await remote.info()
+            guard attempt == libraryToken else { return }
+            store = remote
+            // Cards that showed before the app connected had no server to ask for their pictures.
+            forgetThumbnails()
             sharedArchivePath = info.archivePath
             serverKeyConfigured = info.keyConfigured
-            if !catalogMatches.contains(where: { $0.database == info.database }) {
-                catalogMatches.append(
-                    AppDataCatalog.Entry(
-                        archivePath: info.archivePath,
-                        database: info.database,
-                        playbackURL: info.playbackURL
-                    )
-                )
-            }
+            includeSubfolders = info.includeSubfolders
+            statusBanner = nil
             indexConnected = true
             indexReady = true
         } catch {
-            store = nil
-            indexConnected = false
-            await showOfflineSnapshot(base: base, database: entry.database, error: error)
+            guard attempt == libraryToken else { return }
+            showOffline(base: base, database: entry.database, error: error)
             return
         }
-        if await startupSnapshotIsCurrent() {
-            startSubjectGrouping()
-            if libraryCount == 0, !isScanning { rescan() }
-            return
+        // A video opened while the server was away has no details yet.
+        if let selectedID { await loadDetail(id: selectedID) }
+        if await !startupSnapshotIsCurrent() {
+            await reloadAndWait()
+            await refreshCollections()
+            await captureStartupSnapshot()
         }
-        await reloadAndWait()
-        await refreshCollections()
-        await captureStartupSnapshot()
-        startSubjectGrouping()
+        guard attempt == libraryToken else { return }
+        shownRevision = startupSnapshot?.revision ?? .empty
+        watchSubjectGrouping()
         if libraryCount == 0, !isScanning { rescan() }
     }
 
-    private func showOfflineSnapshot(base: URL, database: String?, error: Error) async {
+    /// False when this library has not been opened on this device before.
+    private func showSnapshot(base: URL, database: String) -> Bool {
+        let key = IndexSettings.snapshotKey(base: base, database: database)
+        if startupDatabasePath != key {
+            startupDatabasePath = key
+            startupSnapshot = nil
+        }
+        guard let snapshot = startupSnapshot ?? StartupCache.load(databasePath: key) else { return false }
+        applyStartupSnapshot(snapshot)
+        if let root = snapshot.scan.rootPath, !root.isEmpty {
+            sharedArchivePath = root
+        }
+        return true
+    }
+
+    private func showOffline(base: URL, database: String?, error: Error) {
         store = nil
         indexConnected = false
-        if let database {
-            let key = IndexSettings.snapshotKey(base: base, database: database)
-            if let snapshot = StartupCache.load(databasePath: key) {
-                startupDatabasePath = key
-                applyStartupSnapshot(snapshot)
-                if let root = snapshot.scan.rootPath, !root.isEmpty {
-                    sharedArchivePath = root
-                }
-                indexReady = true
-                statusBanner = "The index server isn't available. Showing the library from the last time it opened. Changes from this session are not saved."
-                return
-            }
+        waitForServer()
+        if let database, showSnapshot(base: base, database: database) {
+            indexReady = true
+            // This shows under the library name, where only a word or two fits on an iPhone.
+            statusBanner = "Offline"
+            return
         }
         indexReady = false
         rows = []
@@ -720,18 +881,28 @@ final class LibraryModel {
         statusBanner = error.localizedDescription
     }
 
-    private func performScan(generation: Int, started: Date) async {
+    /// A server that does not keep the setting needs it with each rescan.
+    private var subfoldersForOlderServer: Bool? {
+        guard includeSubfolders == nil else { return nil }
+        return UserDefaults.standard.object(forKey: "includeSubfolders") as? Bool ?? true
+    }
+
+    private func performScan(generation: Int, started: Date, confirmedRemovals: Int?) async {
         defer {
             if self.scanGeneration == generation {
                 self.isScanning = false
                 self.scanProgress = nil
-                self.startSubjectGrouping()
+                self.shownRevision = self.startupSnapshot?.revision ?? .empty
+                self.watchSubjectGrouping()
             }
         }
         guard let store else { return }
-        let includeSubfolders = UserDefaults.standard.object(forKey: "includeSubfolders") as? Bool ?? true
+        await subfolderSave?.value
         do {
-            _ = try await store.startRescan(includeSubfolders: includeSubfolders)
+            _ = try await store.startRescan(
+                includeSubfolders: subfoldersForOlderServer,
+                confirmedRemovals: confirmedRemovals
+            )
             while scanGeneration == generation {
                 let status = try await store.rescanStatus()
                 guard scanGeneration == generation else { return }
@@ -739,7 +910,9 @@ final class LibraryModel {
                     consume(progress, generation: generation)
                 }
                 if !status.running {
-                    if let message = status.error, !message.isEmpty {
+                    if let summary = status.summary, summary.canConfirmRemoval {
+                        statusBanner = Self.banner(for: summary, started: started)
+                    } else if let message = status.error, !message.isEmpty {
                         errorMessage = message
                     } else if let summary = status.summary {
                         statusBanner = Self.banner(for: summary, started: started)
@@ -751,6 +924,10 @@ final class LibraryModel {
                     await captureStartupSnapshot()
                     if let selectedID {
                         await loadDetail(id: selectedID)
+                    }
+                    // Asked last, because the answer can start another rescan.
+                    if scanGeneration == generation, let summary = status.summary, summary.canConfirmRemoval {
+                        missingVideos = summary.withheld
                     }
                     return
                 }
@@ -770,8 +947,12 @@ final class LibraryModel {
         }
     }
 
-    private func prepareForNewLibrary() async {
-        stopSubjectGrouping(suppress: false)
+    /// Returns the token that this connection owns. A later one makes it out of date.
+    private func prepareForNewLibrary(keepingPlace: Bool = false) async -> Int {
+        reconnectTask?.cancel()
+        reconnectTask = nil
+        await flushStartupSave()
+        stopWatchingGrouping()
         scanGeneration += 1
         scanSession?.cancel()
         isScanning = false
@@ -784,15 +965,23 @@ final class LibraryModel {
         playingVideoID = nil
         playerExpanded = false
         lastNoted = [:]
-        rows = []
-        stopChoosing()
-        selectedID = nil
-        detail = nil
         detailGeneration += 1
-        libraryCount = 0
-        lastScan = nil
-        collections = []
-        collectionTag = nil
+        listedRevision = nil
+        shownRevision = nil
+        includeSubfolders = nil
+        missingVideos = nil
+        if !keepingPlace {
+            rows = []
+            stopChoosing()
+            selectedID = nil
+            detail = nil
+            libraryCount = 0
+            lastScan = nil
+            collections = []
+            collectionTag = nil
+            startupSnapshot = nil
+            startupDatabasePath = nil
+        }
         groupingNote = nil
         groupingDetail = nil
         groupingCompleted = 0
@@ -800,8 +989,11 @@ final class LibraryModel {
         statusBanner = nil
         identityChoices = nil
         libraryToken += 1
+        let attempt = libraryToken
+        indexConnected = false
         forgetThumbnails()
         await closeStore()
+        return attempt
     }
 
     private func closeStore() async {
@@ -817,14 +1009,21 @@ final class LibraryModel {
         }
         do {
             try await store.refreshLocalTags()
-            let listed = try await store.subjectCollections()
-            collections = listed
-            if let collectionTag, !listed.contains(where: { $0.tag == collectionTag }) {
-                self.collectionTag = nil
-                scheduleReload()
-            }
+            try await reloadSubjectCollections()
         } catch {
             errorMessage = error.localizedDescription
+        }
+    }
+
+    private func reloadSubjectCollections() async throws {
+        guard let store else { return }
+        let library = libraryToken
+        let listed = try await store.subjectCollections()
+        guard library == libraryToken else { return }
+        collections = listed
+        if let collectionTag, !listed.contains(where: { $0.tag == collectionTag }) {
+            self.collectionTag = nil
+            scheduleReload()
         }
     }
 
@@ -862,6 +1061,11 @@ final class LibraryModel {
         let recent = recentOnly
         guard let store else {
             rows = []
+            // Filters still work on the saved list while the server is away. Search needs the server.
+            if let startupSnapshot {
+                applyStartupSnapshot(startupSnapshot)
+                return
+            }
             libraryCount = 0
             favoriteCount = 0
             recentCount = 0
@@ -869,6 +1073,8 @@ final class LibraryModel {
             return
         }
         do {
+            // Asked first, so a change that arrives during the read is noticed by the next check.
+            let info = try await store.info()
             let listed = try await store.list(
                 matching: query,
                 scope: scope,
@@ -877,10 +1083,6 @@ final class LibraryModel {
                 favoritesOnly: favorites,
                 recentOnly: recent
             )
-            let count = try await store.count()
-            let favoritesTotal = try await store.favoriteCount()
-            let recentTotal = try await store.recentCount()
-            let info = try await store.scanInfo()
             guard token == libraryToken else { return }
             guard query == searchText, scope == searchScope, watch == watchFilter,
                   collection == collectionTag, favorites == favoritesOnly, recent == recentOnly else {
@@ -889,10 +1091,11 @@ final class LibraryModel {
             }
             rows = listed
             applySort()
-            libraryCount = count
-            favoriteCount = favoritesTotal
-            recentCount = recentTotal
-            lastScan = info.finishedAt
+            listedRevision = info.revision
+            libraryCount = info.revision.videoCount
+            favoriteCount = info.revision.favoriteCount
+            recentCount = info.revision.recentCount
+            lastScan = info.scan.finishedAt
         } catch {
             guard token == libraryToken else { return }
             errorMessage = error.localizedDescription
@@ -948,6 +1151,7 @@ final class LibraryModel {
             return
         }
         lastNoted[videoID] = progress
+        patchStartupWatch(videoID: videoID, progress: progress)
         if let index = rows.firstIndex(where: { $0.id == videoID }) {
             if matchesFilter(progress.status) {
                 rows[index].watchStatus = progress.status
@@ -975,21 +1179,21 @@ final class LibraryModel {
         }
     }
 
-    private func startSubjectGrouping() {
-        guard !groupingSuppressed, groupingTask == nil, !isScanning, store != nil else { return }
+    /// Shows how far the server is. Only Group Subjects asks it to start.
+    private func watchSubjectGrouping(start: Bool = false) {
+        guard groupingTask == nil, !isScanning, store != nil else { return }
         let token = groupingToken
-        groupingTask = Task { await self.watchGrouping(token: token) }
+        groupingTask = Task { await self.watchGrouping(token: token, start: start) }
     }
 
-    private func stopSubjectGrouping(suppress: Bool) {
-        if suppress { groupingSuppressed = true }
+    private func stopWatchingGrouping() {
         groupingToken += 1
         groupingTask?.cancel()
         groupingTask = nil
         groupingRunning = false
     }
 
-    private func watchGrouping(token: Int) async {
+    private func watchGrouping(token: Int, start: Bool) async {
         defer {
             if token == groupingToken {
                 groupingRunning = false
@@ -997,9 +1201,10 @@ final class LibraryModel {
             }
         }
         guard let store else { return }
-        var lastAssigned = -1
+        var lastAssigned: Int?
+        var wasRunning = false
         do {
-            _ = try await store.startGrouping()
+            if start { _ = try await store.startGrouping() }
             while !Task.isCancelled && token == groupingToken {
                 let status = try await store.groupingStatus()
                 guard token == groupingToken else { return }
@@ -1009,14 +1214,19 @@ final class LibraryModel {
                 groupingNote = status.note
                 groupingDetail = status.detail
                 serverKeyConfigured = status.keyConfigured
-                if status.assigned != lastAssigned {
-                    lastAssigned = status.assigned
-                    await refreshCollections()
-                    await captureStartupSnapshot()
+                if let lastAssigned, status.assigned != lastAssigned {
+                    try? await reloadSubjectCollections()
+                    if collectionTag != nil { scheduleReload() }
                 }
+                lastAssigned = status.assigned
                 if !status.running { break }
+                wasRunning = true
                 try await Task.sleep(nanoseconds: 1_000_000_000)
             }
+            guard wasRunning || start, token == groupingToken else { return }
+            // The offline list is saved once, now that the subjects are complete.
+            try? await reloadSubjectCollections()
+            await captureStartupSnapshot()
         } catch {
             guard token == groupingToken else { return }
             groupingNote = error.localizedDescription
@@ -1040,6 +1250,7 @@ final class LibraryModel {
             collection: collectionTag
         ) else { return }
         rows = listed
+        listedRevision = snapshot.revision
         applySort()
     }
 
@@ -1055,7 +1266,8 @@ final class LibraryModel {
         ) != nil else { return false }
         do {
             let revision = try await store.indexRevision()
-            return startupSnapshot.matches(revision: revision, databaseSize: revision.stamp)
+            return startupSnapshot.caughtUp(with: revision)
+                .matches(revision: revision, databaseSize: revision.stamp)
         } catch {
             return false
         }
@@ -1063,22 +1275,60 @@ final class LibraryModel {
 
     private func captureStartupSnapshot() async {
         guard let store, let startupDatabasePath else { return }
+        let library = libraryToken
         do {
+            // Asked first, so a change that arrives during the read makes this list old, not wrongly current.
+            let info = try await store.info()
             let listed = try await store.list(matching: "", scope: .all)
-            let revision = try await store.indexRevision()
-            let info = try await store.scanInfo()
+            guard library == libraryToken else { return }
             let snapshot = StartupSnapshot(
-                revision: revision,
-                databaseSize: revision.stamp,
+                revision: info.revision,
+                databaseSize: info.revision.stamp,
                 rows: listed,
                 collections: collections,
-                scan: info
+                scan: info.scan
             )
             startupSnapshot = snapshot
+            startupSaveTask?.cancel()
+            startupSaveTask = nil
             await StartupCache.save(snapshot, databasePath: startupDatabasePath)
         } catch {
             return
         }
+    }
+
+    private func patchStartupWatch(videoID: Int64, progress: WatchProgress) {
+        let updated = progress.updatedAt?.timeIntervalSince1970 ?? 0
+        if let listed = listedRevision {
+            listedRevision?.newestWatchUpdate = max(listed.newestWatchUpdate, updated)
+        }
+        guard var snapshot = startupSnapshot,
+              let index = snapshot.rows.firstIndex(where: { $0.id == videoID }) else { return }
+        snapshot.rows[index].watchStatus = progress.status
+        snapshot.rows[index].watchPosition = progress.position
+        snapshot.revision.newestWatchUpdate = max(snapshot.revision.newestWatchUpdate, updated)
+        snapshot.databaseSize = snapshot.revision.stamp
+        startupSnapshot = snapshot
+        scheduleStartupSave()
+    }
+
+    /// The file holds the whole list, so small changes are written together every few minutes and when the app
+    /// leaves the screen. If the app is ended first, the next launch reads the list again.
+    private func scheduleStartupSave() {
+        guard startupSaveTask == nil else { return }
+        startupSaveTask = Task {
+            try? await Task.sleep(for: .seconds(300))
+            guard !Task.isCancelled else { return }
+            await flushStartupSave()
+        }
+    }
+
+    private func flushStartupSave() async {
+        guard startupSaveTask != nil else { return }
+        startupSaveTask?.cancel()
+        startupSaveTask = nil
+        guard let startupSnapshot, let startupDatabasePath else { return }
+        await StartupCache.save(startupSnapshot, databasePath: startupDatabasePath)
     }
 
     private static func banner(for summary: ScanSummary, started: Date) -> String {
@@ -1089,6 +1339,9 @@ final class LibraryModel {
         let elapsed = Format.elapsed(Date().timeIntervalSince(started))
         if summary.ioErrors > 0 {
             return "Scan finished in \(elapsed) with errors · \(updated) updated. Missing files were left in the index."
+        }
+        if let withheld = summary.withheld {
+            return "Scan finished in \(elapsed) · \(updated) updated · \(Format.decimal(Int64(withheld))) missing videos were kept"
         }
         let removed = Format.decimal(Int64(summary.removed))
         return "Scan finished in \(elapsed) · \(updated) updated · \(removed) removed"

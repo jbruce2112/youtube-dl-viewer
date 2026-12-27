@@ -140,6 +140,140 @@ final class LibraryFlowUITests: XCTestCase {
         attach(app, name: "08-resumed")
     }
 
+    /// The server finds a new video by itself. The app shows it when someone comes back to it.
+    @MainActor
+    func testNewVideoArrivesWhenTheAppComesBack() async throws {
+        let archive = try archiveFolder()
+        let file = archive.appendingPathComponent("Fresh Arrival.mp4")
+        defer { try? FileManager.default.removeItem(at: file) }
+        let app = try launch()
+        XCTAssertTrue(app.buttons["Lecture Notes"].waitForExistence(timeout: 20), app.debugDescription)
+        XCTAssertFalse(app.buttons["Fresh Arrival"].exists)
+        try Data("sample video bytes".utf8).write(to: file)
+        try await rescanOnServer()
+        XCUIDevice.shared.press(.home)
+        app.activate()
+        XCTAssertTrue(app.buttons["Fresh Arrival"].waitForExistence(timeout: 10), app.debugDescription)
+        attach(app, name: "09-new-video")
+
+        try FileManager.default.removeItem(at: file)
+        try await rescanOnServer()
+        XCUIDevice.shared.press(.home)
+        app.activate()
+        XCTAssertTrue(app.buttons["Fresh Arrival"].waitForNonExistence(timeout: 10), app.debugDescription)
+    }
+
+    @MainActor
+    func testMissingVideosAreRemovedOnlyAfterAsking() async throws {
+        let archive = try archiveFolder()
+        try await rescanOnServer()
+        let sample = try await videoCount()
+        let clips = (1...14).map { archive.appendingPathComponent("Missing Clip \($0).mp4") }
+        defer { clips.forEach { try? FileManager.default.removeItem(at: $0) } }
+        for (index, clip) in clips.enumerated() { try Data(repeating: 1, count: 100 + index).write(to: clip) }
+        try await rescanOnServer()
+        let app = try launch()
+        // The newest videos are on top, and the grid only makes the cards that are near the screen.
+        let clip = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Missing Clip'")).firstMatch
+        XCTAssertTrue(clip.waitForExistence(timeout: 20), app.debugDescription)
+        let before = try await videoCount()
+        XCTAssertEqual(before, sample + 14)
+        for clip in clips { try FileManager.default.removeItem(at: clip) }
+
+        app.buttons["Settings"].firstMatch.tap()
+        let rescan = app.buttons["Rescan"].firstMatch
+        XCTAssertTrue(rescan.waitForExistence(timeout: 5), app.debugDescription)
+        rescan.tap()
+        let question = app.alerts["14 Videos Are Missing"]
+        XCTAssertTrue(question.waitForExistence(timeout: 15), app.debugDescription)
+        attach(app, name: "10-missing-videos")
+        question.buttons["Keep Them"].tap()
+        XCTAssertTrue(question.waitForNonExistence(timeout: 5))
+        let kept = try await videoCount()
+        XCTAssertEqual(kept, sample + 14)
+
+        rescan.tap()
+        XCTAssertTrue(question.waitForExistence(timeout: 15), app.debugDescription)
+        question.buttons["Remove from Library"].tap()
+        var left = before
+        for _ in 0..<40 where left != sample {
+            try await Task.sleep(for: .milliseconds(250))
+            left = try await videoCount()
+        }
+        XCTAssertEqual(left, sample)
+        app.buttons["Done"].tap()
+        XCTAssertTrue(clip.waitForNonExistence(timeout: 5), app.debugDescription)
+    }
+
+    @MainActor
+    func testReconnectsWhenTheServerIsBack() throws {
+        let work = try folder("INDEX_WORK")
+        let away = work.appendingPathComponent("server-away")
+        defer { try? FileManager.default.removeItem(at: away) }
+        let app = try launch()
+        let notes = app.buttons["Lecture Notes"]
+        XCTAssertTrue(notes.waitForExistence(timeout: 20), app.debugDescription)
+        // Time to save the list that shows while the server is away.
+        RunLoop.current.run(until: Date().addingTimeInterval(2))
+        app.terminate()
+        try Data().write(to: away)
+        RunLoop.current.run(until: Date().addingTimeInterval(2))
+
+        app.launch()
+        XCTAssertTrue(notes.waitForExistence(timeout: 20), app.debugDescription)
+        attach(app, name: "11-server-away")
+        notes.tap()
+        let watched = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Mark '")).firstMatch
+        XCTAssertFalse(watched.waitForExistence(timeout: 3), "The details come from the server.")
+        try FileManager.default.removeItem(at: away)
+        // Still on the same video, without a tap.
+        XCTAssertTrue(watched.waitForExistence(timeout: 60), app.debugDescription)
+        attach(app, name: "12-server-back")
+    }
+
+    private func folder(_ name: String) throws -> URL {
+        guard let path = ProcessInfo.processInfo.environment[name] else {
+            throw XCTSkip("Run scripts/test-ios.sh, which starts the index server this test needs.")
+        }
+        return URL(fileURLWithPath: path, isDirectory: true)
+    }
+
+    private func archiveFolder() throws -> URL { try folder("INDEX_ARCHIVE") }
+
+    /// Asks the server directly, as another device would.
+    @MainActor
+    private func request(_ method: String, _ suffix: String) async throws -> [String: Any] {
+        let environment = ProcessInfo.processInfo.environment
+        let base = try XCTUnwrap(environment["INDEX_URL"]), token = try XCTUnwrap(environment["INDEX_TOKEN"])
+        func send(_ method: String, _ path: String) async throws -> [String: Any] {
+            var request = URLRequest(url: try XCTUnwrap(URL(string: base + path)))
+            request.httpMethod = method
+            request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+            if method != "GET" { request.httpBody = Data("{}".utf8) }
+            let (data, _) = try await URLSession.shared.data(for: request)
+            return try XCTUnwrap(try JSONSerialization.jsonObject(with: data) as? [String: Any])
+        }
+        let catalog = try await send("GET", "/v1/catalog")
+        let library = try XCTUnwrap((catalog["libraries"] as? [[String: Any]])?.first?["database"] as? String)
+        return try await send(method, "/v1/libraries/\(library)/\(suffix)")
+    }
+
+    @MainActor
+    private func rescanOnServer() async throws {
+        _ = try await request("POST", "rescan")
+        for _ in 0..<60 {
+            if try await request("GET", "rescan")["running"] as? Bool == false { return }
+            try await Task.sleep(for: .milliseconds(250))
+        }
+        XCTFail("The rescan did not finish.")
+    }
+
+    @MainActor
+    private func videoCount() async throws -> Int {
+        let answer = try await request("GET", "count")
+        return try XCTUnwrap(answer["count"] as? Int)
+    }
+
     @MainActor
     func testSelectSeveralVideos() throws {
         let app = try launch()
