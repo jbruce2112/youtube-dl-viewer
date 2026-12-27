@@ -104,8 +104,9 @@ final class LibraryFlowUITests: XCTestCase {
         XCTAssertTrue(search.waitForExistence(timeout: 3), app.debugDescription)
         search.tap()
         search.typeText("Reykjavik")
-        XCTAssertTrue(app.buttons["Björk — Live in Reykjavik"].waitForExistence(timeout: 4))
-        XCTAssertFalse(app.buttons["Never Gonna Give You Up"].exists)
+        // Both cards are on screen until the search comes back.
+        XCTAssertTrue(app.buttons["Never Gonna Give You Up"].waitForNonExistence(timeout: 4))
+        XCTAssertTrue(app.buttons["Björk — Live in Reykjavik"].exists)
         attach(app, name: "06-search")
 
         if app.buttons["Close"].exists {
