@@ -322,16 +322,6 @@ struct ContentView: View {
     @ToolbarContentBuilder
     private var toolbar: some ToolbarContent {
         ToolbarItemGroup(placement: .navigation) {
-            Menu {
-                ForEach(model.serverLibraries) { library in
-                    Button(library.title) { model.openLibrary(library.database) }
-                }
-            } label: {
-                Label("Library", systemImage: "folder")
-            }
-            .disabled(model.serverLibraries.count < 2)
-            .help("Choose a library")
-
             if model.isScanning {
                 Button {
                     model.stopScan()
@@ -348,6 +338,19 @@ struct ContentView: View {
                 .help("Rescan the archive folder")
                 .disabled(model.folderURL == nil)
             }
+
+            // The toolbar joins neighboring buttons into one control, but not a menu.
+            // Keeping the menu here leaves Rescan and Library Status separate.
+            // A ToolbarSpacer does not: it lands beside the sidebar button instead.
+            Menu {
+                ForEach(model.serverLibraries) { library in
+                    Button(library.title) { model.openLibrary(library.database) }
+                }
+            } label: {
+                Label("Library", systemImage: "folder")
+            }
+            .disabled(model.serverLibraries.count < 2)
+            .help("Choose a library")
 
             Button {
                 openWindow(id: LibraryStatusView.windowID)
