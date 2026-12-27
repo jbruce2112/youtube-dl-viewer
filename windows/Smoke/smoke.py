@@ -161,6 +161,10 @@ def use(app, window, handle, stub):
     before = len(stub.asked("PUT", "/videos/1/watch"))
     check("positions are saved again when the server is back",
           bool(wait(lambda: len(stub.asked("PUT", "/videos/1/watch")) > before, 30)))
+    # The app has to close with its other window open.
+    next(e for e in window.descendants(control_type="Button") if e.window_text() == "Review duplicates").invoke()
+    check("the duplicates window opens again", wait(lambda: any(
+        w.window_text() == "Duplicates" for w in Desktop(backend="uia").windows(process=app.pid))) is not None)
     started = time.time()
     window.close()
     check("the app closes", wait(lambda: app.poll() is not None, 15) is not None, f"after {time.time() - started:.1f} s")
@@ -200,7 +204,7 @@ def review_duplicates(app, window, stub):
     find("Button", "Done").invoke()
     wait(lambda: find("Button", "Copy rm Commands") is None)
 
-    find("Button", "Show in Library").invoke()
+    find("Hyperlink", "Show in Library").invoke()
     check("a copy is shown in the library", wait(lambda: stub.asked("GET", r"/videos/2$")) is not None)
     review.close()
     check("only the duplicates window closes", wait(lambda: not any(
