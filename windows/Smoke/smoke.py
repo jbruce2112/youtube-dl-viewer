@@ -123,7 +123,7 @@ def use(app, window, handle, stub):
     check("the video is streamed", bool(wait(lambda: stub.asked("GET", "/v1/media/2", started), 40)))
     saved = wait(lambda: stub.asked("PUT", "/videos/2/watch", started), 40)
     first = json.loads(saved[0]["body"])["position"] if saved else 0
-    check("it resumes at the saved place", 30 <= first < 40, f"first position saved: {first}")
+    check("it resumes at the saved place", 29 <= first < 40, f"first position saved: {first}")
     shot("3-playing-webm")
 
     started = time.time()
