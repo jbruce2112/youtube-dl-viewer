@@ -67,6 +67,8 @@ final class LibraryModel {
     var lastScan: Date?
     var statusBanner: String?
     var errorMessage: String?
+    /// The server's setting. Nil until the app connects, and with a server that does not keep it yet.
+    private(set) var includeSubfolders: Bool?
     var indexServerURL = ""
     var indexTokenIsSet = false
     var indexReady = false
@@ -101,12 +103,10 @@ final class LibraryModel {
     private var groupingTask: Task<Void, Never>?
     private var groupingToken = 0
     private var groupingSuppressed = false
+    private var subfolderSave: Task<Void, Never>?
 
     init() {
-        UserDefaults.standard.register(defaults: [
-            "includeSubfolders": true,
-            "libraryLayout": LibraryLayout.grid.rawValue,
-        ])
+        UserDefaults.standard.register(defaults: ["libraryLayout": LibraryLayout.grid.rawValue])
         let scopeRaw = UserDefaults.standard.string(forKey: "searchScope") ?? SearchScope.all.rawValue
         searchScope = SearchScope(rawValue: scopeRaw) ?? .all
         let filterRaw = UserDefaults.standard.string(forKey: "watchFilter") ?? WatchFilter.all.rawValue
@@ -230,6 +230,23 @@ final class LibraryModel {
         indexServerURL = trimmedURL
         indexTokenIsSet = !kept.isEmpty
         Task { await connect() }
+    }
+
+    func setIncludeSubfolders(_ included: Bool) {
+        guard let store, let previous = includeSubfolders else { return }
+        includeSubfolders = included
+        let library = libraryToken
+        let earlier = subfolderSave
+        subfolderSave = Task {
+            await earlier?.value
+            do {
+                try await store.setIncludeSubfolders(included)
+            } catch {
+                guard library == libraryToken else { return }
+                includeSubfolders = previous
+                errorMessage = error.localizedDescription
+            }
+        }
     }
 
     func chooseLibrary(_ entry: AppDataCatalog.Entry) async {
@@ -595,6 +612,7 @@ final class LibraryModel {
             let info = try await remote.info()
             sharedArchivePath = info.archivePath
             serverKeyConfigured = info.keyConfigured
+            includeSubfolders = info.includeSubfolders
             if !catalogMatches.contains(where: { $0.database == info.database }) {
                 catalogMatches.append(
                     AppDataCatalog.Entry(
@@ -647,6 +665,12 @@ final class LibraryModel {
         statusBanner = error.localizedDescription
     }
 
+    /// A server that does not keep the setting needs it with each rescan.
+    private var subfoldersForOlderServer: Bool? {
+        guard includeSubfolders == nil else { return nil }
+        return UserDefaults.standard.object(forKey: "includeSubfolders") as? Bool ?? true
+    }
+
     private func performScan(generation: Int, started: Date) async {
         defer {
             if self.scanGeneration == generation {
@@ -656,9 +680,9 @@ final class LibraryModel {
             }
         }
         guard let store else { return }
-        let includeSubfolders = UserDefaults.standard.object(forKey: "includeSubfolders") as? Bool ?? true
+        await subfolderSave?.value
         do {
-            _ = try await store.startRescan(includeSubfolders: includeSubfolders)
+            _ = try await store.startRescan(includeSubfolders: subfoldersForOlderServer)
             while scanGeneration == generation {
                 let status = try await store.rescanStatus()
                 guard scanGeneration == generation else { return }
@@ -711,6 +735,7 @@ final class LibraryModel {
         playingVideoID = nil
         playerExpanded = false
         lastNoted = [:]
+        includeSubfolders = nil
         rows = []
         selectedID = nil
         detail = nil

@@ -194,8 +194,11 @@ final class RemovalTests: XCTestCase {
             }
             XCTFail(what)
         }
-        // This one leaves subfolders out, and the scheduled ones do the same.
-        _ = try await client.startRescan(includeSubfolders: false)
+        let fresh = try await client.info()
+        XCTAssertEqual(fresh.includeSubfolders, true)
+        // The setting is the server's, so the scheduled rescans leave subfolders out too.
+        try await client.setIncludeSubfolders(false)
+        _ = try await client.startRescan()
         try await wait("The first rescan did not finish.") { $0.summary != nil }
         let before = try await client.indexRevision()
         XCTAssertEqual(before.videoCount, 14)
@@ -213,10 +216,21 @@ final class RemovalTests: XCTestCase {
         XCTAssertTrue(after.hasOtherList(than: before))
         XCTAssertFalse(after.hasOtherList(than: after))
 
+        // An older app sends its own setting. That does not change what the server does next.
+        _ = try await client.startRescan(includeSubfolders: true)
+        try await wait("The subfolder was not read.") { _ in try await client.count() == 16 }
+        let saved = try await client.info()
+        XCTAssertEqual(saved.includeSubfolders, false)
+        try library.write("Sub/Later.mp4")
+        try library.write("Late.mp4")
+        try await wait("The second new video did not arrive.") { _ in try await client.count() >= 17 }
+        let scheduled = try await client.count()
+        XCTAssertEqual(scheduled, 17)
+
         for index in 0..<12 { try library.remove("Clip \(index).mp4") }
         try await wait("The missing videos were not noticed.") { $0.summary?.withheld == 12 }
         let kept = try await client.count()
-        XCTAssertEqual(kept, 15)
+        XCTAssertEqual(kept, 17)
     }
 
     func testAScanWithoutSubfoldersLeavesTheirVideos() async throws {

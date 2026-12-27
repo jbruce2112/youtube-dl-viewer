@@ -120,9 +120,14 @@ struct IndexMediaTicket: Codable, Sendable {
 }
 
 struct IndexRescanBody: Codable, Sendable {
-    var includeSubfolders: Bool
+    /// Older apps send their own setting. It counts for that rescan only.
+    var includeSubfolders: Bool?
     /// How many missing videos the user agreed to remove. Older apps leave it out.
     var confirmedRemovals: Int?
+}
+
+struct IndexScanSettings: Codable, Sendable {
+    var includeSubfolders: Bool
 }
 
 struct IndexListPage: Codable, Sendable {
@@ -207,6 +212,8 @@ public struct IndexLibraryInfo: Codable, Sendable, Equatable {
     public var revision: IndexRevision
     public var scan: ScanInfo
     public var keyConfigured: Bool
+    /// Whether every rescan looks in subfolders. Nil from a server that does not keep this setting yet.
+    public var includeSubfolders: Bool?
 
     public init(
         archivePath: String,
@@ -214,7 +221,8 @@ public struct IndexLibraryInfo: Codable, Sendable, Equatable {
         playbackURL: String?,
         revision: IndexRevision,
         scan: ScanInfo,
-        keyConfigured: Bool
+        keyConfigured: Bool,
+        includeSubfolders: Bool? = nil
     ) {
         self.archivePath = archivePath
         self.database = database
@@ -222,6 +230,7 @@ public struct IndexLibraryInfo: Codable, Sendable, Equatable {
         self.revision = revision
         self.scan = scan
         self.keyConfigured = keyConfigured
+        self.includeSubfolders = includeSubfolders
     }
 }
 
