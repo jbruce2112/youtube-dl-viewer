@@ -355,7 +355,7 @@ private struct DuplicateThumbnail: View {
                     .resizable()
                     .scaledToFit()
             } else {
-                Image(systemName: "film")
+                Image(systemName: copy.isSoundOnly ? "music.note" : "film")
                     .font(.largeTitle)
                     .foregroundStyle(.secondary)
             }

@@ -59,6 +59,8 @@ final class LibraryModel {
     var frameTotal = 0
     var frameRunning = false
     var frameNote: String?
+    /// Files the server found sound and no picture in.
+    var soundOnlyVideos: Set<Int64> = []
     var availabilityCheckCompleted = 0
     var availabilityCheckTotal = 0
     var availabilityCheckRunning = false
@@ -1403,6 +1405,7 @@ final class LibraryModel {
         frameWatchWanted = false
         frameRunning = false
         frameNote = nil
+        soundOnlyVideos = []
         frameNewest = 0
         frameUnsaved = 0
     }
@@ -1427,6 +1430,8 @@ final class LibraryModel {
                 frameTotal = status.total
                 frameRunning = status.running
                 frameNote = status.idleCaption
+                let soundOnly = Set(status.soundOnly ?? [])
+                if soundOnlyVideos != soundOnly { soundOnlyVideos = soundOnly }
                 frameUnsaved += showServerFrames(status.ready)
                 // The download pass saves its own list, so a short run between two misses does not.
                 if frameUnsaved >= 20 || (frameUnsaved > 0 && !status.running && !thumbnailFetchRunning) {

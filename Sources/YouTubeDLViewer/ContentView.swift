@@ -611,7 +611,7 @@ private struct VideoGridCard: View {
                 .resizable()
                 .scaledToFill()
         } else {
-            Image(systemName: "film")
+            Image(systemName: model.soundOnlyVideos.contains(row.id) ? "music.note" : "film")
                 .font(.largeTitle)
                 .foregroundStyle(.tertiary)
         }

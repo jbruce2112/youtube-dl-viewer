@@ -341,8 +341,8 @@ final class IndexServerTests: XCTestCase {
         XCTAssertEqual(downloaded.ready, [])
     }
 
-    func testAFileWithNoPictureIsCountedAsUnreadable() async throws {
-        guard FrameSnapshot.executable() != nil else {
+    func testADamagedFileIsCountedAsUnreadableAndASoundOnlyFileIsNot() async throws {
+        guard let ffmpeg = FrameSnapshot.executable(), MediaProbe.executable() != nil else {
             throw XCTSkip("ffmpeg is not installed.")
         }
         let root = FileManager.default.temporaryDirectory
@@ -351,6 +351,15 @@ final class IndexServerTests: XCTestCase {
         try FileManager.default.createDirectory(at: archive, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: root) }
         try Data("not a video".utf8).write(to: archive.appendingPathComponent("Broken [ccccccccccc].mp4"))
+        let sound = Process()
+        sound.executableURL = ffmpeg
+        sound.arguments = [
+            "-nostdin", "-v", "error", "-f", "lavfi", "-i", "sine=d=2",
+            archive.appendingPathComponent("Sound [ddddddddddd].webm").path,
+        ]
+        try sound.run()
+        sound.waitUntilExit()
+        XCTAssertEqual(sound.terminationStatus, 0)
         let server = try IndexServer(options: IndexServerOptions(
             dataRoot: root.appendingPathComponent("data", isDirectory: true),
             token: "test-token",
@@ -368,7 +377,11 @@ final class IndexServerTests: XCTestCase {
             try await Task.sleep(nanoseconds: 100_000_000)
         }
         let queue = try await client.thumbnailFetchQueue()
-        _ = try await client.recordThumbnailMiss(videoID: try XCTUnwrap(queue.pending.first?.id))
+        XCTAssertEqual(queue.pending.count, 2)
+        let soundID = try XCTUnwrap(queue.pending.first { $0.videoID == "ddddddddddd" }?.id)
+        for target in queue.pending {
+            _ = try await client.recordThumbnailMiss(videoID: target.id)
+        }
         var status = try await client.frameSnapshotStatus(after: 0)
         for _ in 0..<200 where status.running {
             try await Task.sleep(nanoseconds: 100_000_000)
@@ -378,5 +391,6 @@ final class IndexServerTests: XCTestCase {
         XCTAssertEqual(status.failed, 1)
         XCTAssertEqual(status.completed, status.total)
         XCTAssertEqual(status.idleCaption, "1 video could not be read.")
+        XCTAssertEqual(status.soundOnly, [soundID])
     }
 }

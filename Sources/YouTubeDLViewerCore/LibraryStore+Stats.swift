@@ -47,6 +47,27 @@ extension LibraryStore {
         try statement.stepDone()
     }
 
+    /// Files whose current version has sound and no picture.
+    func soundOnlyVideos() throws -> [Int64] {
+        let statement = try connection.prepare(
+            "SELECT v.id FROM videos v WHERE \(Self.isSoundOnly) ORDER BY v.id"
+        )
+        var ids: [Int64] = []
+        while try statement.step() {
+            ids.append(statement.columnInt(0) ?? 0)
+        }
+        return ids
+    }
+
+    /// True for a row of `videos v` that ffprobe found sound and no picture in. Matches `MediaInfo.isSoundOnly`.
+    static let isSoundOnly = """
+        EXISTS (
+            SELECT 1 FROM media_info m
+            WHERE m.video_id = v.id AND m.file_size = v.file_size AND m.file_mtime = v.file_mtime
+              AND m.readable = 1 AND m.video_codec IS NULL AND m.audio_codec IS NOT NULL
+        )
+        """
+
     func forgetUnreadableMedia() throws {
         try connection.exec("DELETE FROM media_info WHERE readable = 0")
     }
@@ -93,6 +114,7 @@ extension LibraryStore {
     /// Everything the catalog knows for the status view. Disk space and the state of the reader come from the server.
     func stats(now: Date = Date()) throws -> LibraryStats {
         var stats = LibraryStats()
+        var soundOnlyWithoutThumbnail = 0
         stats.lastScan = try scanInfo().finishedAt
         let statement = try connection.prepare(
             """
@@ -149,6 +171,7 @@ extension LibraryStore {
                 break
             }
 
+            var isSoundOnly = false
             switch statement.columnInt(13) {
             case nil:
                 stats.mediaPending += 1
@@ -157,7 +180,9 @@ extension LibraryStore {
             default:
                 let videoCodec = statement.columnString(14)
                 videoCodecs.add(MediaProbe.videoLabel(videoCodec), bytes: bytes)
-                audioCodecs.add(MediaProbe.audioLabel(statement.columnString(15)), bytes: bytes)
+                let audioCodec = statement.columnString(15)
+                audioCodecs.add(MediaProbe.audioLabel(audioCodec), bytes: bytes)
+                isSoundOnly = MediaInfo(videoCodec: videoCodec, audioCodec: audioCodec).isSoundOnly
                 if videoCodec != nil {
                     let label = MediaProbe.resolutionLabel(
                         width: statement.columnInt(16).map(Int.init),
@@ -179,7 +204,9 @@ extension LibraryStore {
             if statement.columnInt(21) == 1 { stats.withSubjects += 1 }
 
             let thumbnail = statement.columnString(10) ?? ""
-            if thumbnail.isEmpty {
+            if thumbnail.isEmpty, isSoundOnly {
+                soundOnlyWithoutThumbnail += 1
+            } else if thumbnail.isEmpty {
                 stats.missingThumbnails += 1
             } else if !ThumbnailFile.keepsDownloadedPath(thumbnail, videoPath: path) {
                 stats.sidecarThumbnails += 1
@@ -196,6 +223,7 @@ extension LibraryStore {
             }
         }
 
+        stats.soundOnlyWithoutThumbnail = soundOnlyWithoutThumbnail
         stats.videoCodecs = videoCodecs.byVideos
         stats.audioCodecs = audioCodecs.byVideos
         let order = MediaProbe.resolutionSteps.map { "\($0)p" } + ["Below 144p", "Unknown"]

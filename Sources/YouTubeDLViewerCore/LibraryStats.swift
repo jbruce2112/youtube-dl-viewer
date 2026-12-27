@@ -91,7 +91,10 @@ public struct LibraryStats: Codable, Sendable, Equatable {
     public var serverThumbnails = 0
     /// An image file that was already beside the video.
     public var sidecarThumbnails = 0
+    /// Videos without a thumbnail. Sound-only files are counted in `soundOnlyWithoutThumbnail` instead.
     public var missingThumbnails = 0
+    /// Files with no thumbnail and no picture to make one from. Nil from a server that does not count them.
+    public var soundOnlyWithoutThumbnail: Int?
 
     public var duplicates: [Duplicate] = []
     public var duplicateFiles = 0

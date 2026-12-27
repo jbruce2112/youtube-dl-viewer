@@ -867,6 +867,7 @@ public actor LibraryStore {
     }
 
     /// Videos with no thumbnail whose download found nothing, or that have no page to download from.
+    /// A sound-only file is left out, because it has no frame to take.
     public func frameSnapshotQueue() throws -> [FrameSnapshotTarget] {
         let statement = try connection.prepare(
             """
@@ -880,6 +881,7 @@ public actor LibraryStore {
                     AND trim(COALESCE(v.video_id, '')) = ''
                 )
               )
+              AND NOT \(Self.isSoundOnly)
             ORDER BY v.id
             """
         )

@@ -28,6 +28,8 @@ public struct FrameSnapshotStatus: Codable, Equatable, Sendable {
     public var ready: [ThumbnailReady]
     /// When the newest frame was saved. The client sends it back to ask only for later frames.
     public var newest: Double
+    /// Files with sound and no picture. Nil from a server that does not report them.
+    public var soundOnly: [Int64]?
 
     public init(
         running: Bool,
@@ -37,7 +39,8 @@ public struct FrameSnapshotStatus: Codable, Equatable, Sendable {
         failed: Int,
         note: String?,
         ready: [ThumbnailReady],
-        newest: Double
+        newest: Double,
+        soundOnly: [Int64]? = nil
     ) {
         self.running = running
         self.completed = completed
@@ -47,6 +50,7 @@ public struct FrameSnapshotStatus: Codable, Equatable, Sendable {
         self.note = note
         self.ready = ready
         self.newest = newest
+        self.soundOnly = soundOnly
     }
 
     /// One line for the sidebar once the server is idle, or nil when it has made nothing and nothing went wrong.

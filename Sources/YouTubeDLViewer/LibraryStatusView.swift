@@ -252,27 +252,43 @@ private struct StatusCoverage: View {
 
     var body: some View {
         StatusSection(title: "Thumbnails") {
-            row("With a thumbnail", stats.videos - stats.missingThumbnails)
+            row("With a thumbnail", pictured - stats.missingThumbnails, of: pictured)
             // An image beside the video came from YouTube with the download.
-            row("From YouTube", stats.downloadedThumbnails + stats.sidecarThumbnails)
-            row("Made by the server", stats.serverThumbnails)
-            row("No thumbnail", stats.missingThumbnails)
+            row("From YouTube", stats.downloadedThumbnails + stats.sidecarThumbnails, of: pictured)
+            row("Made by the server", stats.serverThumbnails, of: pictured)
+            row("No thumbnail", stats.missingThumbnails, of: pictured)
+            if soundOnly > 0 {
+                Text(soundOnlyNote)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
         }
         StatusSection(title: "Details") {
-            row("Comments", stats.withComments)
-            row("YouTube tags", stats.withTags)
-            row("Subjects", stats.withSubjects)
+            row("Comments", stats.withComments, of: stats.videos)
+            row("YouTube tags", stats.withTags, of: stats.videos)
+            row("Subjects", stats.withSubjects, of: stats.videos)
             Text(commentNote)
                 .font(.caption)
                 .foregroundStyle(.secondary)
         }
     }
 
-    private func row(_ name: String, _ count: Int) -> some View {
+    private var soundOnly: Int { stats.soundOnlyWithoutThumbnail ?? 0 }
+
+    /// Everything except the files with no thumbnail and no picture to make one from.
+    private var pictured: Int { stats.videos - soundOnly }
+
+    private var soundOnlyNote: String {
+        soundOnly == 1
+            ? "1 sound-only file without a thumbnail is not counted here."
+            : "\(Format.decimal(Int64(soundOnly))) sound-only files without a thumbnail are not counted here."
+    }
+
+    private func row(_ name: String, _ count: Int, of whole: Int) -> some View {
         StatusBarRow(
             name: name,
-            fraction: LibraryStats.fraction(Double(count), of: Double(stats.videos)),
-            value: "\(LibraryStats.percent(count, of: stats.videos)) · \(Format.decimal(Int64(count)))"
+            fraction: LibraryStats.fraction(Double(count), of: Double(whole)),
+            value: "\(LibraryStats.percent(count, of: whole)) · \(Format.decimal(Int64(count)))"
         )
     }
 

@@ -6,6 +6,9 @@ struct MediaInfo: Equatable, Sendable {
     var audioCodec: String?
     var width: Int?
     var height: Int?
+
+    /// There is nothing to take a thumbnail from. Cover art inside the file does not count as a picture.
+    var isSoundOnly: Bool { videoCodec == nil && audioCodec != nil }
 }
 
 /// A file whose streams have not been read since it last changed.

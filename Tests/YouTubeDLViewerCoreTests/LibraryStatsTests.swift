@@ -130,6 +130,55 @@ final class LibraryStatsTests: XCTestCase {
         check.close()
     }
 
+    func testASoundOnlyFileIsNotMissingAThumbnail() async throws {
+        let (store, root) = try store()
+        defer { try? FileManager.default.removeItem(at: root) }
+        try await store.upsert([
+            file("sound", size: 1, modified: 5),
+            file("sound with a thumbnail", size: 1, modified: 5, thumbnail: "/videos/sound with a thumbnail.jpg"),
+            file("damaged", size: 1, modified: 5),
+            file("silent video", size: 1, modified: 5),
+            file("video", size: 1, modified: 5),
+        ])
+        for target in try await store.mediaProbeQueue() {
+            let info: MediaInfo? = switch (target.path as NSString).lastPathComponent {
+            case "damaged": nil
+            case "silent video": MediaInfo(videoCodec: "vp9")
+            case "video": MediaInfo(videoCodec: "vp9", audioCodec: "opus")
+            default: MediaInfo(audioCodec: "opus")
+            }
+            try await store.saveMediaInfo(info, for: target)
+        }
+        let soundID = try await store.videoID(forPath: "/videos/sound")
+        let sound = try XCTUnwrap(soundID)
+        let soundOnly = try await store.soundOnlyVideos()
+        XCTAssertEqual(soundOnly.count, 2)
+        XCTAssertTrue(soundOnly.contains(sound))
+        let queue = try await store.frameSnapshotQueue()
+        XCTAssertEqual(Set(queue.map(\.path)), ["/videos/damaged", "/videos/silent video", "/videos/video"])
+        let stats = try await store.stats()
+        XCTAssertEqual(stats.soundOnlyWithoutThumbnail, 1)
+        XCTAssertEqual(stats.missingThumbnails, 3)
+        XCTAssertEqual(stats.sidecarThumbnails, 1)
+        XCTAssertEqual(stats.unreadable.map(\.title), ["damaged"])
+
+        // A replaced file is unknown again until it has been read.
+        try await store.upsert([file("sound", size: 2, modified: 6)])
+        let replaced = try await store.soundOnlyVideos()
+        XCTAssertFalse(replaced.contains(sound))
+        let requeued = try await store.frameSnapshotQueue()
+        XCTAssertEqual(requeued.count, 4)
+    }
+
+    func testAnswersFromAnOlderServerStillDecode() throws {
+        let status = try IndexJSON.value(FrameSnapshotStatus.self, from: Data(
+            #"{"running":false,"completed":0,"total":0,"made":0,"failed":0,"ready":[],"newest":0}"#.utf8
+        ))
+        XCTAssertNil(status.soundOnly)
+        let stats = try IndexJSON.value(LibraryStats.self, from: IndexJSON.data(LibraryStats()))
+        XCTAssertNil(stats.soundOnlyWithoutThumbnail)
+    }
+
     func testAvailabilityQueueAsksOncePerVideoAndAgainAfterAMonth() async throws {
         let (store, root) = try store()
         defer { try? FileManager.default.removeItem(at: root) }

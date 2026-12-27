@@ -936,6 +936,7 @@ private actor IndexService {
         // The queue is read first. A frame saved between the two reads is then in `ready` instead of missing from both.
         let queue = try await store.frameSnapshotQueue()
         let frames = try await store.frameSnapshots(after: after)
+        let soundOnly = try await store.soundOnlyVideos()
         let failures = frameFailures[database] ?? []
         let failed = queue.count { failures.contains($0.id) }
         let pending = queue.count - failed
@@ -952,7 +953,8 @@ private actor IndexService {
             failed: failed,
             note: note,
             ready: frames.ready,
-            newest: frames.newest
+            newest: frames.newest,
+            soundOnly: soundOnly
         )
     }
 
@@ -971,6 +973,11 @@ private actor IndexService {
                 )
                 if Task.isCancelled { return }
                 guard let image else {
+                    if await isSoundOnly(target.id, store: store) {
+                        frameCompleted[database, default: 0] += 1
+                        continue
+                    }
+                    if Task.isCancelled { return }
                     frameFailures[database, default: []].insert(target.id)
                     frameCompleted[database, default: 0] += 1
                     IndexLog.error(category: "thumbnails", "No frame could be read from video \(target.id).")
@@ -986,6 +993,16 @@ private actor IndexService {
                 }
             }
         }
+    }
+
+    /// Asked when no frame came out of a file, because its codecs may not have been read yet.
+    private func isSoundOnly(_ id: Int64, store: LibraryStore) async -> Bool {
+        if let executable = MediaProbe.executable(),
+           let target = try? await store.mediaProbeQueue().first(where: { $0.id == id }),
+           case .info(let info) = await MediaProbe.read(executable: executable, path: target.path) {
+            try? await store.saveMediaInfo(info, for: target)
+        }
+        return (try? await store.soundOnlyVideos().contains(id)) ?? false
     }
 
     private func saveFrame(_ image: Data, database: String, store: LibraryStore, videoID: Int64) async throws {

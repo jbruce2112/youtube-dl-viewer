@@ -83,6 +83,7 @@ public struct DuplicateCopy: Codable, Sendable, Equatable, Identifiable {
         knownDuration.map { Double(fileSize) * 8 / $0 }
     }
 
+    public var isSoundOnly: Bool { readable == true && videoCodec == nil && audioCodec != nil }
     public var videoLabel: String { readable == true ? MediaProbe.videoLabel(videoCodec) : unreadLabel }
     public var audioLabel: String { readable == true ? MediaProbe.audioLabel(audioCodec) : unreadLabel }
     public var resolutionLabel: String {
