@@ -11,6 +11,7 @@ on:
       - Package.swift
       - Sources/YouTubeDLIndexServer/**
       - Sources/YouTubeDLViewerCore/**
+      - Tests/**
       - linux/**
       - .github/workflows/server-image.yml
   workflow_dispatch:
@@ -28,6 +29,20 @@ env:
   IMAGE: ghcr.io/jbruce2112/youtube-dl-index
 
 jobs:
+  test:
+    runs-on: ubuntu-24.04
+    # The same image the Dockerfile builds in.
+    container: swift:6.2-noble
+    timeout-minutes: 20
+    steps:
+      # Some tests make a short clip with ffmpeg, and skip themselves without it.
+      - name: Install SQLite and ffmpeg
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends libsqlite3-dev ffmpeg
+      - uses: actions/checkout@v7
+      - run: swift test
+
   build:
     strategy:
       matrix:
@@ -55,9 +70,9 @@ jobs:
           cache-from: type=gha,scope=${{ matrix.arch }}
           cache-to: type=gha,scope=${{ matrix.arch }},mode=max
 
-  # latest moves only after both builds succeed.
+  # latest moves only after the tests and both builds succeed.
   publish:
-    needs: build
+    needs: [test, build]
     runs-on: ubuntu-24.04
     steps:
       - uses: docker/setup-buildx-action@v4
