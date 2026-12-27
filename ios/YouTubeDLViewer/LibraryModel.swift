@@ -102,7 +102,6 @@ final class LibraryModel {
     private var startupSnapshot: StartupSnapshot?
     private var groupingTask: Task<Void, Never>?
     private var groupingToken = 0
-    private var groupingSuppressed = false
     private var subfolderSave: Task<Void, Never>?
 
     init() {
@@ -260,7 +259,7 @@ final class LibraryModel {
 
     func rescan() {
         guard store != nil, !isScanning else { return }
-        stopSubjectGrouping(suppress: groupingSuppressed)
+        stopWatchingGrouping()
         scanGeneration += 1
         let generation = scanGeneration
         let session = ScanSession()
@@ -550,12 +549,12 @@ final class LibraryModel {
     }
 
     func groupSubjectsNow() {
-        groupingSuppressed = false
-        startSubjectGrouping()
+        stopWatchingGrouping()
+        watchSubjectGrouping(start: true)
     }
 
     func stopGroupingSubjects() {
-        stopSubjectGrouping(suppress: true)
+        stopWatchingGrouping()
         groupingNote = "Grouping stopped. Subjects already saved stay on the index server."
         let store = store
         Task { try? await store?.stopGrouping() }
@@ -631,14 +630,14 @@ final class LibraryModel {
             return
         }
         if await startupSnapshotIsCurrent() {
-            startSubjectGrouping()
+            watchSubjectGrouping()
             if libraryCount == 0, !isScanning { rescan() }
             return
         }
         await reloadAndWait()
         await refreshCollections()
         await captureStartupSnapshot()
-        startSubjectGrouping()
+        watchSubjectGrouping()
         if libraryCount == 0, !isScanning { rescan() }
     }
 
@@ -676,7 +675,7 @@ final class LibraryModel {
             if self.scanGeneration == generation {
                 self.isScanning = false
                 self.scanProgress = nil
-                self.startSubjectGrouping()
+                self.watchSubjectGrouping()
             }
         }
         guard let store else { return }
@@ -722,7 +721,7 @@ final class LibraryModel {
     }
 
     private func prepareForNewLibrary() async {
-        stopSubjectGrouping(suppress: false)
+        stopWatchingGrouping()
         scanGeneration += 1
         scanSession?.cancel()
         isScanning = false
@@ -768,14 +767,21 @@ final class LibraryModel {
         }
         do {
             try await store.refreshLocalTags()
-            let listed = try await store.subjectCollections()
-            collections = listed
-            if let collectionTag, !listed.contains(where: { $0.tag == collectionTag }) {
-                self.collectionTag = nil
-                scheduleReload()
-            }
+            try await reloadSubjectCollections()
         } catch {
             errorMessage = error.localizedDescription
+        }
+    }
+
+    private func reloadSubjectCollections() async throws {
+        guard let store else { return }
+        let library = libraryToken
+        let listed = try await store.subjectCollections()
+        guard library == libraryToken else { return }
+        collections = listed
+        if let collectionTag, !listed.contains(where: { $0.tag == collectionTag }) {
+            self.collectionTag = nil
+            scheduleReload()
         }
     }
 
@@ -926,21 +932,21 @@ final class LibraryModel {
         }
     }
 
-    private func startSubjectGrouping() {
-        guard !groupingSuppressed, groupingTask == nil, !isScanning, store != nil else { return }
+    /// Shows how far the server is. Only Group Subjects asks it to start.
+    private func watchSubjectGrouping(start: Bool = false) {
+        guard groupingTask == nil, !isScanning, store != nil else { return }
         let token = groupingToken
-        groupingTask = Task { await self.watchGrouping(token: token) }
+        groupingTask = Task { await self.watchGrouping(token: token, start: start) }
     }
 
-    private func stopSubjectGrouping(suppress: Bool) {
-        if suppress { groupingSuppressed = true }
+    private func stopWatchingGrouping() {
         groupingToken += 1
         groupingTask?.cancel()
         groupingTask = nil
         groupingRunning = false
     }
 
-    private func watchGrouping(token: Int) async {
+    private func watchGrouping(token: Int, start: Bool) async {
         defer {
             if token == groupingToken {
                 groupingRunning = false
@@ -948,9 +954,10 @@ final class LibraryModel {
             }
         }
         guard let store else { return }
-        var lastAssigned = -1
+        var lastAssigned: Int?
+        var wasRunning = false
         do {
-            _ = try await store.startGrouping()
+            if start { _ = try await store.startGrouping() }
             while !Task.isCancelled && token == groupingToken {
                 let status = try await store.groupingStatus()
                 guard token == groupingToken else { return }
@@ -960,14 +967,19 @@ final class LibraryModel {
                 groupingNote = status.note
                 groupingDetail = status.detail
                 serverKeyConfigured = status.keyConfigured
-                if status.assigned != lastAssigned {
-                    lastAssigned = status.assigned
-                    await refreshCollections()
-                    await captureStartupSnapshot()
+                if let lastAssigned, status.assigned != lastAssigned {
+                    try? await reloadSubjectCollections()
+                    if collectionTag != nil { scheduleReload() }
                 }
+                lastAssigned = status.assigned
                 if !status.running { break }
+                wasRunning = true
                 try await Task.sleep(nanoseconds: 1_000_000_000)
             }
+            guard wasRunning || start, token == groupingToken else { return }
+            // The offline list is saved once, now that the subjects are complete.
+            try? await reloadSubjectCollections()
+            await captureStartupSnapshot()
         } catch {
             guard token == groupingToken else { return }
             groupingNote = error.localizedDescription
