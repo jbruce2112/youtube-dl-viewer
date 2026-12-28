@@ -71,7 +71,7 @@ final class LibraryModel {
     /// Videos that were marked by hand while they were in this window's player. The player leaves the mark alone until the
     /// video is played again. The value is whether the video was already in its last seconds.
     private var heldMarks: [String: Bool] = [:]
-    /// The whole list as the server last sent it, so the startup snapshot does not have to download it again.
+    /// The whole list as the server last sent it. While it is current, the startup snapshot is made from it.
     private var lastFullList: (revision: IndexRevision, rows: [VideoListRow])?
     private var startupDatabasePath: String?
     private var startupSnapshot: StartupSnapshot?
@@ -848,10 +848,6 @@ final class LibraryModel {
     }
 
     private func refreshCollections() async {
-        guard let store else {
-            collections = []
-            return
-        }
         do {
             try await reloadSubjectCollections()
         } catch {
@@ -1691,10 +1687,14 @@ final class LibraryModel {
         do {
             // Asked first, so a change that arrives during the read makes this list old, not wrongly current.
             let info = try await store.info()
+            let saved = startupSnapshot.map { (revision: $0.revision, rows: $0.rows) }
+            let current = [lastFullList, saved].compactMap { $0 }.first {
+                !info.revision.hasOtherList(than: $0.revision)
+                    && info.revision.newestThumbnailFetch == $0.revision.newestThumbnailFetch
+            }
             let listed: [VideoListRow]
-            if let full = lastFullList, !info.revision.hasOtherList(than: full.revision),
-               info.revision.newestThumbnailFetch == full.revision.newestThumbnailFetch {
-                listed = full.rows
+            if let current {
+                listed = current.rows
             } else {
                 listed = try await store.list(matching: "", scope: .all)
             }
