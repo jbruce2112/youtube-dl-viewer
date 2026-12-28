@@ -124,6 +124,8 @@ public sealed partial class MainPage
             {
                 var button = MakeButton(capsule.Title, () => _session.ShowCollection(tag));
                 button.Padding = new Thickness(10, 3, 10, 4);
+                button.CornerRadius = new CornerRadius(12);
+                button.FontSize = 12;
                 ToolTipService.SetToolTip(button, $"Show the {capsule.Title} collection");
                 row.Children.Add(button);
             }
@@ -134,7 +136,7 @@ public sealed partial class MainPage
                     Padding = new Thickness(10, 4, 10, 5),
                     CornerRadius = new CornerRadius(12),
                     Background = (Brush)Application.Current.Resources["SubtleFillColorSecondaryBrush"],
-                    Child = new TextBlock { Text = capsule.Title },
+                    Child = new TextBlock { Text = capsule.Title, FontSize = 12 },
                 });
             }
         }
@@ -189,7 +191,7 @@ public sealed partial class MainPage
             }
         };
         panel.Children.Add(players);
-        panel.Children.Add(MakeButton("Choose another app…", async () =>
+        panel.Children.Add(MakeButton("Choose Another App…", async () =>
         {
             var picker = new FileOpenPicker { SuggestedStartLocation = PickerLocationId.ComputerFolder };
             picker.FileTypeFilter.Add(".exe");

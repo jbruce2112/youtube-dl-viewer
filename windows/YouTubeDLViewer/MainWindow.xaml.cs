@@ -18,11 +18,17 @@ public sealed partial class MainWindow : Window
 
         ExtendsContentIntoTitleBar = true;
         SetTitleBar(AppTitleBar);
-        AppWindow.Resize(new Windows.Graphics.SizeInt32(1440, 760));
+        // Sizes here are in pixels, so a display that is scaled up needs more of them.
+        var scale = GetDpiForWindow(WinRT.Interop.WindowNative.GetWindowHandle(this)) / 96.0;
+        var work = Microsoft.UI.Windowing.DisplayArea.GetFromWindowId(AppWindow.Id, Microsoft.UI.Windowing.DisplayAreaFallback.Nearest).WorkArea;
+        var width = Math.Min((int)(1440 * scale), work.Width);
+        var height = Math.Min((int)(860 * scale), work.Height);
+        AppWindow.MoveAndResize(new Windows.Graphics.RectInt32(
+            work.X + (work.Width - width) / 2, work.Y + (work.Height - height) / 2, width, height));
         if (AppWindow.Presenter is Microsoft.UI.Windowing.OverlappedPresenter presenter)
         {
-            presenter.PreferredMinimumWidth = 1240;
-            presenter.PreferredMinimumHeight = 640;
+            presenter.PreferredMinimumWidth = Math.Min((int)(1100 * scale), work.Width);
+            presenter.PreferredMinimumHeight = Math.Min((int)(600 * scale), work.Height);
         }
 
         var icon = Path.Combine(AppContext.BaseDirectory, "Assets", "AppIcon.ico");
@@ -34,4 +40,15 @@ public sealed partial class MainWindow : Window
         // Navigate the root frame to the main page on startup.
         RootFrame.Navigate(typeof(MainPage));
     }
+
+    /// <summary>The library's name, and what the list shows.</summary>
+    public void ShowTitle(string title, string subtitle)
+    {
+        Title = title;
+        AppTitleBar.Title = title;
+        AppTitleBar.Subtitle = subtitle;
+    }
+
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    private static extern uint GetDpiForWindow(nint window);
 }

@@ -40,6 +40,7 @@ public sealed class SidebarJobs : StackPanel
             Content = words,
             Opacity = 0.7,
             Style = (Style)Application.Current.Resources["TextBlockButtonStyle"],
+            Padding = new Thickness(0, 2, 6, 2),
             Foreground = (Microsoft.UI.Xaml.Media.Brush)Application.Current.Resources["TextFillColorPrimaryBrush"],
         };
         ToolTipService.SetToolTip(_line, "Tags, comments, thumbnails, and subjects");
@@ -92,7 +93,7 @@ public sealed class SidebarJobs : StackPanel
     {
         private readonly ProgressBar _bar = new() { Maximum = 1 };
         private readonly TextBlock _text = new() { FontSize = 12, Opacity = 0.7, TextWrapping = TextWrapping.Wrap };
-        private readonly Button _button = new() { FontSize = 12, Style = (Style)Application.Current.Resources["TextBlockButtonStyle"] };
+        private readonly Button _button = new() { FontSize = 12, Padding = new Thickness(0, 1, 6, 1), Style = (Style)Application.Current.Resources["TextBlockButtonStyle"] };
         private Action? _action;
 
         public Row()
