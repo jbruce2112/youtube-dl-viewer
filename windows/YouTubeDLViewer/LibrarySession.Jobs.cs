@@ -15,43 +15,64 @@ public sealed partial class LibrarySession
     /// <summary>Only the lines about the server's work changed. <see cref="Changed"/> draws the whole page again.</summary>
     public event Action? JobsChanged;
 
-    public bool GroupingRunning { get; private set; }
+    private IndexGroupStatus? _grouping;
 
-    public string? GroupingNote { get; private set; }
-
-    /// <summary>When the server's pause ends. Null when grouping is not paused.</summary>
-    public double? GroupingPausedUntil { get; private set; }
-
-    public bool GroupingKeyConfigured { get; private set; }
+    /// <summary>A start from here that failed.</summary>
+    private string? _groupingProblem;
 
     /// <summary>Null until the server has answered.</summary>
-    public YouTubeStatus? YouTube { get; private set; }
+    private YouTubeStatus? _youTube;
 
-    /// <summary>Null when there is nothing to say.</summary>
-    public string? YouTubeNote => YouTube switch
+    /// <summary>
+    /// Each job starts by itself, and a rescan starts all of them. So there is a button only to pause one that runs,
+    /// to end a pause, and to try again after a problem.
+    /// </summary>
+    public IReadOnlyList<ServerJob> Jobs => [YouTubeJob, FrameJob, GroupingJob];
+
+    private ServerJob YouTubeJob => _youTube switch
     {
-        { PausedUntil: { } until } => PauseNote.YouTube(until),
-        { Running: true } status => $"Server asking YouTube · {status.Completed} of {status.Total}",
-        _ => YouTube?.Note,
+        { PausedUntil: { } until } => new("YouTube fetch", PauseNote.YouTube(until), null, true, "Resume", FetchFromYouTube),
+        { Running: true } status => new("YouTube fetch", $"Server asking YouTube · {status.Completed} of {status.Total}",
+            Share(status.Completed, status.Total), false, "Pause", PauseYouTube),
+        { NeedsAttention: true, Note: { } note } => new("YouTube fetch", note, null, true, "Try Again", FetchFromYouTube),
+        _ => new("YouTube fetch", _youTube?.Note, null, false),
     };
 
-    public bool FetchingOpenComments => !DetailCommentsFetched && YouTube?.Current is { } current && current == _detail?.VideoId?.Trim();
+    private ServerJob FrameJob => _frames is { Running: true } status
+        ? new("thumbnails", $"Server making thumbnails · {status.Completed} of {status.Total}", Share(status.Completed, status.Total), false)
+        : new("thumbnails", _frames?.IdleNote, null, _frames?.HasProblem == true);
 
-    public void GroupNow()
+    private ServerJob GroupingJob => _grouping switch
     {
-        if (_store is { } store && !GroupingRunning && !_isScanning)
+        _ when _groupingProblem != null => new("grouping", _groupingProblem, null, true, "Try Again", GroupNow),
+        { PausedUntil: { } until } => new("grouping", PauseNote.Grouping(until), null, true, "Resume", ResumeGrouping),
+        { Running: true } status => new("grouping", $"Grouping subjects · {status.Assigned} of {status.Total}",
+            Share(status.Assigned, status.Total), false, "Pause", PauseGrouping),
+        { KeyConfigured: false } status => new("grouping",
+            status.Note ?? "Add an xAI API key on the index server to group videos by subject.", null, true),
+        { IsSettled: false, Note: { } note } => new("grouping", note, null, true, "Try Again", GroupNow),
+        _ => new("grouping", _grouping?.Note, null, false),
+    };
+
+    private static double Share(int done, int total) => LibraryStats.Fraction(done, Math.Max(total, 1));
+
+    public bool FetchingOpenComments => !DetailCommentsFetched && _youTube?.Current is { } current && current == _detail?.VideoId?.Trim();
+
+    private void GroupNow()
+    {
+        if (_store is { } store && _grouping?.Running != true && !_isScanning)
         {
             WatchGrouping(store, start: true);
         }
     }
 
-    public void PauseGrouping() => ChangeGroupingPause(store => store.PauseGrouping());
+    private void PauseGrouping() => ChangeGroupingPause(store => store.PauseGrouping());
 
-    public void ResumeGrouping() => ChangeGroupingPause(store => store.ResumeGrouping());
+    private void ResumeGrouping() => ChangeGroupingPause(store => store.ResumeGrouping());
 
-    public void FetchFromYouTube() => ChangeYouTube(store => store.StartYouTube());
+    private void FetchFromYouTube() => ChangeYouTube(store => store.StartYouTube());
 
-    public void PauseYouTube() => ChangeYouTube(store => store.PauseYouTube());
+    private void PauseYouTube() => ChangeYouTube(store => store.PauseYouTube());
 
     /// <summary>Forgets what the last connection said and stops following it.</summary>
     private void ResetJobs()
@@ -60,11 +81,10 @@ public sealed partial class LibrarySession
         _youTubeGeneration++;
         _youTubeWanted = false;
         _youTubeNewest = 0;
-        GroupingRunning = false;
-        GroupingNote = null;
-        GroupingPausedUntil = null;
-        GroupingKeyConfigured = false;
-        YouTube = null;
+        _grouping = null;
+        _groupingProblem = null;
+        _youTube = null;
+        _frames = null;
     }
 
     private void ChangeGroupingPause(Func<RemoteIndex, Task<IndexGroupStatus>> change)
@@ -105,13 +125,6 @@ public sealed partial class LibrarySession
 
         var generation = ++_groupGeneration;
         _groupFollowed = generation;
-        if (start)
-        {
-            GroupingRunning = true;
-            GroupingNote = "Grouping subjects…";
-            JobsChanged?.Invoke();
-        }
-
         Attempt(async () =>
         {
             try
@@ -122,7 +135,7 @@ public sealed partial class LibrarySession
             {
                 if (generation == _groupGeneration && start)
                 {
-                    GroupingNote = ex.Message;
+                    _groupingProblem = ex.Message;
                 }
             }
             finally
@@ -130,7 +143,12 @@ public sealed partial class LibrarySession
                 if (generation == _groupGeneration)
                 {
                     _groupFollowed = 0;
-                    GroupingRunning = false;
+                    if (_grouping is { Running: true } status)
+                    {
+                        // The server stopped answering.
+                        _grouping = status with { Running = false };
+                    }
+
                     JobsChanged?.Invoke();
                 }
             }
@@ -173,17 +191,8 @@ public sealed partial class LibrarySession
 
     private void ShowGrouping(IndexGroupStatus status)
     {
-        GroupingRunning = status.Running;
-        GroupingPausedUntil = status.PausedUntil;
-        GroupingKeyConfigured = status.KeyConfigured;
-        GroupingNote = status switch
-        {
-            { PausedUntil: { } until } => PauseNote.Grouping(until),
-            { Running: true } => $"Grouping subjects · {status.Assigned} of {status.Total}",
-            { Note: { Length: > 0 } note } => note,
-            { KeyConfigured: false } => "Add an xAI API key on the index server to group videos by subject.",
-            _ => null,
-        };
+        _grouping = status;
+        _groupingProblem = null;
         JobsChanged?.Invoke();
     }
 
@@ -245,7 +254,7 @@ public sealed partial class LibrarySession
     private async Task FollowYouTube(RemoteIndex store, int generation)
     {
         var failures = 0;
-        while (!_closed && (_youTubeWanted || YouTube?.Running == true))
+        while (!_closed && (_youTubeWanted || _youTube?.Running == true))
         {
             _youTubeWanted = false;
             try
@@ -270,14 +279,14 @@ public sealed partial class LibrarySession
                 // A few tries cover a dropped request. An older server says so in the sidebar.
                 if (++failures >= 5)
                 {
-                    ShowYouTube(new YouTubeStatus(false, 0, 0, null, ex.IsServerUnavailable ? null : ex.Message, null, null));
+                    ShowYouTube(new YouTubeStatus(false, 0, 0, null, ex.IsServerUnavailable ? null : ex.Message, true, null, null));
                     return;
                 }
 
                 _youTubeWanted = true;
             }
 
-            if (YouTube?.Running == true || failures > 0)
+            if (_youTube?.Running == true || failures > 0)
             {
                 await Task.Delay(TimeSpan.FromSeconds(3));
             }
@@ -292,7 +301,7 @@ public sealed partial class LibrarySession
     private void ShowYouTube(YouTubeStatus status)
     {
         var fetching = FetchingOpenComments;
-        YouTube = status;
+        _youTube = status;
         JobsChanged?.Invoke();
         if (fetching != FetchingOpenComments)
         {

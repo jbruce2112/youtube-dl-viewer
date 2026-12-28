@@ -122,6 +122,19 @@ public class IndexClientTests
     }
 
     [Fact]
+    public void WorkThatWentWellNeedsNoAttention()
+    {
+        var group = new IndexGroupStatus(false, 5, 5, "Subjects saved. 1 video is waiting for tags.", null, true);
+        Assert.True(group.IsSettled);
+        Assert.False((group with { Note = "xAI didn't answer." }).IsSettled);
+        var frames = new FrameStatus(false, 0, 0, 1, 0, null, null);
+        Assert.False(frames.HasProblem);
+        Assert.Equal("The server made 1 thumbnail from video files.", frames.IdleNote);
+        Assert.Null((frames with { Made = 0 }).IdleNote);
+        Assert.True((frames with { Failed = 2 }).HasProblem);
+    }
+
+    [Fact]
     public async Task AServerFromBeforeThePauseSaysSo()
     {
         var (url, _, listener) = Serve(request => request.Contains("pause")

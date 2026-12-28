@@ -143,10 +143,10 @@ public sealed partial class RemoteIndex
         }
     }
 
-    /// <summary>The files with sound and no picture. The server is still finding them while <c>Running</c> is true.</summary>
-    public Task<SoundOnlyStatus> SoundOnly() =>
+    /// <summary>How far the server is with the thumbnails it makes itself.</summary>
+    public Task<FrameStatus> Frames() =>
         // The answer also lists the thumbnails made since a moment. This moment leaves that list empty.
-        Get<SoundOnlyStatus>("thumbnails/frames?after="
+        Get<FrameStatus>("thumbnails/frames?after="
             + (Unix(DateTime.UtcNow) ?? 0).ToString("0", System.Globalization.CultureInfo.InvariantCulture));
 
     private async Task<IndexGroupStatus> ChangeGroupingPause(string suffix)
@@ -238,11 +238,36 @@ public sealed record IndexGroupStatus(
     string? Note,
     string? Detail,
     bool KeyConfigured,
-    double? PausedUntil = null);
+    double? PausedUntil = null)
+{
+    /// <summary>The server's note only says that everything went well.</summary>
+    public bool IsSettled => Note?.StartsWith("Subjects saved.", StringComparison.Ordinal) == true;
+}
 
 public sealed record IndexScanStatus(bool Running, ScanProgress? Progress, ScanSummary? Summary, string? Error);
 
-public sealed record SoundOnlyStatus(bool Running, IReadOnlyList<long>? SoundOnly);
+/// <summary>The thumbnails that the server makes from video files, and the files it found with sound and no picture.</summary>
+/// <param name="Failed">Files that could not be read since the server started.</param>
+public sealed record FrameStatus(bool Running, int Completed, int Total, int Made, int Failed, string? Note, IReadOnlyList<long>? SoundOnly)
+{
+    public bool HasProblem => Note != null || Failed > 0;
+
+    /// <summary>One line for when the server is idle. Null when it made nothing and nothing went wrong.</summary>
+    public string? IdleNote
+    {
+        get
+        {
+            if (Note != null)
+            {
+                return Note;
+            }
+
+            var made = Made > 0 ? $"The server made {Made} {(Made == 1 ? "thumbnail" : "thumbnails")} from video files." : "";
+            var failed = Failed > 0 ? $"{Failed} {(Failed == 1 ? "video" : "videos")} could not be read." : "";
+            return (made + " " + failed).Trim() is { Length: > 0 } note ? note : null;
+        }
+    }
+}
 
 /// <summary>How far the server is with the tags, comments and thumbnails it gets from YouTube.</summary>
 /// <param name="Current">The YouTube id being asked about now.</param>
@@ -254,6 +279,7 @@ public sealed record YouTubeStatus(
     int Total,
     string? Current,
     string? Note,
+    bool NeedsAttention,
     double? PausedUntil,
     IReadOnlyList<YouTubeFinished>? Finished);
 

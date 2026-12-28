@@ -48,7 +48,8 @@
                             <TextBlock Text="Folder" VerticalAlignment="Center" />
                         </StackPanel>
                     </Button>
-                    <Button x:Name="RescanButton" Click="Rescan_Click" VerticalAlignment="Center">
+                    <Button x:Name="RescanButton" AutomationProperties.Name="Rescan" Click="Rescan_Click" VerticalAlignment="Center"
+                            ToolTipService.ToolTip="Read the archive folder again, then fetch and group what is new (Ctrl+R)">
                         <StackPanel Orientation="Horizontal" Spacing="6">
                             <SymbolIcon Symbol="Refresh" VerticalAlignment="Center" />
                             <TextBlock Text="Rescan" VerticalAlignment="Center" />
@@ -121,30 +122,32 @@
                         <RowDefinition Height="*" />
                         <RowDefinition Height="Auto" />
                     </Grid.RowDefinitions>
-                    <ListView x:Name="Sidebar" SelectionChanged="Sidebar_SelectionChanged">
+                    <ListView x:Name="Sidebar" Padding="0,6" SelectionChanged="Sidebar_SelectionChanged"
+                              ContainerContentChanging="Sidebar_ContainerContentChanging" AutomationProperties.Name="Library and collections">
+                        <ListView.ItemContainerStyle>
+                            <Style TargetType="ListViewItem" BasedOn="{StaticResource DefaultListViewItemStyle}">
+                                <Setter Property="Padding" Value="12,0,12,0" />
+                                <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+                            </Style>
+                        </ListView.ItemContainerStyle>
                         <ListView.ItemTemplate>
                             <DataTemplate>
-                                <StackPanel>
-                                    <TextBlock Text="{Binding Title}" FontWeight="{Binding TitleWeight}" Opacity="{Binding TitleOpacity}" />
-                                    <TextBlock Text="{Binding Detail}" FontSize="12" Opacity="0.7" Visibility="{Binding DetailVisibility}" />
-                                </StackPanel>
+                                <Grid ColumnSpacing="10">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="Auto" />
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="Auto" />
+                                    </Grid.ColumnDefinitions>
+                                    <FontIcon Glyph="{Binding Glyph}" FontSize="16" Visibility="{Binding GlyphVisibility}" />
+                                    <TextBlock Grid.Column="1" Text="{Binding Title}" FontWeight="{Binding TitleWeight}" FontSize="{Binding TitleSize}"
+                                               Opacity="{Binding TitleOpacity}" TextWrapping="{Binding TitleWrapping}" TextTrimming="CharacterEllipsis"
+                                               VerticalAlignment="Center" />
+                                    <TextBlock Grid.Column="2" Text="{Binding Count}" FontSize="12" Opacity="0.65" VerticalAlignment="Center" />
+                                </Grid>
                             </DataTemplate>
                         </ListView.ItemTemplate>
                     </ListView>
-                    <StackPanel Grid.Row="1" Spacing="6" Margin="12">
-                        <TextBlock x:Name="YouTubeText" TextWrapping="Wrap" Opacity="0.8" Visibility="Collapsed" />
-                        <Button x:Name="YouTubeButton" Content="Fetch from YouTube" Click="YouTube_Click" HorizontalAlignment="Stretch" Visibility="Collapsed"
-                                ToolTipService.ToolTip="Tags, comments and thumbnails. A pause lasts 7 days." />
-                        <TextBlock x:Name="GroupingText" TextWrapping="Wrap" Opacity="0.8" />
-                        <Button x:Name="GroupButton" Content="Group subjects" Click="Group_Click" HorizontalAlignment="Stretch" Visibility="Collapsed"
-                                ToolTipService.ToolTip="A pause lasts 7 days." />
-                        <Button x:Name="DuplicatesButton" Content="Review duplicates" Click="Duplicates_Click" HorizontalAlignment="Stretch"
-                                ToolTipService.ToolTip="Compare copies of the same video (Ctrl+Shift+D)">
-                            <Button.KeyboardAccelerators>
-                                <KeyboardAccelerator Key="D" Modifiers="Control,Shift" Invoked="Duplicates_Invoked" />
-                            </Button.KeyboardAccelerators>
-                        </Button>
-                    </StackPanel>
+                    <local:SidebarJobs x:Name="JobsPanel" Grid.Row="1" />
                 </Grid>
                 <Border x:Name="SidebarSplitter" Grid.Column="1" Background="Transparent"
                         BorderBrush="{ThemeResource DividerStrokeColorDefaultBrush}" BorderThickness="1,0,0,0"

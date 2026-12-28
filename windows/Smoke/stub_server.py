@@ -216,7 +216,7 @@ def handler(main, other):
             if path in ("group/pause", "group/resume"):
                 library.group_paused = time.time() + 7 * 86400 if path.endswith("pause") else None
             if path in ("group", "group/pause", "group/resume"):
-                return self.reply({"running": False, "assigned": 0, "total": 0, "keyConfigured": True}
+                return self.reply({"running": False, "assigned": 0, "total": 0, "keyConfigured": True, "note": "Subjects saved."}
                                   | ({"pausedUntil": library.group_paused} if library.group_paused else {}))
             if path in ("youtube/stop", "youtube/start"):
                 library.youtube_paused = time.time() + 7 * 86400 if path.endswith("stop") else None
