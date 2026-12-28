@@ -4,7 +4,7 @@ Browse, search and watch a folder of videos saved with youtube-dl or yt-dlp, on 
 
 A small server reads the folder and keeps the library: titles, channels, tags, comments, thumbnails and what you've watched. The apps stream from it, so every device shows the same library and picks up where the last one stopped. Nothing deletes or changes your video files.
 
-![The Mac app playing a video beside a grid of thumbnails](docs/images/mac.jpg)
+![The Mac app playing a video beside a grid of thumbnails](docs/images/mac.png)
 
 <p align="center"><img src="docs/images/iphone.jpg" width="300" alt="The iPhone app"></p>
 
