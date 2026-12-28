@@ -58,6 +58,12 @@ public sealed partial class MainPage : Page
         _session.Changed += Refresh;
         _session.Changed += AskAboutMissingVideos;
         _session.JobsChanged += RefreshJobs;
+        ActualThemeChanged += (_, _) =>
+        {
+            // Colors in the details are chosen when they are built.
+            _renderedDetail = null;
+            Refresh();
+        };
         _session.Player.Clock += UpdatePlayerChrome;
         _session.ProgressNoted += UpdateProgressLine;
         SizeChanged += (_, _) =>
@@ -381,12 +387,25 @@ public sealed partial class MainPage : Page
         }
     }
 
+    /// <summary>What the details were last built from.</summary>
+    private object? _renderedDetail;
+
     private void RenderDetail()
     {
+        // This runs with every change in the window. Building the details again loses a click that is under way and text that is selected.
+        var detail = _session.Detail;
+        var wanted = (_session.Selection.Count, detail, detail?.WatchStatus, detail?.WatchPosition, detail?.IsFavorite, _session.PlayerActive,
+            detail != null && _session.Player.IsActive && _session.Player.VideoId == detail.Id,
+            (_session.DetailComments, _session.DetailCommentsFetched, _session.FetchingOpenComments, _session.Collections, _session.VideoFolder));
+        if (wanted.Equals(_renderedDetail))
+        {
+            return;
+        }
+
+        _renderedDetail = wanted;
         _progressLine = null;
         KeepFocus();
         DetailBody.Children.Clear();
-        var detail = _session.Detail;
         var several = _session.Selection.Count > 1;
         DetailEmpty.Visibility = several || detail == null ? Visibility.Visible : Visibility.Collapsed;
         DetailScroller.Visibility = several || detail == null ? Visibility.Collapsed : Visibility.Visible;
