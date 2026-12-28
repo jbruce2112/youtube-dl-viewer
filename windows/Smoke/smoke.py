@@ -173,18 +173,27 @@ def use(app, window, handle, stub):
         r = e.rectangle()
         return r.left, r.top, r.right, r.bottom
 
-    place = area(window)
-    slot = area(player("Full screen"))
+    def player_area():
+        return next(area(w) for w in Desktop(backend="uia").windows(process=app.pid) if w.window_text() == "Picture in Picture")
+
+    place, slot = area(window), player_area()
+    width, height = win32api.GetSystemMetrics(0), win32api.GetSystemMetrics(1)
+    for _ in range(int(os.environ.get("SMOKE_SWITCHES", 30))):
+        press(player("Full screen"))
+        wait(lambda: player_area()[3] >= height, 5)
+        press(player("Leave full screen"))
+        wait(lambda: player_area() == slot, 5)
+    check("the app survives full screen many times", app.poll() is None)
     press(player("Full screen"))
     leave = player("Leave full screen")
     time.sleep(2)
-    width, height = win32api.GetSystemMetrics(0), win32api.GetSystemMetrics(1)
-    check("a video fills the whole screen", area(window) == (0, 0, width, height) and area(leave)[3] > height - 60, str((area(window), area(leave))))
+    left, top, right, bottom = player_area()
+    check("a video fills the whole screen", left <= 0 and top <= 0 and right >= width and bottom >= height
+          and height - 60 < area(leave)[3] <= height, str((player_area(), area(leave))))
     shot("4-full-screen")
     press(leave)
-    wait(lambda: area(window) == place)
-    time.sleep(1)
-    check("the window comes back as it was", area(window) == place and area(player("Full screen")) == slot, str((area(window), place)))
+    wait(lambda: player_area() == slot)
+    check("the player comes back to its place", area(window) == place and player_area() == slot, str((player_area(), slot)))
 
     stub.library.delay = 4
     box = next(e for e in window.descendants(control_type="Edit") if e.is_visible())

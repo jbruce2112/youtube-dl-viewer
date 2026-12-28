@@ -63,7 +63,7 @@ public sealed partial class MainPage : Page
         {
             if (_session.PlayerActive && !_inPip && !_placingPlayer)
             {
-                PlacePlayer();
+                PlacePlayerSoon();
             }
         };
         _hideTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(2) };
@@ -607,6 +607,30 @@ public sealed partial class MainPage : Page
         return button;
     }
 
+    /// <summary>
+    /// For events that come while the window is being laid out. Placing the player asks for a layout too,
+    /// and one inside the other can end the app.
+    /// </summary>
+    private void PlacePlayerSoon()
+    {
+        if (_placeSoon)
+        {
+            return;
+        }
+
+        _placeSoon = true;
+        DispatcherQueue.TryEnqueue(() =>
+        {
+            _placeSoon = false;
+            if (_session.PlayerActive)
+            {
+                PlacePlayer();
+            }
+        });
+    }
+
+    private bool _placeSoon;
+
     private void PlacePlayer()
     {
         if (_placingPlayer)
@@ -622,7 +646,6 @@ public sealed partial class MainPage : Page
             {
                 _inPip = false;
                 _fullScreen = false;
-                ShowWindowFullScreen(false);
                 PipBar.Visibility = Visibility.Collapsed;
                 if (_pipClose != null)
                 {
@@ -644,7 +667,6 @@ public sealed partial class MainPage : Page
                 return;
             }
 
-            ShowWindowFullScreen(_fullScreen);
             ConfigurePlayerPresenter();
             if (!_playerWindow.AppWindow.IsVisible)
             {
@@ -676,6 +698,7 @@ public sealed partial class MainPage : Page
             {
                 ResizeHandle.Visibility = Visibility.Collapsed;
                 PlayerSlot.Height = 0;
+                // The player alone covers the screen. Making the main window full screen too ended the app after a few times.
                 rect = DisplayArea.GetFromWindowId(App.Window!.AppWindow.Id, DisplayAreaFallback.Nearest).OuterBounds;
             }
             else
@@ -701,30 +724,6 @@ public sealed partial class MainPage : Page
         {
             _placingPlayer = false;
             SyncTransportIcons();
-        }
-    }
-
-    /// <summary>The window's own presenter while a video fills the screen, so leaving puts back its size and limits.</summary>
-    private AppWindowPresenter? _presenterBeforeFullScreen;
-
-    private void ShowWindowFullScreen(bool full)
-    {
-        if (App.Window?.AppWindow is not { } window || full == (_presenterBeforeFullScreen != null))
-        {
-            return;
-        }
-
-        if (full)
-        {
-            _presenterBeforeFullScreen = window.Presenter;
-            window.SetPresenter(AppWindowPresenterKind.FullScreen);
-        }
-        else
-        {
-            window.SetPresenter(_presenterBeforeFullScreen);
-            _presenterBeforeFullScreen = null;
-            // The place of the video in the window is known once the window has its size again.
-            DispatcherQueue.TryEnqueue(DispatcherQueuePriority.Low, PlacePlayer);
         }
     }
 
@@ -1474,7 +1473,7 @@ public sealed partial class MainPage : Page
             {
                 if (_session.PlayerActive && !_inPip && !_placingPlayer && (args.DidPositionChange || args.DidSizeChange))
                 {
-                    PlacePlayer();
+                    PlacePlayerSoon();
                 }
             };
         }
