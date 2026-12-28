@@ -270,9 +270,18 @@ final class LibraryFlowUITests: XCTestCase {
         app.buttons["Pause"].tap()
         let forward = app.buttons["Forward 10 seconds"]
         XCTAssertTrue(forward.exists, app.debugDescription)
-        // One tap event, so the test does not wait for the app in between.
+        // One tap event, so the test does not wait for the app in between. The simulator delivers only three of its four
+        // taps, to any button, so three skips have to count here.
         forward.tap(withNumberOfTaps: 4, numberOfTouches: 1)
-        XCTAssertTrue(waitForPosition(app, atLeast: 40), app.debugDescription)
+        XCTAssertTrue(waitForPosition(app, atLeast: 30), app.debugDescription)
+        // Separate taps all arrive. The clock shows where the skips lead at once, so it also has to stay there.
+        RunLoop.current.run(until: Date().addingTimeInterval(2))
+        let before = position(app)
+        XCTAssertGreaterThanOrEqual(before, 30, "The player did not get there.")
+        for _ in 0..<4 { forward.tap() }
+        XCTAssertTrue(waitForPosition(app, atLeast: before + 40), app.debugDescription)
+        RunLoop.current.run(until: Date().addingTimeInterval(2))
+        XCTAssertGreaterThanOrEqual(position(app), before + 40, "The player did not get there.")
     }
 
     @MainActor
@@ -483,16 +492,20 @@ final class LibraryFlowUITests: XCTestCase {
     /// Reads the "0:41 / 3:32" label under the video.
     @MainActor
     private func waitForPosition(_ app: XCUIApplication, atLeast seconds: Int) -> Bool {
-        let label = app.staticTexts.matching(NSPredicate(format: "label MATCHES %@", "[0-9:]+ / [0-9:]+")).firstMatch
         let deadline = Date().addingTimeInterval(15)
         while Date() < deadline {
-            if label.exists, let position = label.label.components(separatedBy: " / ").first {
-                let value = position.split(separator: ":").reduce(0) { $0 * 60 + (Int($1) ?? 0) }
-                if value >= seconds { return true }
-            }
+            if position(app) >= seconds { return true }
             RunLoop.current.run(until: Date().addingTimeInterval(0.25))
         }
         return false
+    }
+
+    /// The seconds on the player's clock, or -1 without one.
+    @MainActor
+    private func position(_ app: XCUIApplication) -> Int {
+        let label = app.staticTexts.matching(NSPredicate(format: "label MATCHES %@", "[0-9:]+ / [0-9:]+")).firstMatch
+        guard label.exists, let position = label.label.components(separatedBy: " / ").first else { return -1 }
+        return position.split(separator: ":").reduce(0) { $0 * 60 + (Int($1) ?? 0) }
     }
 
     @MainActor
