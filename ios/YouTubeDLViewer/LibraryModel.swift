@@ -1045,7 +1045,7 @@ final class LibraryModel {
     }
 
     private func refreshCollections() async {
-        guard let store else {
+        guard store != nil else {
             collections = []
             return
         }
