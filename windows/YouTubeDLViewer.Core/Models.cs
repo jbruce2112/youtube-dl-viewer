@@ -18,7 +18,15 @@ public sealed record ScanSummary(
     int Removed,
     int IoErrors,
     bool Pruned,
-    bool Cancelled);
+    bool Cancelled,
+    int? Withheld = null)
+{
+    /// <summary>
+    /// <see cref="Withheld"/> videos are gone from the folder and were kept, because removing that many needs a person to agree.
+    /// An empty folder is what an unmounted drive looks like, so the whole library is never offered for removal.
+    /// </summary>
+    public bool CanConfirmRemoval => Withheld > 0 && VideosFound > 0;
+}
 
 public sealed record ScanInfo(string? RootPath, DateTime? FinishedAt);
 

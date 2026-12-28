@@ -42,6 +42,9 @@ jobs:
           pip install --quiet pywinauto==0.6.9 pillow
           Set-DisplayResolution -Width 1920 -Height 1080 -Force
           python windows/Smoke/smoke.py app screenshots
+          $failed = $LASTEXITCODE
+          python windows/Smoke/smoke_sync.py app screenshots
+          if ($failed -or $LASTEXITCODE) { exit 1 }
       - uses: actions/upload-artifact@v5
         if: always() && steps.smoke.outcome != 'skipped'
         with:

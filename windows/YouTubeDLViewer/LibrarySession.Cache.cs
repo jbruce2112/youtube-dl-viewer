@@ -35,6 +35,7 @@ public sealed partial class LibrarySession
     private async Task Connect(string url, string token, string? database, string? video, bool chosen)
     {
         var library = ++_library;
+        StopWaitingForServer();
         try
         {
             var catalog = await IndexDirectory.Catalog(url, token);
@@ -78,7 +79,13 @@ public sealed partial class LibrarySession
                 OpenError = ex.Message;
                 PendingVideoFolder = video;
             }
-            else
+
+            if (!chosen)
+            {
+                WaitForServer(url, token, database, video, FirstWait);
+            }
+
+            if (_snapshot != null && !chosen)
             {
                 _indexUnavailable = true;
                 _statusBanner = IndexUnavailableBanner;
@@ -133,6 +140,7 @@ public sealed partial class LibrarySession
             _snapshot = null;
             _databasePath = key;
             _collectionTag = null;
+            _listedRevision = null;
             _archivedComment = null;
             _archived.Clear();
             _unsavedWatch.Clear();
@@ -144,6 +152,8 @@ public sealed partial class LibrarySession
         _lastNoted.Clear();
         _scanGeneration++;
         _groupGeneration++;
+        _videosRevision = null;
+        MissingVideos = null;
         IsScanning = false;
         GroupingRunning = false;
         _store = remote;
@@ -184,6 +194,13 @@ public sealed partial class LibrarySession
             }
         }
 
+        // The server may have been away while these were noted.
+        await SaveWaitingWatches();
+        if (library != _library)
+        {
+            return;
+        }
+
         Announce();
         if (_snapshot is not { } snapshot
             || !snapshot.Matches(info.Revision, info.Revision.Stamp)
@@ -205,6 +222,7 @@ public sealed partial class LibrarySession
             return;
         }
 
+        _videosRevision = _listedRevision ?? info.Revision;
         if (info.Revision.VideoCount == 0)
         {
             Rescan();
@@ -226,6 +244,7 @@ public sealed partial class LibrarySession
         if (SnapshotRows(snapshot) is { } listed)
         {
             ShowRowsOf(listed);
+            _listedRevision = snapshot.Revision;
         }
     }
 
@@ -273,6 +292,11 @@ public sealed partial class LibrarySession
 
     private void PatchSnapshot(long id, WatchProgress progress)
     {
+        if (_listedRevision is { } listed && progress.UpdatedAt is DateTime noted)
+        {
+            _listedRevision = listed with { NewestWatchUpdate = Math.Max(listed.NewestWatchUpdate, UnixSeconds(noted)) };
+        }
+
         if (_snapshot is not { } snapshot)
         {
             return;

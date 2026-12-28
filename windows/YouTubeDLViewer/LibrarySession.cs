@@ -82,7 +82,7 @@ public sealed partial class LibrarySession : INotifyPropertyChanged
             Raise(nameof(StatusLine));
             Changed?.Invoke();
         };
-        IncludeSubfolders = _settings.IncludeSubfolders;
+        StartChangeChecks(queue);
         _isGrid = _settings.Layout == "grid";
         _watchFilter = Enum.TryParse<WatchFilter>(_settings.WatchFilter, out var filter) ? filter : WatchFilter.All;
         _searchScope = Enum.TryParse<SearchScope>(_settings.SearchScope, out var scope) ? scope : SearchScope.All;
@@ -98,7 +98,6 @@ public sealed partial class LibrarySession : INotifyPropertyChanged
     public List<AppDataCatalog.Entry> CatalogChoices { get; } = [];
 
     public InlinePlayer Player => _player;
-    public bool IncludeSubfolders { get; set; }
     public double PlayerHeight { get; set; }
     public string? PendingVideoFolder { get; private set; }
     public string? PendingServerURL { get; set; }
@@ -130,7 +129,7 @@ public sealed partial class LibrarySession : INotifyPropertyChanged
     public double PipWidth => _settings.PipWidth >= 320 ? _settings.PipWidth : 480;
 
     private const string IndexUnavailableBanner =
-        "The index server isn't available. Showing the library from the last time it opened. Changes from this session are not saved.";
+        "The index server isn't available. Showing the library from the last time it opened. This app connects again when the server is back.";
 
     private bool Searching => _searchText.Trim().Length > 0;
     public bool FolderMissing
@@ -381,6 +380,7 @@ public sealed partial class LibrarySession : INotifyPropertyChanged
 
     public void PrepareOpen(string? videoFolder)
     {
+        StopWaitingForServer();
         PendingVideoFolder = videoFolder;
         ChosenCatalog = null;
         CatalogChoices.Clear();
@@ -511,24 +511,26 @@ public sealed partial class LibrarySession : INotifyPropertyChanged
         Changed?.Invoke();
     }
 
-    public void Rescan()
+    /// <param name="confirmedRemovals">How many missing videos someone agreed to remove.</param>
+    public void Rescan(int? confirmedRemovals = null)
     {
         if (_store is { } store && !_isScanning)
         {
-            Attempt(() => Scan(store));
+            Attempt(() => Scan(store, confirmedRemovals));
         }
     }
 
-    private async Task Scan(RemoteIndex store)
+    private async Task Scan(RemoteIndex store, int? confirmedRemovals)
     {
         var generation = ++_scanGeneration;
         var started = DateTime.UtcNow;
         IsScanning = true;
+        MissingVideos = null;
         _scanProgress = ScanProgress.Empty;
         Announce();
         try
         {
-            var status = await store.StartRescan(IncludeSubfolders);
+            var status = await store.StartRescan(confirmedRemovals);
             while (generation == _scanGeneration && status.Running)
             {
                 await Task.Delay(400);
@@ -550,7 +552,8 @@ public sealed partial class LibrarySession : INotifyPropertyChanged
                 return;
             }
 
-            if (!string.IsNullOrEmpty(status.Error))
+            var askAboutMissing = status.Summary is { CanConfirmRemoval: true };
+            if (!string.IsNullOrEmpty(status.Error) && !askAboutMissing)
             {
                 ErrorMessage = status.Error;
             }
@@ -566,7 +569,19 @@ public sealed partial class LibrarySession : INotifyPropertyChanged
             await CaptureSnapshot();
             await LoadArchivedComments();
             LoadDetail();
+            if (generation != _scanGeneration)
+            {
+                return;
+            }
+
+            _videosRevision = _listedRevision;
             WatchGrouping(store, start: false);
+            if (askAboutMissing)
+            {
+                // Asked last, because the answer can start another rescan.
+                MissingVideos = status.Summary?.Withheld;
+                Changed?.Invoke();
+            }
         }
         finally
         {
@@ -590,7 +605,25 @@ public sealed partial class LibrarySession : INotifyPropertyChanged
         EndScan();
         if (_store is { } store)
         {
-            Attempt(store.StopRescan);
+            var generation = _scanGeneration;
+            Attempt(async () =>
+            {
+                await store.StopRescan();
+                if (generation != _scanGeneration)
+                {
+                    return;
+                }
+
+                // The rescan stored videos before it stopped.
+                await ReloadNow();
+                await RefreshCollections();
+                await CaptureSnapshot();
+                await LoadArchivedComments();
+                if (generation == _scanGeneration)
+                {
+                    _videosRevision = _listedRevision;
+                }
+            });
         }
     }
 
@@ -787,61 +820,17 @@ public sealed partial class LibrarySession : INotifyPropertyChanged
     public void Mark(IReadOnlyList<long> ids, bool watched)
     {
         var progress = watched ? WatchRules.MarkWatched() : WatchRules.MarkUnwatched();
-        Change(
-            ids,
-            async (store, id) =>
-            {
-                // A position that is still waiting to be saved is older than this.
-                _unsavedWatch.Remove(id);
-                await store.SetWatch(id, progress);
-                _lastNoted[id] = progress;
-            },
-            item => item.ApplyWatch(progress.Status, progress.Position, item.IsFavorite));
-    }
-
-    public void SetFavorite(IReadOnlyList<long> ids, bool favorite) => Change(
-        ids,
-        (store, id) => store.SetFavorite(id, favorite),
-        item => item.ApplyWatch(item.WatchStatus, item.WatchPosition, favorite));
-
-    /// <summary>Stores a change on the server, shows it, and then reads the list again for the counts and the filters.</summary>
-    private void Change(IReadOnlyList<long> ids, Func<RemoteIndex, long, Task> write, Action<VideoItem> show)
-    {
-        if (_store is not { } store)
+        Change(new LibraryChange.Watch(progress), ids, async (store, id) =>
         {
-            ErrorMessage = StoreError.ServerUnavailable().Message;
-            return;
-        }
-
-        var library = _library;
-        Attempt(async () =>
-        {
-            try
-            {
-                foreach (var id in ids)
-                {
-                    await write(store, id);
-                    if (library != _library)
-                    {
-                        return;
-                    }
-
-                    if (Rows.FirstOrDefault(row => row.Id == id) is { } item)
-                    {
-                        show(item);
-                    }
-                }
-            }
-            finally
-            {
-                if (library == _library)
-                {
-                    Reload();
-                    LoadDetail();
-                }
-            }
+            // A position that is still waiting to be saved is older than this.
+            _unsavedWatch.Remove(id);
+            await store.SetWatch(id, progress);
+            _lastNoted[id] = progress;
         });
     }
+
+    public void SetFavorite(IReadOnlyList<long> ids, bool favorite) =>
+        Change(new LibraryChange.Favorite(favorite), ids, (store, id) => store.SetFavorite(id, favorite));
 
     private void ForgetShareLogin()
     {
@@ -856,12 +845,6 @@ public sealed partial class LibrarySession : INotifyPropertyChanged
         {
             _ = Task.Run(() => SecretStore.ClearSmb(user));
         }
-    }
-
-    public void SaveIncludeSubfolders()
-    {
-        _settings.IncludeSubfolders = IncludeSubfolders;
-        _settings.Save();
     }
 
     public void SavePlayerHeight()
@@ -1001,7 +984,9 @@ public sealed partial class LibrarySession : INotifyPropertyChanged
             ? $"Scan stopped · {DisplayFormat.Decimal(summary.Updated)} updated"
             : summary.IoErrors > 0
                 ? $"Scan finished in {elapsed} with errors · {DisplayFormat.Decimal(summary.Updated)} updated. Missing files were left in the index."
-                : $"Scan finished in {elapsed} · {DisplayFormat.Decimal(summary.Updated)} updated · {DisplayFormat.Decimal(summary.Removed)} removed";
+                : summary.Withheld is int kept
+                    ? $"Scan finished in {elapsed} · {DisplayFormat.Decimal(summary.Updated)} updated · {DisplayFormat.Decimal(kept)} missing videos were kept"
+                    : $"Scan finished in {elapsed} · {DisplayFormat.Decimal(summary.Updated)} updated · {DisplayFormat.Decimal(summary.Removed)} removed";
     }
 
     private void Reload() => Attempt(ReloadNow);
@@ -1080,6 +1065,7 @@ public sealed partial class LibrarySession : INotifyPropertyChanged
         }
 
         ShowCounts(info.Revision, info.Scan);
+        _listedRevision = info.Revision;
         ShowRowsOf(listed);
         Announce();
     }
@@ -1266,27 +1252,14 @@ public sealed partial class LibrarySession : INotifyPropertyChanged
             return;
         }
 
-        var library = _library;
         Attempt(async () =>
         {
             var now = DateTime.UtcNow;
             // Stored oldest first, so each one is the newest view when it is recorded.
             for (var i = ids.Count - 1; i >= 0; i--)
             {
-                await store.RecordView(ids[i], now.AddSeconds(-i));
-            }
-
-            var info = await store.Info();
-            if (library != _library)
-            {
-                return;
-            }
-
-            ShowCounts(info.Revision, info.Scan);
-            Announce();
-            if (_recentOnly)
-            {
-                Reload();
+                var at = now.AddSeconds(-i);
+                await Apply(store, new LibraryChange.Viewed(at), [ids[i]], (remote, id) => remote.RecordView(id, at));
             }
         });
     }
@@ -1350,10 +1323,7 @@ public sealed partial class LibrarySession : INotifyPropertyChanged
     private void SaveWatch(long id, WatchProgress progress)
     {
         _unsavedWatch[id] = progress;
-        if (_store is { } store && !_closed && _watchSaving is not { IsCompleted: false })
-        {
-            _watchSaving = SaveWatches(store, _library);
-        }
+        _ = SaveWaitingWatches();
     }
 
     /// <summary>One request at a time, so an older position cannot arrive after a newer one.</summary>
