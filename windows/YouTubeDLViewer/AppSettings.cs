@@ -16,7 +16,6 @@ public sealed class AppSettings
 
     public string? DatabaseName { get; set; }
     public string? StoredRoot { get; set; }
-    public bool IncludeSubfolders { get; set; } = true;
     public string Layout { get; set; } = "list";
     public string WatchFilter { get; set; } = "All";
     public string SearchScope { get; set; } = "All";

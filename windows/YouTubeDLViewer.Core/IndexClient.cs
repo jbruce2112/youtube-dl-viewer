@@ -112,8 +112,9 @@ public sealed class RemoteIndex
 
     public Task<IndexGroupStatus> GroupingStatus() => Get<IndexGroupStatus>("group");
 
-    public Task<IndexScanStatus> StartRescan(bool includeSubfolders) =>
-        Send<IndexScanStatus>(HttpMethod.Post, "rescan", new IndexRescanBody(includeSubfolders));
+    /// <param name="confirmedRemovals">The number of missing videos someone agreed to remove, from <see cref="ScanSummary.Withheld"/>.</param>
+    public Task<IndexScanStatus> StartRescan(int? confirmedRemovals = null) =>
+        Send<IndexScanStatus>(HttpMethod.Post, "rescan", new IndexRescanBody(true, confirmedRemovals));
 
     public Task<IndexScanStatus> StopRescan() => Send<IndexScanStatus>(HttpMethod.Post, "rescan/stop", null);
 
@@ -199,7 +200,10 @@ file sealed record IndexViewBody(double ViewedAt);
 
 file sealed record IndexWatchBody(string Status, double Position, double? UpdatedAt);
 
-file sealed record IndexRescanBody(bool IncludeSubfolders);
+/// <summary>A rescan always includes subfolders. Older servers refuse a request that does not say so.</summary>
+file sealed record IndexRescanBody(
+    bool IncludeSubfolders,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] int? ConfirmedRemovals);
 
 file sealed class IndexCommentPage
 {

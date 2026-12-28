@@ -57,6 +57,7 @@ public sealed partial class MainPage : Page
         InitializeComponent();
         _session = new LibrarySession(DispatcherQueue);
         _session.Changed += Refresh;
+        _session.Changed += AskAboutMissingVideos;
         _session.Player.Clock += UpdatePlayerChrome;
         _session.ProgressNoted += UpdateProgressLine;
         SizeChanged += (_, _) =>
@@ -87,6 +88,7 @@ public sealed partial class MainPage : Page
             if (App.Window != null)
             {
                 App.Window.Closed += (_, _) => Shutdown();
+                App.Window.Activated += Window_Activated;
             }
 
             DispatcherQueue.TryEnqueue(DispatcherQueuePriority.Low, () =>
@@ -1230,7 +1232,6 @@ public sealed partial class MainPage : Page
 
     private async void Settings_Click(object sender, RoutedEventArgs e)
     {
-        var include = new ToggleSwitch { Header = "Include subfolders", IsOn = _session.IncludeSubfolders };
         var server = new TextBox { Header = "Index server", Text = _session.PendingServerURL ?? "", PlaceholderText = "http://server:8765" };
         var token = new PasswordBox { Header = "Access token", PlaceholderText = "Leave blank to keep the saved token" };
         var after = 0;
@@ -1257,8 +1258,6 @@ public sealed partial class MainPage : Page
             TextWrapping = TextWrapping.Wrap,
             Opacity = 0.75,
         });
-        panel.Children.Add(include);
-        panel.Children.Add(new TextBlock { Text = "Applies the next time you rescan.", Opacity = 0.7 });
         dialog = new ContentDialog
         {
             Title = "Settings",
@@ -1268,8 +1267,6 @@ public sealed partial class MainPage : Page
             XamlRoot = XamlRoot,
         };
         var result = await dialog.ShowAsync();
-        _session.IncludeSubfolders = include.IsOn;
-        _session.SaveIncludeSubfolders();
         if (result == ContentDialogResult.Primary)
         {
             if (_session.ServerChanged(server.Text, token.Password))

@@ -30,7 +30,8 @@ class Library:
         for index in range(3, 303):
             self.videos[index] = self.video(index, f"Filler {index:03}", "alpha.mp4", now - 1000 * index)
         self.videos[2].update(watchStatus="inProgress", watchPosition=30)
-        self.stamp = 0
+        self.stamps = {"watch": 0, "favorite": 0, "view": 0}
+        self.missing = 0  # Videos that a rescan finds missing and keeps.
         self.delay = 0
         self.log = []
 
@@ -50,12 +51,23 @@ class Library:
             "revision": {
                 "videoCount": len(videos), "favoriteCount": sum(v["isFavorite"] for v in videos),
                 "recentCount": sum(v["viewedSort"] > 0 for v in videos), "newestIndexedAt": 1,
-                "newestWatchUpdate": self.stamp, "newestFavoriteUpdate": self.stamp, "newestRecentView": self.stamp,
+                "newestWatchUpdate": self.stamps["watch"], "newestFavoriteUpdate": self.stamps["favorite"],
+                "newestRecentView": self.stamps["view"],
                 "newestAssignment": 0, "newestTagFetch": 0, "newestCommentFetch": 0, "commentCount": 0,
                 "newestThumbnailFetch": 0,
             },
             "scan": {"rootPath": "/archive", "finishedAt": 1},
         }
+
+    def rescan(self, body):
+        """Finished at once. Like the real server, it removes many missing videos only when their number is confirmed."""
+        kept = 0 if body.get("confirmedRemovals") == self.missing else self.missing
+        removed, self.missing = self.missing - kept, kept
+        summary = {"videosFound": len(self.videos), "updated": 0, "unchanged": len(self.videos), "removed": removed,
+                   "ioErrors": 0, "pruned": not kept, "cancelled": False}
+        if not kept:
+            return {"running": False, "summary": summary}
+        return {"running": False, "summary": summary | {"withheld": kept}, "error": f"{kept} videos are missing."}
 
     def listed(self, query):
         text = query.get("q", [""])[0].lower()
@@ -120,6 +132,8 @@ def handler(library):
                 return self.reply(library.info())
             if path == "videos":
                 return self.reply({"rows": library.listed(query)})
+            if path == "rescan" and self.command == "POST":
+                return self.reply(library.rescan(json.loads(body)))
             if path in fixed:
                 return self.reply(fixed[path])
             match = re.fullmatch(r"videos/(\d+)(?:/(\w+))?", path)
@@ -134,13 +148,15 @@ def handler(library):
             if action == "ticket":
                 return self.reply({"ticket": str(video_id)})
             value = json.loads(body)
-            library.stamp = time.time()
             if action == "watch":
                 video.update(watchStatus=value["status"], watchPosition=value["position"])
+                library.stamps["watch"] = max(library.stamps["watch"], value["updatedAt"])
             elif action == "favorite":
                 video["isFavorite"] = value["isFavorite"]
+                library.stamps["favorite"] = time.time()
             elif action == "view":
                 video["viewedSort"] = value["viewedAt"]
+                library.stamps["view"] = max(library.stamps["view"], value["viewedAt"])
             self.reply({"ok": True})
 
         def media(self, file):

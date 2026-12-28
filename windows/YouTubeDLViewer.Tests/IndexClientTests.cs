@@ -78,6 +78,24 @@ public class IndexClientTests
     }
 
     [Fact]
+    public async Task ARescanIncludesSubfoldersAndTheConfirmedNumber()
+    {
+        var (url, asked, listener) = Serve(_ => (200, """
+              {"running":false,"summary":{"videosFound":5,"updated":0,"unchanged":5,"removed":0,"ioErrors":0,
+               "pruned":false,"cancelled":false,"withheld":12}}
+              """));
+        using (listener)
+        {
+            var index = new RemoteIndex(url, "token", "a.sqlite");
+            var status = await index.StartRescan();
+            Assert.True(status.Summary?.CanConfirmRemoval);
+            await index.StartRescan(status.Summary?.Withheld);
+            Assert.Equal("""POST /v1/libraries/a.sqlite/rescan {"includeSubfolders":true}""", asked[0]);
+            Assert.Equal("""POST /v1/libraries/a.sqlite/rescan {"includeSubfolders":true,"confirmedRemovals":12}""", asked[1]);
+        }
+    }
+
+    [Fact]
     public async Task EveryFailureIsAStoreError()
     {
         var answers = new Queue<(int, string)>([(401, """{"error":"The token is wrong."}"""), (500, "oops"), (200, "not json")]);
