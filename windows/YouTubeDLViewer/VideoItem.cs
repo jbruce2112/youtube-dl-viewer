@@ -45,6 +45,9 @@ public sealed class VideoItem : INotifyPropertyChanged
     public string? Thumbnail { get; }
     public double ViewedAt { get; }
 
+    /// <summary>What a screen reader calls the row.</summary>
+    public override string ToString() => Title;
+
     public WatchStatus WatchStatus { get; private set; }
     public double WatchPosition { get; private set; }
     public bool IsFavorite { get; private set; }
