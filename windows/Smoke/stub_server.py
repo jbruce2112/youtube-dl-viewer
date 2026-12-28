@@ -17,10 +17,12 @@ from urllib.parse import parse_qs, unquote, urlparse
 MEDIA = Path(__file__).parent / "media"
 TOKEN = "smoke-token"
 DATABASE = "smoke.sqlite"
+OTHER = "other.sqlite"
 
 
 class Library:
-    def __init__(self):
+    def __init__(self, database=DATABASE, archive="/archive"):
+        self.database, self.archive = database, archive
         now = time.time()
         self.videos = {
             1: self.video(1, "Alpha", "alpha.mp4", now - 100),
@@ -41,13 +43,14 @@ class Library:
             "id": video_id, "path": f"/archive/{title}/{file}", "filename": file, "title": title,
             "channel": "Smoke test", "dateSort": date, "durationSort": 60, "sizeSort": 1000000,
             "watchStatus": "unwatched", "watchPosition": 0, "isFavorite": False, "viewedSort": 0,
-            "thumbnailPath": f"/archive/{title}/{Path(file).stem}.jpg",
+            # The third one is sound only, so it has no thumbnail.
+            "thumbnailPath": None if video_id == 3 else f"/archive/{title}/{Path(file).stem}.jpg",
         }
 
     def info(self):
         videos = self.videos.values()
         return {
-            "archivePath": "/archive", "database": DATABASE, "keyConfigured": False,
+            "archivePath": self.archive, "database": self.database, "keyConfigured": False,
             "revision": {
                 "videoCount": len(videos), "favoriteCount": sum(v["isFavorite"] for v in videos),
                 "recentCount": sum(v["viewedSort"] > 0 for v in videos), "newestIndexedAt": 1,
@@ -73,6 +76,27 @@ class Library:
         text = query.get("q", [""])[0].lower()
         return [v for v in self.videos.values() if text in v["title"].lower()]
 
+    def stats(self):
+        count = len(self.videos)
+        return {
+            "videos": count, "bytes": count * 1000000, "totalSeconds": count * 60, "unknownLengths": 0,
+            "watchedSeconds": 30, "watchedVideos": 0, "inProgressVideos": 1,
+            "videoCodecs": [{"name": "H.264", "videos": count - 1, "bytes": 301000000}, {"name": "VP9", "videos": 1, "bytes": 1000000}],
+            "audioCodecs": [{"name": "AAC", "videos": count, "bytes": 302000000}],
+            "resolutions": [{"name": "1080p", "videos": count, "bytes": 302000000}],
+            "mediaPending": 0, "mediaReading": False, "mediaReaderInstalled": True,
+            "channels": [{"name": "Smoke test", "videos": count, "bytes": count * 1000000}], "channelCount": 1,
+            "freeBytes": 400000000000, "volumeBytes": 1000000000000,
+            "withComments": 20, "commentsChecked": 50, "withTags": count, "withSubjects": 100,
+            "downloadedThumbnails": 200, "serverThumbnails": 90, "sidecarThumbnails": 10, "missingThumbnails": 1,
+            "soundOnlyWithoutThumbnail": 1,
+            "duplicates": [{"youtubeID": "abc", "copies": [{"id": 5, "title": "Filler 005"}, {"id": 6, "title": "Filler 006"}],
+                            "extraBytes": 1000000}],
+            "duplicateFiles": 1, "duplicateBytes": 1000000, "gone": [{"id": 7, "title": "Filler 007"}],
+            "withYouTubeID": count, "availabilityChecked": 10, "unreadable": [], "lastScan": 1,
+            "addedByMonth": [{"month": f"{2025 + m // 12}-{m % 12 + 1:02}", "videos": m * 2} for m in range(24)],
+        }
+
     def detail(self, video_id):
         video = self.videos[video_id]
         kept = {k: video[k] for k in ("id", "path", "filename", "title", "channel", "watchStatus", "watchPosition",
@@ -80,12 +104,17 @@ class Library:
         # Like the real server, this leaves out what it does not know, such as the publish date.
         return kept | {
             "relativeDirectory": "", "ext": Path(video["filename"]).suffix[1:], "fileSize": 1000000, "fileModified": 1,
-            "uploader": "", "videoDescription": "A short test video.", "tags": ["smoke"], "subjects": [],
-            "playlist": "", "hasInfoJSON": False, "duration": 60, "readable": True,
+            "uploader": "", "videoDescription": "A short test video.", "subjects": [],
+            "tags": ["smoke", "Woodworking"] + [f"another tag {n}" for n in range(12)],
+            "readable": True, "videoCodec": "h264", "audioCodec": "aac", "width": 1920, "height": 1080,
+            "downloadedBy": 1551528000,
+            "playlist": "", "hasInfoJSON": False, "duration": 60,
         }
 
 
-def handler(library):
+def handler(main, other):
+    library = main
+
     class Handler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
 
@@ -117,14 +146,19 @@ def handler(library):
             if self.headers.get("Authorization") != f"Bearer {TOKEN}":
                 return self.reply({"error": "The access token is wrong."}, 401)
             if url.path == "/v1/catalog":
-                return self.reply({"version": 1, "libraries": [{"archivePath": "/archive", "database": DATABASE}]})
-            self.library(url.path.removeprefix(f"/v1/libraries/{DATABASE}/"), parse_qs(url.query), body)
+                return self.reply({"version": 1, "libraries": [
+                    {"archivePath": each.archive, "database": each.database} for each in (main, other)]})
+            _, _, _, database, path = url.path.split("/", 4)
+            self.library(other if database == OTHER else main, path, parse_qs(url.query), body)
 
         do_GET = do_HEAD = do_POST = do_PUT = handle_any
 
-        def library(self, path, query, body):
+        def library(self, library, path, query, body):
             fixed = {
-                "collections": [], "comments": {"fetched": False, "comments": []}, "comments/archived": [],
+                "collections": [{"tag": "woodworking", "name": "Woodworking", "count": 2}],
+                "thumbnails/frames": {"running": False, "completed": 0, "total": 0, "made": 0, "failed": 0, "ready": [],
+                                      "newest": 0, "soundOnly": [3]},
+                "stats": library.stats(), "comments": {"fetched": False, "comments": []}, "comments/archived": [],
                 "tags/refresh": {"ok": True},
                 "group": {"running": False, "assigned": 0, "total": 0, "keyConfigured": False},
             }
@@ -211,10 +245,12 @@ class StubServer:
     def __init__(self, port=8799):
         self.port = port
         self.library = Library()
+        self.other = Library(OTHER, "/archive two")
+        self.other.videos = {1: Library.video(1, "Other library video", "alpha.mp4", time.time())}
         self.server = None
 
     def start(self):
-        self.server = Listener(("127.0.0.1", self.port), handler(self.library))
+        self.server = Listener(("127.0.0.1", self.port), handler(self.library, self.other))
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
 
     def stop(self):

@@ -24,33 +24,6 @@ internal static class ShellActions
         });
     }
 
-    public static void OpenExternalPlayer(string path)
-    {
-        var vlc = VlcPath();
-        if (vlc == null)
-        {
-            OpenDefault(path);
-            return;
-        }
-
-        Process.Start(new ProcessStartInfo
-        {
-            FileName = vlc,
-            ArgumentList = { path },
-            UseShellExecute = false,
-        });
-    }
-
-    private static string? VlcPath()
-    {
-        var candidates = new[]
-        {
-            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "VideoLAN", "VLC", "vlc.exe"),
-            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86), "VideoLAN", "VLC", "vlc.exe"),
-        };
-        return candidates.FirstOrDefault(File.Exists);
-    }
-
     public static void OpenWith(IntPtr window, string path)
     {
         var info = new OpenAsInfo

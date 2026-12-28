@@ -15,6 +15,13 @@ public sealed class AppSettings
     public string? IndexServerToken { get; set; }
 
     public string? DatabaseName { get; set; }
+
+    /// <summary>The video folder of each library that was open before, by database name.</summary>
+    public Dictionary<string, string?> VideoFolders { get; set; } = [];
+
+    /// <summary>The id of an <see cref="ExternalPlayer"/>. Until one is chosen, VLC when it is installed.</summary>
+    public string? PreferredPlayer { get; set; }
+    public string? CustomPlayerPath { get; set; }
     public string? StoredRoot { get; set; }
     public string Layout { get; set; } = "list";
     public string WatchFilter { get; set; } = "All";

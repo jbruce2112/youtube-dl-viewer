@@ -120,6 +120,24 @@ public sealed class RemoteIndex
 
     public Task<IndexScanStatus> RescanStatus() => Get<IndexScanStatus>("rescan");
 
+    public async Task<LibraryStats> Stats()
+    {
+        try
+        {
+            return await Get<LibraryStats>("stats").ConfigureAwait(false);
+        }
+        catch (StoreError ex) when (ex.Message == "That index request is not available.")
+        {
+            throw new StoreError("This index server is older than the app. Update it to see the library status.");
+        }
+    }
+
+    /// <summary>The files with sound and no picture. The server is still finding them while <c>Running</c> is true.</summary>
+    public Task<SoundOnlyStatus> SoundOnly() =>
+        // The answer also lists the thumbnails made since a moment. This moment leaves that list empty.
+        Get<SoundOnlyStatus>("thumbnails/frames?after="
+            + (Unix(DateTime.UtcNow) ?? 0).ToString("0", System.Globalization.CultureInfo.InvariantCulture));
+
     private static string Video(long id) => "videos/" + id.ToString(System.Globalization.CultureInfo.InvariantCulture);
 
     private string Library(string suffix) => "/v1/libraries/" + Uri.EscapeDataString(_database) + "/" + suffix;
@@ -187,6 +205,8 @@ public sealed record IndexGroupStatus(
     bool KeyConfigured);
 
 public sealed record IndexScanStatus(bool Running, ScanProgress? Progress, ScanSummary? Summary, string? Error);
+
+public sealed record SoundOnlyStatus(bool Running, IReadOnlyList<long>? SoundOnly);
 
 file sealed record IndexAck(bool Ok);
 

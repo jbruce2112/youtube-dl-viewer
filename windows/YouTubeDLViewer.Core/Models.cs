@@ -143,6 +143,41 @@ public sealed record VideoDetail
 
     public bool IsFavorite { get; set; }
 
+    /// <summary>False when the server could not read the file. Null when it has not read this version of it yet.</summary>
+    public bool? Readable { get; init; }
+
+    public string? VideoCodec { get; init; }
+
+    public string? AudioCodec { get; init; }
+
+    public int? Width { get; init; }
+
+    public int? Height { get; init; }
+
+    /// <summary>When yt-dlp says it fetched this video.</summary>
+    public DateTime? DownloadedAt { get; init; }
+
+    /// <summary>Set only when <see cref="DownloadedAt"/> is not known. The download was on this day or before it.</summary>
+    public DateTime? DownloadedBy { get; init; }
+
+    /// <summary>Null when nothing says when the video was downloaded.</summary>
+    public string? DownloadedLabel =>
+        DownloadedAt is { } at ? Format.IsoDay(at)
+        : DownloadedBy is { } by ? Format.IsoDay(by) + " or earlier"
+        : null;
+
+    /// <summary>Null until the server has read the file, and for a file with no picture.</summary>
+    public string? ResolutionLabel => Readable == true && VideoCodec != null ? MediaLabels.Picture(Width, Height) : null;
+
+    /// <summary>The picture's codec, or the sound's when there is no picture. Null until the server has read the file.</summary>
+    public string? CodecLabel => Readable switch
+    {
+        null => null,
+        false => "Couldn't be read",
+        _ when VideoCodec == null && AudioCodec != null => MediaLabels.Audio(AudioCodec) + " (sound only)",
+        _ => MediaLabels.Video(VideoCodec),
+    };
+
     public double ResumePosition => new WatchProgress(WatchStatus, WatchPosition, null).ResumePosition;
 
     public double? ProgressFraction => WatchStatus switch
