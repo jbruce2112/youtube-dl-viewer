@@ -7,12 +7,12 @@ import YouTubeDLViewerCore
 @MainActor
 @Observable
 final class LibraryPlayer {
-    /// dav1d takes AV1, in software. This libVLC has no hardware path for AV1, and its avcodec plays AV1 with a black
-    /// picture. videotoolbox takes H.264 and HEVC in hardware. avcodec takes the rest, such as VP9, and whatever
-    /// videotoolbox turns down.
+    /// videotoolbox takes H.264, HEVC and AV1 in hardware. dav1d plays AV1 in software where the device has no hardware
+    /// for it, and avcodec takes the rest, such as VP9. avcodec can't decode AV1, so dav1d has to stay ahead of it.
+    /// AV1 in hardware needs our SwiftVLC fork, whose libVLC has VLC's newer AV1 support added.
     private static let engine: VLCInstance = {
         let arguments = VLCInstance.defaultArguments + [
-            "--codec=dav1d,videotoolbox,avcodec",
+            "--codec=videotoolbox,dav1d,avcodec",
             // A late read would otherwise slow the picture down to match the clock.
             "--clock-synchro=0",
         ]
