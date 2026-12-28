@@ -1658,6 +1658,26 @@ public sealed partial class MainPage : Page
         e.Handled = true;
     }
 
+    private bool _detailSized;
+
+    /// <summary>In a small window the details leave more room for the list, until someone chooses their width.</summary>
+    private void Columns_SizeChanged(object sender, SizeChangedEventArgs e)
+    {
+        var room = e.NewSize.Width - SidebarColumn.ActualWidth - 16;
+        var width = _detailSized ? Math.Min(DetailWidth.Width.Value, room - 280) : Math.Min(500, room - 620);
+        DetailWidth.Width = new GridLength(Math.Max(320, width));
+    }
+
+    private void ListHeader_SizeChanged(object sender, SizeChangedEventArgs e)
+    {
+        var columns = ColumnWidths.Shared;
+        columns.Fit(ListHeader.ActualWidth - ListHeader.Padding.Left - ListHeader.Padding.Right - (ListHeader.ColumnSpacing * 5));
+        foreach (var (index, edge) in new[] { (2, ColumnEdge2), (4, ColumnEdge4), (5, ColumnEdge5) })
+        {
+            edge.Visibility = columns.Hidden(index) ? Visibility.Collapsed : Visibility.Visible;
+        }
+    }
+
     private void ColumnResize_Pressed(object sender, PointerRoutedEventArgs e)
     {
         if (sender is not FrameworkElement edge || !TagIndex(edge.Tag, out var left))
@@ -1703,6 +1723,7 @@ public sealed partial class MainPage : Page
             var room = parent.ActualWidth - SidebarColumn.ActualWidth - 16 - 280;
             var max = Math.Min(900, Math.Max(320, room));
             DetailWidth.Width = new GridLength(Math.Clamp(width, 320, max));
+            _detailSized = true;
             e.Handled = true;
             if (_session.PlayerActive && !_inPip && !_placingPlayer)
             {
