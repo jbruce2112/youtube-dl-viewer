@@ -190,7 +190,7 @@ public sealed partial class LibrarySession
             return Task.FromResult(new List<LocalVideo>());
         }
 
-        var chosen = Rows.Where(row => ids.Contains(row.Id)).Select(row => (row.Id, row.IndexedPath, row.ResumePosition)).ToList();
+        var chosen = Chosen(ids);
         return Task.Run(() => chosen
             .Select(row => (row.Id, Path: LibraryPath.LocalPath(row.IndexedPath, root, folder), row.ResumePosition))
             .Where(row => row.Path != null && File.Exists(row.Path))

@@ -41,31 +41,6 @@ public enum TopicTags {
     /// A tag on more of the library than this is too broad to be a collection.
     public static let maximumFraction = 0.20
 
-    /// Words and title phrases worth grouping on. Description text is capped so a long synopsis cannot flood the index.
-    public static func derived(title: String, description: String) -> [TopicTag] {
-        var tags: [TopicTag] = []
-        var seen: Set<String> = []
-        func add(_ key: String) {
-            guard seen.insert(key).inserted else { return }
-            tags.append(TopicTag(key: key, name: titleCase(key)))
-        }
-
-        let titleWords = tokens(in: title)
-        let phrases = bigrams(in: titleWords)
-        let covered = Set(phrases.flatMap { $0.split(separator: " ").map(String.init) })
-        for word in contentWords(in: titleWords).prefix(10) where !covered.contains(word) {
-            add(word)
-        }
-        for phrase in phrases.prefix(6) {
-            add(phrase)
-        }
-        let about = description.prefix(4_000)
-        for word in contentWords(in: tokens(in: String(about))).prefix(12) {
-            add(word)
-        }
-        return tags
-    }
-
     /// A stored or fetched tag. Empty, tiny, and URL values are dropped.
     public static func normalize(_ raw: String) -> TopicTag? {
         let collapsed = raw
@@ -88,55 +63,6 @@ public enum TopicTags {
             tags.append(tag)
         }
         return tags
-    }
-
-    private static func tokens(in text: String) -> [String] {
-        var words: [String] = []
-        var current = ""
-        for character in text.lowercased() {
-            if character.isLetter || character.isNumber || character == "'" {
-                current.append(character)
-            } else if !current.isEmpty {
-                words.append(current.replacingOccurrences(of: "'", with: ""))
-                current = ""
-            }
-        }
-        if !current.isEmpty {
-            words.append(current.replacingOccurrences(of: "'", with: ""))
-        }
-        return words
-    }
-
-    private static func contentWords(in tokens: [String]) -> [String] {
-        tokens.filter(isContent)
-    }
-
-    /// Pairs of content words that sat next to each other, with no stopword between them.
-    private static func bigrams(in tokens: [String]) -> [String] {
-        var phrases: [String] = []
-        var previous: String?
-        for token in tokens {
-            if isContent(token) {
-                if let previous {
-                    phrases.append(previous + " " + token)
-                }
-                previous = token
-            } else {
-                previous = nil
-            }
-        }
-        return phrases
-    }
-
-    private static func isContent(_ word: String) -> Bool {
-        word.count >= 3 && word.count <= 30 && word.contains(where: \.isLetter) && !stopwords.contains(word)
-    }
-
-    private static func titleCase(_ key: String) -> String {
-        key.split(separator: " ").map { word in
-            guard let first = word.first else { return String(word) }
-            return first.uppercased() + word.dropFirst()
-        }.joined(separator: " ")
     }
 
     private static let stopwords: Set<String> = [

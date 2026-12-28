@@ -216,7 +216,6 @@ def handler(main, other):
                 "thumbnails/frames": {"running": False, "completed": 0, "total": 0, "made": 0, "failed": 0, "ready": [],
                                       "newest": 0, "soundOnly": [3]},
                 "stats": library.stats(), "comments": {"fetched": False, "comments": []},
-                "tags/refresh": {"ok": True},
             }
             if path == "info":
                 return self.reply(library.info())

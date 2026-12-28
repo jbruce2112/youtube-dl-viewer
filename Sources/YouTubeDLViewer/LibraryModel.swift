@@ -71,6 +71,8 @@ final class LibraryModel {
     /// Videos that were marked by hand while they were in this window's player. The player leaves the mark alone until the
     /// video is played again. The value is whether the video was already in its last seconds.
     private var heldMarks: [String: Bool] = [:]
+    /// The whole list as the server last sent it, so the startup snapshot does not have to download it again.
+    private var lastFullList: (revision: IndexRevision, rows: [VideoListRow])?
     private var startupDatabasePath: String?
     private var startupSnapshot: StartupSnapshot?
     /// Set while the list in memory is newer than the one on disk.
@@ -495,10 +497,8 @@ final class LibraryModel {
 
     /// Plays one video in this window by asking the server for the bytes. A multi-selection starts with the first video.
     func playInline(ids: Set<Int64>, fromStart: Bool = false) {
-        guard let row = rows.first(where: { ids.contains($0.id) }) else { return }
-        let resume = resumeSeconds(for: [row.id], fromStart: fromStart)
-        let videoID = row.id
-        let progressPath = row.path
+        guard let (videoID, progressPath) = videos(for: ids).first else { return }
+        let resume = resumeSeconds(for: [videoID], fromStart: fromStart)
         Task {
             do {
                 guard let store else {
@@ -569,7 +569,7 @@ final class LibraryModel {
             playInline(ids: ids, fromStart: fromStart)
             return
         }
-        noteViewed(rows.filter { ids.contains($0.id) }.map(\.id))
+        noteViewed(videos(for: ids).map(\.id))
         let resume = resumeSeconds(for: ids, fromStart: fromStart)
         if playerID == "system" {
             openWithDefaultApp(present, resumeSeconds: resume)
@@ -590,7 +590,7 @@ final class LibraryModel {
             playInline(ids: ids)
             return
         }
-        noteViewed(rows.filter { ids.contains($0.id) }.map(\.id))
+        noteViewed(videos(for: ids).map(\.id))
         open(urls: present, appURL: appURL, resumeSeconds: resumeSeconds(for: ids, fromStart: false))
     }
 
@@ -605,7 +605,7 @@ final class LibraryModel {
                 do {
                     for id in ids {
                         try await store.setWatch(videoID: id, progress: progress)
-                        if let path = self.rows.first(where: { $0.id == id })?.path {
+                        if let path = self.videos(for: [id]).first?.path {
                             self.lastNoted[LibraryPath.normalize(path)] = progress
                         }
                     }
@@ -853,7 +853,6 @@ final class LibraryModel {
             return
         }
         do {
-            try await store.refreshLocalTags()
             try await reloadSubjectCollections()
         } catch {
             errorMessage = error.localizedDescription
@@ -1110,7 +1109,8 @@ final class LibraryModel {
             }
         }
         guard let store else { return }
-        var lastAssigned = -1
+        var lastAssigned: Int?
+        var wasRunning = false
         do {
             if announce {
                 _ = try await store.startGrouping()
@@ -1119,15 +1119,19 @@ final class LibraryModel {
                 let status = try await store.groupingStatus()
                 guard token == groupingToken else { return }
                 showGrouping(status)
-                if status.assigned != lastAssigned {
-                    lastAssigned = status.assigned
+                if let lastAssigned, status.assigned != lastAssigned {
                     try? await reloadSubjectCollections()
-                    await captureStartupSnapshot()
                     if collectionTag != nil { scheduleReload() }
                 }
+                lastAssigned = status.assigned
                 if !status.running { break }
+                wasRunning = true
                 try await Task.sleep(nanoseconds: 1_000_000_000)
             }
+            guard wasRunning || announce, token == groupingToken else { return }
+            // The startup list is saved once, now that the subjects are complete.
+            try? await reloadSubjectCollections()
+            await captureStartupSnapshot()
         } catch {
             guard token == groupingToken else { return }
             groupingNote = .attention(error.localizedDescription)
@@ -1207,6 +1211,7 @@ final class LibraryModel {
         lastScan = nil
         folderURL = nil
         store = nil
+        lastFullList = nil
         listedRevision = nil
         fetchedRevision = nil
         startupSnapshot = nil
@@ -1409,6 +1414,10 @@ final class LibraryModel {
                 recentOnly: recent
             )
             guard token == libraryToken else { return }
+            if SearchQuery.matchExpression(for: query, scope: scope) == nil, watch == .all, collection == nil,
+               !favorites, !recent {
+                lastFullList = (info.revision, listed)
+            }
             guard query == searchText, scope == searchScope, watch == watchFilter,
                   collection == collectionTag, favorites == favoritesOnly, recent == recentOnly else {
                 reloadWanted = true
@@ -1468,8 +1477,16 @@ final class LibraryModel {
         }
     }
 
+    /// These videos in the order of the list. A search can hide the selected video while its details stay open,
+    /// so that one counts too.
+    private func videos(for ids: Set<Int64>) -> [(id: Int64, path: String)] {
+        let listed = rows.filter { ids.contains($0.id) }.map { (id: $0.id, path: $0.path) }
+        guard let detail, ids.contains(detail.id), !listed.contains(where: { $0.id == detail.id }) else { return listed }
+        return listed + [(id: detail.id, path: detail.path)]
+    }
+
     private func fileURLs(for ids: Set<Int64>) -> [URL] {
-        rows.filter { ids.contains($0.id) }.map { URL(fileURLWithPath: $0.path) }
+        videos(for: ids).map { URL(fileURLWithPath: $0.path) }
     }
 
     private func available(_ urls: [URL]) -> [URL] {
@@ -1512,7 +1529,9 @@ final class LibraryModel {
 
     private func resumeSeconds(for ids: Set<Int64>, fromStart: Bool) -> TimeInterval? {
         guard !fromStart, ids.count == 1, let id = ids.first else { return nil }
-        guard let seconds = rows.first(where: { $0.id == id })?.resumePosition, seconds > 0 else { return nil }
+        let position = rows.first(where: { $0.id == id })?.resumePosition
+            ?? (detail?.id == id ? detail?.resumePosition : nil)
+        guard let seconds = position, seconds > 0 else { return nil }
         return seconds
     }
 
@@ -1659,7 +1678,8 @@ final class LibraryModel {
         ) != nil else { return false }
         do {
             let revision = try await store.indexRevision()
-            return startupSnapshot.matches(revision: revision, databaseSize: revision.stamp)
+            return startupSnapshot.caughtUp(with: revision)
+                .matches(revision: revision, databaseSize: revision.stamp)
         } catch {
             return false
         }
@@ -1669,17 +1689,23 @@ final class LibraryModel {
         guard let store, let startupDatabasePath else { return }
         let library = libraryToken
         do {
-            let listed = try await store.list(matching: "", scope: .all)
-            let revision = try await store.indexRevision()
-            let info = try await store.scanInfo()
+            // Asked first, so a change that arrives during the read makes this list old, not wrongly current.
+            let info = try await store.info()
+            let listed: [VideoListRow]
+            if let full = lastFullList, !info.revision.hasOtherList(than: full.revision),
+               info.revision.newestThumbnailFetch == full.revision.newestThumbnailFetch {
+                listed = full.rows
+            } else {
+                listed = try await store.list(matching: "", scope: .all)
+            }
+            guard library == libraryToken else { return }
             let snapshot = StartupSnapshot(
-                revision: revision,
-                databaseSize: revision.stamp,
+                revision: info.revision,
+                databaseSize: info.revision.stamp,
                 rows: listed,
                 collections: collections,
-                scan: info
+                scan: info.scan
             )
-            guard library == libraryToken else { return }
             startupSnapshot = snapshot
             startupSaveTask?.cancel()
             startupSaveTask = nil

@@ -149,7 +149,43 @@ final class SearchQueryTests: XCTestCase {
             SearchQuery.matchExpression(for: "https://www.youtube.com/shorts/dQw4w9WgXcQ", scope: .all),
             #""dQw4w9WgXcQ""#
         )
-        XCTAssertEqual(SearchQuery.matchExpression(for: "dQw4w9WgXcQ", scope: .all), #""dQw4w9WgXcQ""#)
+    }
+
+    func testSymbolsBetweenWordsAreLeftOut() {
+        XCTAssertEqual(
+            SearchQuery.matchExpression(for: "Artist - Song & \"|\" more", scope: .all),
+            #""Artist"* AND "Song"* AND "more"*"#
+        )
+        XCTAssertEqual(SearchQuery.matchExpression(for: "C++", scope: .all), #""C++"*"#)
+        XCTAssertNil(SearchQuery.matchExpression(for: "- &", scope: .all))
+    }
+
+    func testAPastedTitleAndAWordAsLongAsAnIDAreFound() async throws {
+        let harness = try TestHarness()
+        defer { harness.destroy() }
+        try harness.write("one.mp4", "x")
+        try harness.write("one.info.json", #"{"id":"dQw4w9W_X-Q","title":"Artist - Blue Song & More"}"#)
+        try harness.write("two.mp4", "x")
+        try harness.write("two.info.json", #"{"id":"bbbbbbbbbbb","title":"Best Performances"}"#)
+        _ = try await harness.scan()
+        func found(_ query: String, _ scope: SearchScope = .all) async throws -> [String] {
+            try await harness.rows(matching: query, scope: scope).map(\.title)
+        }
+        for query in ["Artist - Blue Song & More", "dQw4w9W_X-Q", "https://youtu.be/dQw4w9W_X-Q"] {
+            for scope in [SearchScope.all, .metadata] {
+                let titles = try await found(query, scope)
+                XCTAssertEqual(titles, ["Artist - Blue Song & More"], "\(query) in \(scope)")
+            }
+        }
+        // The filename doesn't have the id here, but a pasted id is still found.
+        let byID = try await found("dQw4w9W_X-Q", .filename)
+        XCTAssertEqual(byID, ["Artist - Blue Song & More"])
+        for query in ["performance", "Performanc", "performances"] {
+            let titles = try await found(query)
+            XCTAssertEqual(titles, ["Best Performances"], query)
+        }
+        let inFilenames = try await found("performance", .filename)
+        XCTAssertEqual(inFilenames, [])
     }
 }
 
@@ -1087,17 +1123,7 @@ final class AppDataStoreTests: XCTestCase {
         XCTAssertEqual(kept, stamped)
     }
 
-    func testDerivedTagsKeepTitlePhrasesAndDropStopwords() {
-        let tags = TopicTags.derived(
-            title: "The Climate Change Explained",
-            description: "A short note about climate and https://example.com/watch"
-        )
-        let keys = Set(tags.map(\.key))
-        XCTAssertTrue(keys.contains("climate"))
-        XCTAssertTrue(keys.contains("climate change"))
-        XCTAssertFalse(keys.contains("the"))
-        XCTAssertFalse(keys.contains("change"))
-        XCTAssertFalse(keys.contains("https"))
+    func testStoredTagsDropStopwordsAndAddresses() {
         XCTAssertEqual(TopicTags.normalize("Foo Fighters")?.key, "foo fighters")
         XCTAssertNil(TopicTags.normalize("https://youtu.be/abc"))
     }
@@ -1197,37 +1223,27 @@ final class AppDataStoreTests: XCTestCase {
 }
 
 final class CollectionStoreTests: XCTestCase {
-    func testCollectionsGroupSharedSubjectsAndKeepFetchedTags() async throws {
+    func testTagsFromTheFilesAndFromYouTubeAreKept() async throws {
         let harness = try TestHarness()
         defer { harness.destroy() }
-        try harness.write("Climate Change One [aaaaaaaaaaa].mp4", "x")
-        try harness.write("Climate Change Two [bbbbbbbbbbb].mp4", "x")
+        try harness.write("Climate [aaaaaaaaaaa].mp4", "x")
+        try harness.write("Climate [aaaaaaaaaaa].info.json", #"{"id":"aaaaaaaaaaa","title":"Climate","tags":["Weather","the"]}"#)
         try harness.write("Cooking Pasta [ccccccccccc].mp4", "x")
         _ = try await harness.scan()
         try await harness.store.refreshLocalTags()
 
-        let collections = try await harness.store.collections(minimumSize: 2)
-        let climate = collections.first { $0.tag == "climate change" }
-        XCTAssertEqual(climate?.count, 2)
-        XCTAssertNil(collections.first { $0.tag == "pasta" })
-
         let rows = try await harness.rows(matching: "", scope: .all)
+        let climate = try XCTUnwrap(rows.first { $0.title == "Climate" })
         let cooking = try XCTUnwrap(rows.first { $0.title.contains("Cooking") })
         try await harness.store.saveFetchedTags(videoID: cooking.id, tags: ["Italian cooking", "https://example.com"])
-        let again = try await harness.store.collections(minimumSize: 1)
-        XCTAssertTrue(again.contains { $0.tag == "italian cooking" })
+        try await harness.store.refreshLocalTags()
+        let weather = try await harness.detail(climate.id)
+        XCTAssertTrue(weather.tags.contains("Weather"))
+        let fetched = try await harness.detail(cooking.id)
+        XCTAssertEqual(fetched.tags, ["Italian cooking"])
 
         let queue = try await harness.store.tagFetchQueue()
         XCTAssertFalse(queue.contains { $0.id == cooking.id })
-        XCTAssertEqual(queue.count, 2)
-
-        try harness.write("Zzz.mp4", "video")
-        try harness.remove("Climate Change One [aaaaaaaaaaa].mp4")
-        try harness.remove("Climate Change Two [bbbbbbbbbbb].mp4")
-        try harness.remove("Cooking Pasta [ccccccccccc].mp4")
-        _ = try await harness.scan()
-        let remainingTags = try await harness.store.collections(minimumSize: 1)
-        XCTAssertTrue(remainingTags.isEmpty)
     }
 }
 

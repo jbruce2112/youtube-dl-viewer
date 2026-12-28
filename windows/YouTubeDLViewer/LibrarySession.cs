@@ -675,15 +675,34 @@ public sealed partial class LibrarySession : INotifyPropertyChanged
     public async Task PlayAsync(IReadOnlyList<long> ids, bool fromStart)
     {
         ErrorMessage = null;
-        if (Rows.FirstOrDefault(row => ids.Contains(row.Id)) is not { } item)
+        if (Chosen(ids).FirstOrDefault() is not { } video)
         {
             return;
         }
 
-        if (await Stream(item.Id, fromStart ? 0 : item.ResumePosition))
+        if (await Stream(video.Id, fromStart ? 0 : video.ResumePosition))
         {
-            NoteViewed([item.Id]);
+            NoteViewed([video.Id]);
         }
+    }
+
+    private sealed record ChosenVideo(long Id, string IndexedPath, double ResumePosition, string? WebpageUrl);
+
+    /// <summary>
+    /// These videos in the order of the list. A search can hide the selected video while its details stay open, so that one counts too.
+    /// </summary>
+    private List<ChosenVideo> Chosen(IReadOnlyList<long> ids)
+    {
+        var chosen = Rows
+            .Where(row => ids.Contains(row.Id))
+            .Select(row => new ChosenVideo(row.Id, row.IndexedPath, row.ResumePosition, row.WebpageUrl))
+            .ToList();
+        if (_detail is { } detail && ids.Contains(detail.Id) && chosen.All(video => video.Id != detail.Id))
+        {
+            chosen.Add(new ChosenVideo(detail.Id, detail.Path, detail.ResumePosition, detail.WebpageUrl));
+        }
+
+        return chosen;
     }
 
     private void ContinuePlayback(long id, double position) => Attempt(() => Stream(id, position));
@@ -765,7 +784,7 @@ public sealed partial class LibrarySession : INotifyPropertyChanged
 
     public void OpenSource(IReadOnlyList<long> ids)
     {
-        var url = Rows.FirstOrDefault(row => ids.Contains(row.Id))?.WebpageUrl;
+        var url = Chosen(ids).FirstOrDefault()?.WebpageUrl;
         if (!string.IsNullOrWhiteSpace(url))
         {
             Attempt(() =>
@@ -778,7 +797,7 @@ public sealed partial class LibrarySession : INotifyPropertyChanged
 
     public void CopyLink(IReadOnlyList<long> ids)
     {
-        var url = Rows.FirstOrDefault(row => ids.Contains(row.Id))?.WebpageUrl;
+        var url = Chosen(ids).FirstOrDefault()?.WebpageUrl;
         if (!string.IsNullOrWhiteSpace(url))
         {
             ShellActions.CopyText(url);
@@ -1160,7 +1179,6 @@ public sealed partial class LibrarySession : INotifyPropertyChanged
         }
 
         var library = _library;
-        await store.RefreshLocalTags();
         var listed = await store.SubjectCollections();
         if (library != _library)
         {
@@ -1400,7 +1418,7 @@ public sealed partial class LibrarySession : INotifyPropertyChanged
             return Task.FromResult(new List<string>());
         }
 
-        var stored = Rows.Where(row => ids.Contains(row.Id)).Select(row => row.IndexedPath).ToList();
+        var stored = Chosen(ids).Select(video => video.IndexedPath).ToList();
         return Task.Run(() => stored
             .Select(path => LibraryPath.LocalPath(path, root, folder))
             .OfType<string>()

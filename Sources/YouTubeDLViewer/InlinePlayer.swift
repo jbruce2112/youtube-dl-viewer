@@ -37,6 +37,9 @@ final class InlineViewer {
     private var playbackGeneration = 0
     private var pendingResume: TimeInterval?
     private var didSeek = false
+    /// Where the skips so far lead, until the player gets there.
+    private var skipTarget: TimeInterval?
+    private var skipTask: Task<Void, Never>?
     private var markedEnded = false
     private var reportedFailure = false
     /// The last place that was playing. The player's own clock can go back to zero once it stops.
@@ -53,9 +56,13 @@ final class InlineViewer {
 
     var isActive: Bool { path != nil }
 
+    /// Where the clock and slider are.
+    var shownPosition: TimeInterval { skipTarget ?? Self.seconds(player.currentTime) }
+
     /// `progressPath` is the path stored for this video. The media URL can be the server stream.
     func play(url: URL, resume: TimeInterval?, progressPath: String? = nil) throws {
         capturePosition()
+        forgetSkips()
         loop?.cancel()
         loop = nil
         playbackGeneration += 1
@@ -104,6 +111,7 @@ final class InlineViewer {
 
     func stop() {
         capturePosition()
+        forgetSkips()
         loop?.cancel()
         loop = nil
         playbackGeneration += 1
@@ -164,24 +172,60 @@ final class InlineViewer {
 
     func seek(to seconds: TimeInterval) {
         guard seconds.isFinite, seconds >= 0 else { return }
+        forgetSkips()
         if interrupted, let path {
             onContinue?(path, seconds)
             return
         }
         lastPosition = seconds
+        guard didSeek else {
+            // The resume has not happened yet, so it goes to the new place instead.
+            pendingResume = seconds
+            return
+        }
         try? player.seek(to: .seconds(seconds))
     }
 
     func skip(by seconds: TimeInterval) {
         guard seconds.isFinite, seconds != 0 else { return }
-        let position = interrupted ? lastPosition : Self.seconds(player.currentTime)
-        guard position.isFinite else { return }
-        var target = position + seconds
+        let waiting = interrupted || !didSeek
+        var target = (waiting ? lastPosition : shownPosition) + seconds
         if target < 0 { target = 0 }
         if let length = player.duration.map(Self.seconds), length.isFinite, length > 0 {
             target = min(target, length)
         }
-        seek(to: target)
+        if waiting {
+            seek(to: target)
+            return
+        }
+        skipTarget = target
+        if skipTask == nil { skipTask = Task { [weak self] in await self?.goToSkipTarget() } }
+    }
+
+    /// Sends one seek at a time. The player's clock doesn't show a seek that is still on its way, and the player can drop
+    /// one that waits behind another, so quick skips are added up here instead.
+    private func goToSkipTarget() async {
+        var timeouts = 0
+        while let target = skipTarget, !Task.isCancelled {
+            let outcome = try? await player.requestSeek(to: .seconds(target)).outcome
+            guard !Task.isCancelled else { return }
+            if skipTarget != target {
+                timeouts = 0
+                continue
+            }
+            if outcome == .timedOut, timeouts < 2 {
+                timeouts += 1
+                continue
+            }
+            skipTarget = nil
+        }
+        if !Task.isCancelled { skipTask = nil }
+    }
+
+    private func forgetSkips() {
+        skipTask?.cancel()
+        skipTask = nil
+        skipTarget = nil
     }
 
     private func startLoop() {
@@ -328,7 +372,7 @@ struct InlinePlayerPane: View {
 
     private var controls: some View {
         let length = viewer.player.duration.map(InlineViewer.seconds) ?? 0
-        let position = InlineViewer.seconds(viewer.player.currentTime)
+        let position = viewer.shownPosition
         return HStack(spacing: 10) {
             Button {
                 viewer.skip(by: -10)
