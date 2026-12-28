@@ -127,6 +127,12 @@ public sealed class InlinePlayer
             return;
         }
 
+        // libVLC ignores a jump to the very end of an MKV or a WebM, so this leaves it a moment to play.
+        if (_length is double length)
+        {
+            seconds = Math.Min(seconds, Math.Max(0, length - 1));
+        }
+
         _position = seconds;
         var seek = ++_seeks;
         engine.Run(player =>
@@ -142,8 +148,7 @@ public sealed class InlinePlayer
 
     public void Skip(double seconds)
     {
-        var target = Math.Max(0, _position + seconds);
-        Seek(_length is double length && length > 0 ? Math.Min(target, length) : target);
+        Seek(Math.Max(0, _position + seconds));
     }
 
     public void Stop()
