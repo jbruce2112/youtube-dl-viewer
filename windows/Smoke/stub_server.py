@@ -51,6 +51,7 @@ class Library:
         self.youtube_paused = None
         self.delay = 0
         self.log = []
+        self.playing = []  # The video of each media answer that is still being sent.
 
     @staticmethod
     def video(video_id, title, file, date):
@@ -189,7 +190,7 @@ def handler(main, other):
                                 "range": self.headers.get("Range"), "body": body.decode()})
             media = re.fullmatch(r"/v1/media/(\d+)", url.path)
             if media:
-                return self.media(MEDIA / library.videos[int(media[1])]["filename"])
+                return self.media(int(media[1]))
             time.sleep(library.delay)
             if self.headers.get("Authorization") != f"Bearer {TOKEN}":
                 return self.reply({"error": "The access token is wrong."}, 401)
@@ -266,7 +267,8 @@ def handler(main, other):
                 library.stamps["view"] = max(library.stamps["view"], value["viewedAt"])
             self.reply({"ok": True})
 
-        def media(self, file):
+        def media(self, video_id):
+            file = MEDIA / library.videos[video_id]["filename"]
             data = file.read_bytes()
             asked = re.fullmatch(r"bytes=(\d+)-(\d*)", self.headers.get("Range") or "")
             start = int(asked[1]) if asked else 0
@@ -275,10 +277,13 @@ def handler(main, other):
             if asked:
                 headers.append(("Content-Range", f"bytes {start}-{end}/{len(data)}"))
             kind = "video/mp4" if file.suffix == ".mp4" else "video/webm"
+            library.playing.append(video_id)
             try:
-                self.send(data[start:end + 1], kind, 206 if asked else 200, headers)
+                self.send(memoryview(data)[start:end + 1], kind, 206 if asked else 200, headers)
             except ConnectionError:
                 self.close_connection = True
+            finally:
+                library.playing.remove(video_id)
 
     return Handler
 

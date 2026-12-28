@@ -19,7 +19,7 @@ permissions:
 jobs:
   build:
     runs-on: windows-2025
-    timeout-minutes: 30
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-dotnet@v5
@@ -36,14 +36,19 @@ jobs:
           name: YouTubeDLViewer-windows-x64
           path: app
           retention-days: 30
+      # A sound device to listen to, because the machine has none.
+      - uses: LABSN/sound-ci-helpers@19599c3a177e6420c061a473b5aa63d1bc73c925
+        continue-on-error: true
       - name: Run the app against a stand-in server
         id: smoke
         run: |
-          pip install --quiet pywinauto==0.6.9 pillow
+          pip install --quiet pywinauto==0.6.9 pillow numpy soundcard imageio-ffmpeg
           Set-DisplayResolution -Width 1920 -Height 1080 -Force
           python windows/Smoke/smoke.py app screenshots
           $failed = $LASTEXITCODE
           python windows/Smoke/smoke_sync.py app screenshots
+          $failed = $failed -or $LASTEXITCODE
+          python windows/Smoke/smoke_player.py app screenshots
           if ($failed -or $LASTEXITCODE) { exit 1 }
       - uses: actions/upload-artifact@v5
         if: always() && steps.smoke.outcome != 'skipped'
