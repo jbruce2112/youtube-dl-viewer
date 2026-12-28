@@ -192,7 +192,8 @@ def use(app, window, handle, stub):
     check("positions are saved again when the server is back",
           bool(wait(lambda: len(stub.asked("PUT", "/videos/1/watch")) > before, 30)))
     # The app has to close with its other window open.
-    next(e for e in window.descendants(control_type="Button") if e.window_text() == "Review duplicates").invoke()
+    window.set_focus()
+    keyboard.send_keys("^+d")
     check("the duplicates window opens again", wait(lambda: any(
         w.window_text() == "Duplicates" for w in Desktop(backend="uia").windows(process=app.pid))) is not None)
     # The app does not save again within a second of the last save, and it saves every 5 seconds.
@@ -209,7 +210,8 @@ def review_duplicates(app, window, stub):
     def find(kind, part, parent=None):
         return next((e for e in (parent or review).descendants(control_type=kind) if part in e.window_text() and e.is_visible()), None)
 
-    find("Button", "Review duplicates", window).invoke()
+    window.set_focus()
+    keyboard.send_keys("^+d")
     review = wait(lambda: next((w for w in Desktop(backend="uia").windows(process=app.pid) if w.window_text() == "Duplicates"), None))
     if not check("the duplicates window opens", review is not None):
         return
@@ -279,19 +281,23 @@ def pauses(window, stub, said):
         if check("it can be resumed", resume is not None):
             resume.invoke()
             check("it goes on", bool(wait(lambda: stub.asked("POST", "/youtube/start$"))) and wait(lambda: said("Server asking YouTube")) is not None)
-    check("grouping can be started", button("Group subjects") is not None)
-    stub.library.group_paused = time.time() + 86400
-    window.minimize()
-    time.sleep(1)
-    window.restore()
-    window.set_focus()
-    group = button("Group subjects")
-    group.invoke()  # Another device paused it, so the server answers with the pause.
+    finished = button("The rest is up to date")
+    if check("finished work is one line", finished is not None):
+        finished.invoke()
+        check("it opens to say what was done", wait(lambda: said("Subjects saved.")) is not None)
+        finished.invoke()
+    stub.library.group_paused = time.time() + 86400  # On another device.
+    started = time.time()
+    button("Rescan").invoke()
+    check("a rescan looks at the other work too", bool(wait(lambda: stub.asked("GET", "/group$", started)
+                                                            and stub.asked("GET", "/thumbnails/frames", started))))
     check("a pause from another device shows", wait(lambda: said("Grouping paused until")) is not None)
+    shot("2d-paused")
     resume = button("Resume grouping")
     if check("grouping can be resumed", resume is not None):
         resume.invoke()
-        check("the server resumes grouping", bool(wait(lambda: stub.asked("POST", "/group/resume$"))) and button("Group subjects") is not None)
+        check("the server resumes grouping", bool(wait(lambda: stub.asked("POST", "/group/resume$")))
+              and wait(lambda: said("Grouping paused until") is None) is not None)
 
 
 def screens(app, window, stub, text, said, press):

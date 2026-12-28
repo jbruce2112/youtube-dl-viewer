@@ -1,7 +1,6 @@
 using System.Runtime.InteropServices;
 using Microsoft.UI.Windowing;
 using Microsoft.UI.Xaml;
-using Microsoft.UI.Xaml.Input;
 using Windows.Graphics;
 
 namespace YouTubeDLViewer;
@@ -10,19 +9,13 @@ public sealed partial class MainPage
 {
     private Window? _duplicatesWindow;
 
-    private void Duplicates_Click(object sender, RoutedEventArgs e) => ShowDuplicates();
-
-    private void Duplicates_Invoked(KeyboardAccelerator sender, KeyboardAcceleratorInvokedEventArgs args)
-    {
-        args.Handled = true;
-        if (_session.HasLibrary && !_session.OpenVisible)
-        {
-            ShowDuplicates();
-        }
-    }
-
     private void ShowDuplicates()
     {
+        if (!_session.CanUseIndex)
+        {
+            return;
+        }
+
         if (_duplicatesWindow != null)
         {
             _duplicatesWindow.Activate();

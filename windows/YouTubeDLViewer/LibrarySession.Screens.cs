@@ -7,6 +7,7 @@ namespace YouTubeDLViewer;
 public sealed partial class LibrarySession
 {
     private HashSet<long> _soundOnly = [];
+    private FrameStatus? _frames;
 
     /// <summary>Every library on the server. The menu shows when there is more than one.</summary>
     public IReadOnlyList<AppDataCatalog.Entry> ServerLibraries { get; private set; } = [];
@@ -66,12 +67,14 @@ public sealed partial class LibrarySession
         {
             while (library == _library && !_closed)
             {
-                var status = await store.SoundOnly();
+                var status = await store.Frames();
                 if (library != _library)
                 {
                     return;
                 }
 
+                _frames = status;
+                JobsChanged?.Invoke();
                 _soundOnly = [.. status.SoundOnly ?? []];
                 MarkSelection();
                 if (!status.Running)

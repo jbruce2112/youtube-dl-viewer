@@ -1,3 +1,4 @@
+using System.ComponentModel;
 using System.Runtime.InteropServices;
 using LibVLCSharp.Platforms.Windows;
 using Microsoft.UI.Dispatching;
@@ -32,7 +33,6 @@ public sealed partial class MainPage : Page
     private bool _started;
     private VideoView? _surface;
     private TaskCompletionSource<bool>? _surfaceReady;
-    private string _sidebarSignature = "";
     private bool _sidebarGuard;
     private Window? _playerWindow;
     private Grid? _playerRoot;
@@ -262,10 +262,16 @@ public sealed partial class MainPage : Page
         }
 
         var sidebar = BuildSidebar();
-        var signature = string.Join("\n", sidebar.Select(item => item.Key + "|" + item.Title + "|" + item.Detail));
-        if (_sidebarSignature != signature)
+        // Counts change all the time. A new list for that would scroll back to the top.
+        if (Sidebar.ItemsSource is List<SidebarItem> shown && shown.Select(item => item.Key + item.Title).SequenceEqual(sidebar.Select(item => item.Key + item.Title)))
         {
-            _sidebarSignature = signature;
+            for (var i = 0; i < shown.Count; i++)
+            {
+                shown[i].Count = sidebar[i].Count;
+            }
+        }
+        else
+        {
             Sidebar.ItemsSource = sidebar;
         }
 
@@ -280,16 +286,24 @@ public sealed partial class MainPage : Page
     {
         var sidebar = new List<SidebarItem>
         {
-            new() { Key = "all", Title = "All Videos" },
-            new() { Key = "favorites", Title = $"Favorites ({_session.FavoriteCount})" },
-            new() { Key = "recent", Title = $"Recent ({_session.RecentCount})" },
+            new() { Key = "library", Title = "Library", Header = true },
+            new() { Key = "all", Title = "All Videos", Glyph = "\uE8B2" },
+            new() { Key = "favorites", Title = "Favorites", Glyph = "\uEB51", Count = DisplayFormat.Decimal(_session.FavoriteCount) },
+            new() { Key = "recent", Title = "Recent", Glyph = "\uE823", Count = DisplayFormat.Decimal(_session.RecentCount) },
+            new() { Key = "collections", Title = "Collections", Header = true },
         };
+        if (_session.Collections.Count == 0)
+        {
+            sidebar.Add(new SidebarItem { Key = "none", Title = "Subjects shared by at least three videos show up here.", Header = true });
+        }
+
         foreach (var collection in _session.Collections)
         {
             sidebar.Add(new SidebarItem
             {
                 Key = "collection:" + collection.Tag,
-                Title = $"{collection.Name} ({collection.Count})",
+                Title = collection.Name,
+                Count = DisplayFormat.Decimal(collection.Count),
             });
         }
 
@@ -824,6 +838,14 @@ public sealed partial class MainPage : Page
         };
     }
 
+    private void Sidebar_ContainerContentChanging(ListViewBase sender, ContainerContentChangingEventArgs args)
+    {
+        // Containers are used again for other items.
+        var header = !args.InRecycleQueue && args.Item is SidebarItem { Header: true };
+        args.ItemContainer.IsEnabled = !header;
+        args.ItemContainer.MinHeight = header ? 28 : 34;
+    }
+
     private void Sidebar_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
         if (_applyingUi || _sidebarGuard || Sidebar.SelectedIndex < 0)
@@ -1029,53 +1051,7 @@ public sealed partial class MainPage : Page
         }
     }
 
-    private void Group_Click(object sender, RoutedEventArgs e)
-    {
-        if (_session.GroupingRunning)
-        {
-            _session.PauseGrouping();
-        }
-        else if (_session.GroupingPausedUntil != null)
-        {
-            _session.ResumeGrouping();
-        }
-        else
-        {
-            _session.GroupNow();
-        }
-    }
-
-    private void YouTube_Click(object sender, RoutedEventArgs e)
-    {
-        if (_session.YouTube?.Running == true)
-        {
-            _session.PauseYouTube();
-        }
-        else
-        {
-            _session.FetchFromYouTube();
-        }
-    }
-
-    /// <summary>What the server is doing by itself. Something with nothing to say is left out.</summary>
-    private void RefreshJobs()
-    {
-        var canStart = _session.CanUseIndex && !_session.IsScanning;
-        void Show(TextBlock line, string? note, Button button, bool offered, bool running, bool paused, string start)
-        {
-            line.Text = note ?? "";
-            line.Visibility = string.IsNullOrEmpty(note) ? Visibility.Collapsed : Visibility.Visible;
-            button.Content = running ? "Pause" : paused ? "Resume" : start;
-            button.IsEnabled = running || canStart;
-            button.Visibility = offered || running || paused ? Visibility.Visible : Visibility.Collapsed;
-            AutomationProperties.SetName(button, button.Content + (running || paused ? line == YouTubeText ? " YouTube fetch" : " grouping" : ""));
-        }
-
-        Show(YouTubeText, _session.YouTubeNote, YouTubeButton, _session.YouTubeNote != null,
-            _session.YouTube?.Running == true, _session.YouTube?.PausedUntil != null, "Fetch from YouTube");
-        Show(GroupingText, _session.GroupingNote, GroupButton, _session.GroupingKeyConfigured,
-            _session.GroupingRunning, _session.GroupingPausedUntil != null, "Group subjects");
-    }
+    private void RefreshJobs() => JobsPanel.Show(_session.Jobs);
 
     private void SortTitle_Click(object sender, RoutedEventArgs e) => _session.ToggleSort(SortColumn.Title);
 
@@ -1679,19 +1655,43 @@ public sealed partial class MainPage : Page
     private static extern nint SetWindowLongPtr(nint hWnd, int nIndex, nint dwNewLong);
 }
 
-public sealed class SidebarItem
+public sealed class SidebarItem : INotifyPropertyChanged
 {
+    private string _count = "";
+
     public required string Key { get; init; }
 
     public required string Title { get; init; }
 
-    public string? Detail { get; init; }
+    public string Glyph { get; init; } = "";
 
+    public string Count
+    {
+        get => _count;
+        set
+        {
+            if (_count != value)
+            {
+                _count = value;
+                PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(Count)));
+            }
+        }
+    }
+
+    /// <summary>The name of a section, or a note in one. It can't be chosen.</summary>
     public bool Header { get; init; }
 
-    public double TitleOpacity => Header ? 0.7 : 1;
+    public double TitleOpacity => Header ? 0.65 : 1;
 
-    public FontWeight TitleWeight => Header ? Microsoft.UI.Text.FontWeights.SemiBold : Microsoft.UI.Text.FontWeights.Normal;
+    public double TitleSize => Header ? 12 : 14;
 
-    public Visibility DetailVisibility => string.IsNullOrEmpty(Detail) ? Visibility.Collapsed : Visibility.Visible;
+    public FontWeight TitleWeight => Header && Key != "none" ? Microsoft.UI.Text.FontWeights.SemiBold : Microsoft.UI.Text.FontWeights.Normal;
+
+    public TextWrapping TitleWrapping => Header ? TextWrapping.Wrap : TextWrapping.NoWrap;
+
+    public Visibility GlyphVisibility => Glyph.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
+
+    public override string ToString() => Title;
+
+    public event PropertyChangedEventHandler? PropertyChanged;
 }

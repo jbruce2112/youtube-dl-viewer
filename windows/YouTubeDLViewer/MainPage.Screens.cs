@@ -73,6 +73,7 @@ public sealed partial class MainPage
         {
             (VirtualKey.R, true, false) or (VirtualKey.F5, false, false) => () => _session.Rescan(),
             (VirtualKey.I, true, true) => ShowStatus,
+            (VirtualKey.D, true, true) => ShowDuplicates,
             (VirtualKey.F, true, false) => () =>
             {
                 App.Window?.Activate();
