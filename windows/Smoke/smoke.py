@@ -350,7 +350,8 @@ def screens(app, window, stub, text, said, press):
     library("archive")
     check("the first library opens again", wait(lambda: text("Bravo")) is not None)
     # Switching once ended the app now and then, so this does it many times.
-    for turn in range(30):
+    switches = int(os.environ.get("SMOKE_SWITCHES", 30))
+    for turn in range(switches):
         name, video = (("archive two", "Other library video"), ("archive", "Bravo"))[turn % 2]
         if turn % 2 == 0:
             # A chosen video and a list that was just a grid, as a person would leave it.
@@ -364,7 +365,7 @@ def screens(app, window, stub, text, said, press):
         library(name, quiet=True)
         if wait(lambda: text(video) or app.poll() is not None) is None or app.poll() is not None:
             break
-    check("the app survives many library switches", app.poll() is None and turn == 29, f"{turn + 1} switches")
+    check("the app survives many library switches", app.poll() is None and turn == switches - 1, f"{turn + 1} switches")
     window.set_focus()
     keyboard.send_keys("^,")
     check("Ctrl+comma opens Settings", wait(lambda: said("Open in External Player uses the app chosen here")) is not None)
