@@ -1258,7 +1258,10 @@ private actor IndexService {
                 status.note = nil
                 status.needsAttention = false
             }
+            let hasEnded = youTube[database]?.running == true && !status.running
             youTube[database] = status
+            // The checks below can take a while. Without this, the apps would see a run that ended without a note.
+            if hasEnded { finishYouTubeRun(database) }
             let first = work.jobs.first { $0.youtubeID == youTubePriority[database] }
             if first == nil { youTubePriority[database] = nil }
             if next == nil || first != nil, let job = first ?? work.jobs.first {
