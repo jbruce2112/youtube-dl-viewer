@@ -104,6 +104,14 @@ public sealed partial class LibrarySession
         }
 
         _lastScan = info.Scan.FinishedAt;
+        // The server may have started on new videos since the last look.
+        WatchYouTube(store);
+        if (GroupingPausedUntil != null)
+        {
+            // The pause may be over, or another device may have ended it.
+            WatchGrouping(store, start: false);
+        }
+
         var newVideos = info.Revision.HasOtherVideos(videos);
         if (!newVideos && _listedRevision is { } listed && !info.Revision.HasOtherList(listed))
         {

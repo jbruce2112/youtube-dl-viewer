@@ -18,7 +18,7 @@ public static class RevisionChanges
 
     /// <summary>
     /// Whether a list read at <paramref name="earlier"/> is out of date. Tags, comments and thumbnails arrive one at a time
-    /// while the Mac app downloads them, so they do not count.
+    /// while the server fetches them, so they do not count.
     /// </summary>
     public static bool HasOtherList(this IndexRevision revision, IndexRevision earlier) =>
         revision.HasOtherVideos(earlier)

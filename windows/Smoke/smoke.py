@@ -130,6 +130,7 @@ def use(app, window, handle, stub):
     time.sleep(1)
     shot("2-details")
 
+    pauses(window, stub, said)
     screens(app, window, stub, text, said, press)
     review_duplicates(app, window, stub)
 
@@ -245,6 +246,36 @@ def review_duplicates(app, window, stub):
     review.close()
     check("only the duplicates window closes", wait(lambda: not any(
         w.window_text() == "Duplicates" for w in Desktop(backend="uia").windows(process=app.pid))) and app.poll() is None)
+
+
+def pauses(window, stub, said):
+    """Pause and Resume for what the server does by itself."""
+    def button(name):
+        return wait(lambda: next((e for e in window.descendants(control_type="Button") if e.window_text() == name and e.is_enabled()), None))
+
+    check("the sidebar shows the YouTube fetch", wait(lambda: said("Server asking YouTube · 3 of 9")) is not None)
+    pause = button("Pause YouTube fetch")
+    if check("the YouTube fetch can be paused", pause is not None):
+        pause.invoke()
+        check("the pause shows its end", bool(wait(lambda: stub.asked("POST", "/youtube/stop$"))) and wait(lambda: said("YouTube fetch paused until")) is not None)
+        shot("2c-paused")
+        resume = button("Resume YouTube fetch")
+        if check("it can be resumed", resume is not None):
+            resume.invoke()
+            check("it goes on", bool(wait(lambda: stub.asked("POST", "/youtube/start$"))) and wait(lambda: said("Server asking YouTube")) is not None)
+    check("grouping can be started", button("Group subjects") is not None)
+    stub.library.group_paused = time.time() + 86400
+    window.minimize()
+    time.sleep(1)
+    window.restore()
+    window.set_focus()
+    group = button("Group subjects")
+    group.invoke()  # Another device paused it, so the server answers with the pause.
+    check("a pause from another device shows", wait(lambda: said("Grouping paused until")) is not None)
+    resume = button("Resume grouping")
+    if check("grouping can be resumed", resume is not None):
+        resume.invoke()
+        check("the server resumes grouping", bool(wait(lambda: stub.asked("POST", "/group/resume$"))) and button("Group subjects") is not None)
 
 
 def screens(app, window, stub, text, said, press):

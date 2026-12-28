@@ -96,6 +96,46 @@ public class IndexClientTests
     }
 
     [Fact]
+    public async Task APauseSaysWhenItEnds()
+    {
+        const string youTube = """
+            {"running":false,"completed":3,"total":9,"note":"x","needsAttention":true,"pausedUntil":1798977600.5,
+             "finished":[{"youtubeID":"abc","at":5.5,"thumbnails":[{"videoID":1,"path":"a.jpg"}]}]}
+            """;
+        const string group = """{"running":false,"assigned":1,"total":2,"keyConfigured":true,"pausedUntil":1798977600}""";
+        var (url, asked, listener) = Serve(request => (200, request.Contains("youtube") ? youTube : group));
+        using (listener)
+        {
+            var index = new RemoteIndex(url, "token", "a.sqlite");
+            Assert.Equal(1798977600, (await index.PauseGrouping()).PausedUntil);
+            await index.ResumeGrouping();
+            var status = await index.PauseYouTube();
+            Assert.Equal(1798977600.5, status.PausedUntil);
+            Assert.Null(status.Current);
+            Assert.Equal(new YouTubeFinished("abc", 5.5), Assert.Single(status.Finished!));
+            await index.StartYouTube();
+            await index.FetchFirst("abc");
+            Assert.Equal(
+                ["group/pause", "group/resume", "youtube/stop", "youtube/start", "youtube/first {\"youtubeID\":\"abc\"}"],
+                asked.Select(line => line.Replace("POST /v1/libraries/a.sqlite/", "")));
+        }
+    }
+
+    [Fact]
+    public async Task AServerFromBeforeThePauseSaysSo()
+    {
+        var (url, _, listener) = Serve(request => request.Contains("pause")
+            ? (404, """{"error":"That index request is not available."}""")
+            : (200, """{"running":true,"assigned":1,"total":2,"keyConfigured":true}"""));
+        using (listener)
+        {
+            var index = new RemoteIndex(url, "token", "a.sqlite");
+            Assert.Null((await index.GroupingStatus()).PausedUntil);
+            Assert.Contains("older than the app", (await Assert.ThrowsAsync<StoreError>(index.PauseGrouping)).Message);
+        }
+    }
+
+    [Fact]
     public async Task EveryFailureIsAStoreError()
     {
         var answers = new Queue<(int, string)>([(401, """{"error":"The token is wrong."}"""), (500, "oops"), (200, "not json")]);

@@ -306,8 +306,8 @@ public sealed class LibraryStatusWindow : Window
         section.Children.Add(review);
         section.Children.Add(List("gone", "No longer on YouTube: " + Format.Decimal(stats.Gone.Count), Lines(stats.Gone)));
         section.Children.Add(Caption(
-            $"YouTube has answered for {Format.Decimal(stats.AvailabilityChecked)} of {Format.Decimal(stats.WithYouTubeID)}. "
-            + "Private videos count as gone. The Mac app does this check."));
+            $"The server checks each video about every 3 months. YouTube has answered for {Format.Decimal(stats.AvailabilityChecked)} "
+            + $"of {Format.Decimal(stats.WithYouTubeID)} so far. Private videos count as gone."));
         section.Children.Add(List("unreadable", "Files the server couldn't read: " + Format.Decimal(stats.Unreadable.Count), Lines(stats.Unreadable)));
     }
 

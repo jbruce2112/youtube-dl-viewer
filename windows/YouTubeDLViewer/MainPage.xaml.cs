@@ -59,6 +59,7 @@ public sealed partial class MainPage : Page
         _session = new LibrarySession(DispatcherQueue);
         _session.Changed += Refresh;
         _session.Changed += AskAboutMissingVideos;
+        _session.JobsChanged += RefreshJobs;
         _session.Player.Clock += UpdatePlayerChrome;
         _session.ProgressNoted += UpdateProgressLine;
         SizeChanged += (_, _) =>
@@ -215,9 +216,7 @@ public sealed partial class MainPage : Page
         {
             ScopeBox.SelectedIndex = scopeIndex;
         }
-        GroupingText.Text = _session.GroupingNote ?? "";
-        GroupButton.Content = _session.GroupingRunning ? "Stop grouping" : "Group subjects";
-        GroupButton.IsEnabled = _session.CanUseIndex && !_session.IsScanning;
+        RefreshJobs();
 
         BindLists();
         var showRows = _session.ShowRows;
@@ -532,7 +531,7 @@ public sealed partial class MainPage : Page
         DetailBody.Children.Add(new TextBlock { Text = "Comments", FontSize = 16, FontWeight = FontWeights.SemiBold });
         if (!_session.DetailCommentsFetched)
         {
-            AddMuted("Comments haven't been fetched yet.");
+            AddMuted(_session.FetchingOpenComments ? "Fetching comments…" : "Comments haven't been fetched yet.");
             return;
         }
 
@@ -1034,12 +1033,48 @@ public sealed partial class MainPage : Page
     {
         if (_session.GroupingRunning)
         {
-            _session.StopGrouping();
+            _session.PauseGrouping();
+        }
+        else if (_session.GroupingPausedUntil != null)
+        {
+            _session.ResumeGrouping();
         }
         else
         {
             _session.GroupNow();
         }
+    }
+
+    private void YouTube_Click(object sender, RoutedEventArgs e)
+    {
+        if (_session.YouTube?.Running == true)
+        {
+            _session.PauseYouTube();
+        }
+        else
+        {
+            _session.FetchFromYouTube();
+        }
+    }
+
+    /// <summary>What the server is doing by itself. Something with nothing to say is left out.</summary>
+    private void RefreshJobs()
+    {
+        var canStart = _session.CanUseIndex && !_session.IsScanning;
+        void Show(TextBlock line, string? note, Button button, bool offered, bool running, bool paused, string start)
+        {
+            line.Text = note ?? "";
+            line.Visibility = string.IsNullOrEmpty(note) ? Visibility.Collapsed : Visibility.Visible;
+            button.Content = running ? "Pause" : paused ? "Resume" : start;
+            button.IsEnabled = running || canStart;
+            button.Visibility = offered || running || paused ? Visibility.Visible : Visibility.Collapsed;
+            AutomationProperties.SetName(button, button.Content + (running || paused ? line == YouTubeText ? " YouTube fetch" : " grouping" : ""));
+        }
+
+        Show(YouTubeText, _session.YouTubeNote, YouTubeButton, _session.YouTubeNote != null,
+            _session.YouTube?.Running == true, _session.YouTube?.PausedUntil != null, "Fetch from YouTube");
+        Show(GroupingText, _session.GroupingNote, GroupButton, _session.GroupingKeyConfigured,
+            _session.GroupingRunning, _session.GroupingPausedUntil != null, "Group subjects");
     }
 
     private void SortTitle_Click(object sender, RoutedEventArgs e) => _session.ToggleSort(SortColumn.Title);

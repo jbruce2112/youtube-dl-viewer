@@ -132,8 +132,12 @@
                         </ListView.ItemTemplate>
                     </ListView>
                     <StackPanel Grid.Row="1" Spacing="6" Margin="12">
+                        <TextBlock x:Name="YouTubeText" TextWrapping="Wrap" Opacity="0.8" Visibility="Collapsed" />
+                        <Button x:Name="YouTubeButton" Content="Fetch from YouTube" Click="YouTube_Click" HorizontalAlignment="Stretch" Visibility="Collapsed"
+                                ToolTipService.ToolTip="Tags, comments and thumbnails. A pause lasts 7 days." />
                         <TextBlock x:Name="GroupingText" TextWrapping="Wrap" Opacity="0.8" />
-                        <Button x:Name="GroupButton" Content="Group subjects" Click="Group_Click" HorizontalAlignment="Stretch" />
+                        <Button x:Name="GroupButton" Content="Group subjects" Click="Group_Click" HorizontalAlignment="Stretch" Visibility="Collapsed"
+                                ToolTipService.ToolTip="A pause lasts 7 days." />
                         <Button x:Name="DuplicatesButton" Content="Review duplicates" Click="Duplicates_Click" HorizontalAlignment="Stretch"
                                 ToolTipService.ToolTip="Compare copies of the same video (Ctrl+Shift+D)">
                             <Button.KeyboardAccelerators>
