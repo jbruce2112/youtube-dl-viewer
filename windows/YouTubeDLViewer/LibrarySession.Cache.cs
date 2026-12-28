@@ -44,6 +44,7 @@ public sealed partial class LibrarySession
                 return;
             }
 
+            ServerLibraries = catalog.Libraries;
             if (ChooseLibrary(catalog, database, video, out var choices) is not { } entry)
             {
                 Connecting = false;
@@ -144,9 +145,11 @@ public sealed partial class LibrarySession
             _archivedComment = null;
             _archived.Clear();
             _unsavedWatch.Clear();
+            _soundOnly = [];
             Collections = [];
+            // The list reports its old selection while it empties. Those ids can be other videos in this library.
+            HoldRows(() => Rows.Show([]));
             Selection.Clear();
-            Rows.Show([]);
         }
 
         _lastNoted.Clear();
@@ -179,6 +182,7 @@ public sealed partial class LibrarySession
         }
 
         ThumbnailImages.Reset(remote.Thumbnail);
+        Attempt(LoadSoundOnly);
         LoadDetail();
         if (_snapshot == null)
         {

@@ -132,6 +132,7 @@ public sealed partial class LibrarySession
             }
 
             _videosRevision = info.Revision;
+            Attempt(LoadSoundOnly);
             WatchGrouping(store, start: false);
         }
 

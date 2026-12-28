@@ -575,6 +575,7 @@ public sealed partial class LibrarySession : INotifyPropertyChanged
             }
 
             _videosRevision = _listedRevision;
+            Attempt(LoadSoundOnly);
             WatchGrouping(store, start: false);
             if (askAboutMissing)
             {
@@ -738,10 +739,6 @@ public sealed partial class LibrarySession : INotifyPropertyChanged
     }
 
     /// <summary>False when none of these files is on this PC, so the caller plays the video in this window.</summary>
-    public Task<bool> OpenExternal(IReadOnlyList<long> ids) => OpenFiles(ids, ShellActions.OpenExternalPlayer);
-
-    public Task<bool> OpenDefault(IReadOnlyList<long> ids) => OpenFiles(ids, ShellActions.OpenDefault);
-
     public Task<bool> OpenWith(IntPtr window, IReadOnlyList<long> ids) =>
         OpenFiles([.. ids.Take(1)], path => ShellActions.OpenWith(window, path));
 
@@ -1127,6 +1124,7 @@ public sealed partial class LibrarySession : INotifyPropertyChanged
         foreach (var row in Rows)
         {
             row.SetSelected(chosen.Contains(row.Id));
+            row.SetSoundOnly(_soundOnly.Contains(row.Id));
         }
     }
 

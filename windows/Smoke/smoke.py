@@ -91,11 +91,23 @@ def main():
     try:
         use(app, window, handle, stub)
     except Exception:
-        describe(window, stub)
+        if app.poll() is None:
+            describe(window, stub)
+        else:
+            check("the app is still running", False, f"exit code {app.returncode & 0xFFFFFFFF:#x}")
+            windows_report()
         raise
     finally:
         if app.poll() is None:
             app.kill()
+
+
+def windows_report():
+    """What Windows wrote down about the crash, which names the part that failed."""
+    time.sleep(5)
+    print(subprocess.run(["powershell", "-NoProfile", "-Command",
+                          "Get-WinEvent -FilterHashtable @{LogName='Application'; Level=2} -MaxEvents 4 | "
+                          "ForEach-Object { $_.ProviderName; $_.Message }"], capture_output=True, text=True).stdout, flush=True)
 
 
 def use(app, window, handle, stub):
@@ -117,6 +129,8 @@ def use(app, window, handle, stub):
     check("the thumbnail comes from the server", bool(wait(lambda: stub.asked("GET", "/videos/1/thumbnail"))))
     time.sleep(1)
     shot("2-details")
+
+    screens(app, window, stub, text, said, press)
 
     started = time.time()
     press(text("Bravo"), double=True)
@@ -164,6 +178,94 @@ def use(app, window, handle, stub):
     window.close()
     check("the app closes", wait(lambda: app.poll() is not None, 15) is not None, f"after {time.time() - started:.1f} s")
     check("closing saves the last position", bool(stub.asked("PUT", "/videos/1/watch", started)))
+
+
+def screens(app, window, stub, text, said, press):
+    """The library status window, the details from the file, tags, the library menu and the shortcuts."""
+    check("resolution and codec are shown", said("1080p (1920") is not None and said("H.264") is not None)
+    check("the download day is shown", said("2019-03-02 or earlier") is not None)
+    tag = wait(lambda: next((e for e in window.descendants(control_type="Button") if e.window_text() == "Woodworking"), None))
+    check("a tag with a collection is a button", tag is not None)
+    if tag:
+        press(tag)
+        check("it opens the collection", bool(wait(lambda: stub.asked("GET", "collection=woodworking"))))
+
+    # The tag that was clicked is gone from the page by now, and the shortcuts have to work anyway.
+    time.sleep(1)
+    keyboard.send_keys("^+i")
+    status = wait(lambda: next((w for w in Desktop(backend="uia").windows(process=app.pid) if w.window_text() == "Library Status"), None))
+    check("Ctrl+Shift+I opens Library Status", status is not None)
+    if status:
+        check("it shows the figures", wait(lambda: next((e for e in status.descendants(control_type="Text")
+                                                         if e.window_text() == "Running time"), None)) is not None)
+        time.sleep(1)
+        shot("7-status")
+        status.set_focus()
+        rect = status.rectangle().mid_point()
+        mouse.scroll(coords=(rect.x, rect.y), wheel_dist=-60)
+        time.sleep(1)
+        gone = next((e for e in status.descendants() if "No longer on YouTube" in e.window_text() and e.is_visible()), None)
+        check("the cleanup lists are there", gone is not None)
+        if gone:
+            press(gone)
+            line = wait(lambda: next((e for e in status.descendants() if e.window_text() == "Filler 007" and e.is_visible()), None))
+            shot("8-status-cleanup")
+            started = time.time()
+            if check("a list opens", line is not None):
+                press(line)
+                check("a line shows its video", bool(wait(lambda: stub.asked("GET", "/videos/7$", started))))
+        status.close()
+
+    window.set_focus()
+    keyboard.send_keys("^f")
+    keyboard.send_keys("bravo", pause=0.05)
+    check("Ctrl+F goes to search", bool(wait(lambda: stub.asked("GET", r"\?q=bravo"))))
+    keyboard.send_keys("^a{BACKSPACE}")
+    wait(lambda: text("Alpha"))
+
+    layout = next(e for e in window.descendants(control_type="Button") if e.window_text() == "Grid")
+    press(layout)
+    time.sleep(2)
+    shot("9-grid")
+    press(next(e for e in window.descendants(control_type="Button") if e.window_text() == "List"))
+
+    def library(name, quiet=False):
+        menu = next(e for e in window.descendants() if e.window_text() == "Library" and e.is_visible())
+        press(menu)
+        item = wait(lambda: next((e for w in Desktop(backend="uia").windows(process=app.pid)
+                                  for e in w.descendants(control_type="MenuItem") if e.window_text() == name), None))
+        time.sleep(0.3)  # The menu is still sliding open.
+        if (item is not None) if quiet else check(f"the library menu lists {name}", item is not None):
+            press(item)
+
+    library("archive two")
+    check("the other library opens", wait(lambda: text("Other library video")) is not None)
+    check("the video chosen before is not looked up there", not stub.asked("GET", r"other\.sqlite/videos/\d+$"))
+    shot("10-other-library")
+    library("archive")
+    check("the first library opens again", wait(lambda: text("Bravo")) is not None)
+    # Switching once ended the app now and then, so this does it many times.
+    for turn in range(30):
+        name, video = (("archive two", "Other library video"), ("archive", "Bravo"))[turn % 2]
+        if turn % 2 == 0:
+            # A chosen video and a list that was just a grid, as a person would leave it.
+            for label in ("Grid", "List"):
+                press(next(e for e in window.descendants(control_type="Button") if e.window_text() == label))
+                time.sleep(0.5)
+            row = wait(lambda: text("Alpha"))
+            if row:
+                press(row)
+                wait(lambda: said("A short test video."), 5)
+        library(name, quiet=True)
+        if wait(lambda: text(video) or app.poll() is not None) is None or app.poll() is not None:
+            break
+    check("the app survives many library switches", app.poll() is None and turn == 29, f"{turn + 1} switches")
+    window.set_focus()
+    keyboard.send_keys("^,")
+    check("Ctrl+comma opens Settings", wait(lambda: said("Open in External Player uses the app chosen here")) is not None)
+    shot("11-settings")
+    keyboard.send_keys("{ESC}")
+    time.sleep(1)
 
 
 def run(steps):

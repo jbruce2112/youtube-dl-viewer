@@ -147,6 +147,20 @@ public sealed class VideoItem : INotifyPropertyChanged
         Raise(nameof(CardFill));
     }
 
+    /// <summary>Behind the thumbnail, so it shows when there is none: a note for a sound-only file, or a film strip.</summary>
+    public string Glyph => _soundOnly ? "\uE8D6" : "\uE8B2";
+
+    private bool _soundOnly;
+
+    public void SetSoundOnly(bool soundOnly)
+    {
+        if (_soundOnly != soundOnly)
+        {
+            _soundOnly = soundOnly;
+            Raise(nameof(Glyph));
+        }
+    }
+
     private void Raise(string name) =>
         PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(name));
 }
