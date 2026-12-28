@@ -157,10 +157,6 @@ struct DetailScreen: View {
 
     @ViewBuilder
     private func actionButtons(_ detail: VideoDetail) -> some View {
-        if detail.resumePosition > 0 {
-            Button("Play from Start") { model.play(id: detail.id, fromStart: true) }
-                .buttonStyle(.bordered)
-        }
         if let raw = detail.webpageURL, let url = URL(string: raw) {
             Button {
                 openURL(url)
@@ -187,6 +183,11 @@ struct DetailScreen: View {
             Label(detail.isFavorite ? "Favorited" : "Favorite", systemImage: detail.isFavorite ? "heart.fill" : "heart")
         }
         .buttonStyle(.bordered)
+        // Last, because it appears while the video plays and must not move the buttons before it.
+        if detail.resumePosition > 0 {
+            Button("Play from Start") { model.play(id: detail.id, fromStart: true) }
+                .buttonStyle(.bordered)
+        }
     }
 
     @ViewBuilder
