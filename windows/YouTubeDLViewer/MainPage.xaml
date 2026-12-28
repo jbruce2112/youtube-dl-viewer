@@ -247,10 +247,10 @@
                             </DataTemplate>
                         </ListView.ItemTemplate>
                     </ListView>
-                    <ScrollViewer x:Name="GridScroller" Grid.RowSpan="2" Visibility="Collapsed" Padding="16">
+                    <ScrollViewer x:Name="GridScroller" SizeChanged="GridScroller_SizeChanged" Grid.RowSpan="2" Visibility="Collapsed" Padding="16">
                         <ItemsRepeater x:Name="VideoGrid">
                             <ItemsRepeater.Layout>
-                                <UniformGridLayout MinItemWidth="220" MinItemHeight="210" MaximumRowsOrColumns="12" MinColumnSpacing="8" MinRowSpacing="8" ItemsStretch="Fill" />
+                                <UniformGridLayout x:Name="GridLayout" MinItemWidth="220" MinItemHeight="210" MaximumRowsOrColumns="12" MinColumnSpacing="8" MinRowSpacing="8" ItemsStretch="Fill" />
                             </ItemsRepeater.Layout>
                             <ItemsRepeater.ItemTemplate>
                                 <DataTemplate>
