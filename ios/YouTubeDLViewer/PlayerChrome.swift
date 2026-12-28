@@ -268,7 +268,7 @@ struct FullPlayer: View {
     private var controls: some View {
         ZStack {
             // Keeps white controls readable on a bright picture. Taps go through it.
-            Color.black.opacity(0.35)
+            Color.black.opacity(0.55)
                 .ignoresSafeArea()
                 .allowsHitTesting(false)
             middleButtons
@@ -321,6 +321,8 @@ struct FullPlayer: View {
                 Text(scrub.positionLabel(player))
                 PlaybackSlider(player: player, scrub: $scrub)
                     .tint(.white)
+                    // The system's own track is too dark to see on black.
+                    .background { Capsule().fill(.white.opacity(0.35)).frame(height: 6) }
                 Text(scrub.lengthLabel(player))
             }
             .font(.caption.monospacedDigit())
