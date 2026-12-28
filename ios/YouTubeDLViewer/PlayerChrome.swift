@@ -98,13 +98,7 @@ struct MiniPlayer: View {
     }
 
     private var title: String {
-        if let id = model.playingVideoID, let row = model.rows.first(where: { $0.id == id }) {
-            return row.title
-        }
-        if let detail = model.detail, detail.id == model.playingVideoID {
-            return detail.title
-        }
-        return "Playing"
+        model.playingTitle ?? "Playing"
     }
 }
 

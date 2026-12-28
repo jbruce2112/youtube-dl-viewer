@@ -32,6 +32,22 @@ public enum SearchQuery {
         return tokens.map { scoped($0, scope: scope) }.joined(separator: " AND ")
     }
 
+    /// Whether a row saved on this device matches, for when the server can't be asked. It knows the title, channel,
+    /// filename, and video id, but not the description or tags.
+    public static func savedRow(_ row: VideoListRow, matches raw: String, scope: SearchScope) -> Bool {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let id = youtubeID(in: trimmed) { return row.videoID == id }
+        if row.videoID == trimmed { return true }
+        let fields = switch scope {
+        case .all: [row.title, row.channel, row.filename]
+        case .filename: [row.filename]
+        case .metadata: [row.title, row.channel]
+        }
+        return tokenize(trimmed).allSatisfy { token in
+            fields.contains { $0.localizedStandardContains(token.text) }
+        }
+    }
+
     public static func youtubeID(in text: String) -> String? {
         let lowered = text.lowercased()
         guard lowered.contains("youtube.com")

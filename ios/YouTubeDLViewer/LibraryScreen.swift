@@ -21,8 +21,18 @@ struct LibraryScreen: View {
                 ContentUnavailableView(
                     "No Matches",
                     systemImage: "magnifyingglass",
-                    description: Text("Try a title, channel, filename, or video id.")
+                    description: Text(model.isOffline
+                        ? "The index server isn't answering, so this only looked at the titles, channels, and filenames saved on this device."
+                        : "Try a title, channel, filename, or video id.")
                 )
+            case .serverAway:
+                ContentUnavailableView {
+                    Label("Server Is Away", systemImage: "wifi.slash")
+                } description: {
+                    Text("The index server isn't answering, and collections need it.")
+                } actions: {
+                    Button("Show All") { model.clearFilters() }
+                }
             case .filteredEmpty:
                 ContentUnavailableView {
                     Label(filteredEmptyTitle, systemImage: filteredEmptySymbol)

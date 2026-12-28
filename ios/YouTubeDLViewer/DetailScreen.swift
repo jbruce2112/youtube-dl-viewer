@@ -12,6 +12,22 @@ struct DetailScreen: View {
         ScrollView {
             if let detail = model.detail, detail.id == videoID {
                 content(detail)
+            } else if model.isOffline {
+                ContentUnavailableView(
+                    "Server Is Away",
+                    systemImage: "wifi.slash",
+                    description: Text("The index server isn't answering. This video opens by itself once it does.")
+                )
+                .frame(minHeight: 320)
+            } else if let problem = model.detailProblem {
+                ContentUnavailableView {
+                    Label("Couldn't Open This Video", systemImage: "exclamationmark.triangle")
+                } description: {
+                    Text(problem)
+                } actions: {
+                    Button("Try Again") { Task { await model.loadDetail(id: videoID) } }
+                }
+                .frame(minHeight: 320)
             } else {
                 ProgressView()
                     .frame(maxWidth: .infinity, minHeight: 240)

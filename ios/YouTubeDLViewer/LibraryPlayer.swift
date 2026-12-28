@@ -57,6 +57,7 @@ final class LibraryPlayer {
     private var loop: Task<Void, Never>?
 
     var isActive: Bool { videoID != nil }
+    var hasEnded: Bool { player.didReachEnd }
     var floating: FloatingPicture { stage.floating }
 
     init() {
@@ -195,7 +196,8 @@ final class LibraryPlayer {
     }
 
     func togglePaused() {
-        if interrupted, let videoID {
+        // A video that broke off or did not open needs a new address.
+        if interrupted || reportedFailure, let videoID {
             onContinue?(videoID, lastPosition)
             return
         }
@@ -220,8 +222,13 @@ final class LibraryPlayer {
 
     func skip(by seconds: TimeInterval) {
         guard seconds.isFinite, seconds != 0 else { return }
-        let position = interrupted || pendingResume != nil ? lastPosition : Self.seconds(player.currentTime)
-        guard position.isFinite else { return }
+        if !interrupted, pendingResume == nil {
+            // The player adds up skips that arrive while another one is on its way. Its clock doesn't show those yet, so
+            // working out the place here would lose them.
+            try? player.seek(by: .seconds(seconds))
+            return
+        }
+        let position = lastPosition
         var target = position + seconds
         if target < 0 { target = 0 }
         if let length = player.duration.map(Self.seconds), length.isFinite, length > 0 {
@@ -289,7 +296,8 @@ final class LibraryPlayer {
                 if let length = player.duration.map(Self.seconds) { lastLength = length }
             }
         }
-        if player.state == .error, !reportedFailure {
+        // The error state can come and go between two looks. A video that never started keeps its reason.
+        if player.state == .error || (player.failure != nil && !hasPlayed), !reportedFailure {
             if lastPosition >= WatchRules.minimumProgress, lastLength != nil {
                 reportedFailure = true
                 await noteInterruption(videoID)

@@ -230,10 +230,74 @@ final class LibraryFlowUITests: XCTestCase {
         notes.tap()
         let watched = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Mark '")).firstMatch
         XCTAssertFalse(watched.waitForExistence(timeout: 3), "The details come from the server.")
+        XCTAssertTrue(app.staticTexts["Server Is Away"].waitForExistence(timeout: 20), app.debugDescription)
+        attach(app, name: "11b-video-server-away")
+        app.navigationBars.buttons["BackButton"].tap()
+        let search = app.searchFields["Titles, channels, or filenames"]
+        XCTAssertTrue(search.waitForExistence(timeout: 4), app.debugDescription)
+        search.tap()
+        search.typeText("lecture")
+        XCTAssertTrue(app.buttons["Never Gonna Give You Up"].waitForNonExistence(timeout: 4))
+        XCTAssertTrue(notes.exists, "The saved list can be searched without the server.")
+        attach(app, name: "11c-search-server-away")
+        notes.tap()
         try FileManager.default.removeItem(at: away)
         // Still on the same video, without a tap.
         XCTAssertTrue(watched.waitForExistence(timeout: 60), app.debugDescription)
         attach(app, name: "12-server-back")
+    }
+
+    @MainActor
+    func testMarkStaysWhileTheVideoIsInThePlayer() throws {
+        let app = try launch()
+        playFromStart("Lecture Notes", app)
+        app.buttons["Forward 10 seconds"].tap()
+        XCTAssertTrue(waitForPosition(app, atLeast: 10), app.debugDescription)
+        app.buttons["Pause"].tap()
+        app.buttons["Mark Watched"].tap()
+        XCTAssertTrue(app.buttons["Mark Unwatched"].waitForExistence(timeout: 4))
+        // The player reports its place every two seconds.
+        XCTAssertFalse(app.buttons["Mark Watched"].waitForExistence(timeout: 6), "The player undid the mark.")
+        app.buttons["Mark Unwatched"].tap()
+        XCTAssertTrue(app.staticTexts["Unwatched"].waitForExistence(timeout: 4), app.debugDescription)
+        XCTAssertFalse(app.staticTexts["Unwatched"].waitForNonExistence(timeout: 6), "The player undid the mark.")
+    }
+
+    @MainActor
+    func testQuickSkipsAddUp() throws {
+        let app = try launch()
+        playFromStart("Lecture Notes", app)
+        app.buttons["Pause"].tap()
+        let forward = app.buttons["Forward 10 seconds"]
+        XCTAssertTrue(forward.exists, app.debugDescription)
+        // One tap event, so the test does not wait for the app in between.
+        forward.tap(withNumberOfTaps: 4, numberOfTouches: 1)
+        XCTAssertTrue(waitForPosition(app, atLeast: 40), app.debugDescription)
+    }
+
+    @MainActor
+    func testVideoThatCannotOpenSaysSo() throws {
+        let app = try launch()
+        let broken = app.buttons["Broken File"]
+        XCTAssertTrue(app.buttons["Lecture Notes"].waitForExistence(timeout: 20), app.debugDescription)
+        for _ in 0..<4 where !(broken.exists && broken.isHittable) { app.swipeUp() }
+        broken.tap()
+        XCTAssertTrue(app.buttons["Play"].waitForExistence(timeout: 5), app.debugDescription)
+        app.buttons["Play"].tap()
+        let problem = app.staticTexts.matching(NSPredicate(format: "label CONTAINS 'be played' OR label CONTAINS 'stopped before'")).firstMatch
+        XCTAssertTrue(problem.waitForExistence(timeout: 20), app.debugDescription)
+        attach(app, name: "20-cannot-open")
+    }
+
+    @MainActor
+    private func playFromStart(_ title: String, _ app: XCUIApplication) {
+        XCTAssertTrue(app.buttons[title].waitForExistence(timeout: 20), app.debugDescription)
+        app.buttons[title].tap()
+        XCTAssertTrue(app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Mark '")).firstMatch.waitForExistence(timeout: 5))
+        let start = app.buttons["Play from Start"]
+        (start.exists ? start : app.buttons["Play"]).tap()
+        XCTAssertTrue(app.sliders["Playback position"].waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(waitForPosition(app, atLeast: 1), app.debugDescription)
     }
 
     private func archiveFolder() throws -> URL { try TestServer.folder("INDEX_ARCHIVE") }

@@ -88,6 +88,26 @@ final class FormatTests: XCTestCase {
 }
 
 final class SearchQueryTests: XCTestCase {
+    func testSearchingRowsSavedOnTheDevice() {
+        let row = VideoListRow.make(
+            id: 1, path: "/a/clip one.mp4", filename: "clip one.mp4", title: "Björk — Live in Reykjavik", uploader: "",
+            channel: "Concerts", uploadDate: nil, fileMTime: 0, duration: 100, fileSize: 1, videoID: "abcdefghijk",
+            webpageURL: nil, watchStatus: .unwatched, watchPosition: 0, isFavorite: false, thumbnailPath: nil
+        )
+        func matches(_ query: String, _ scope: SearchScope = .all) -> Bool {
+            SearchQuery.savedRow(row, matches: query, scope: scope)
+        }
+        XCTAssertTrue(matches("bjork concerts"))
+        XCTAssertTrue(matches("\"live in\""))
+        XCTAssertTrue(matches("abcdefghijk"))
+        XCTAssertTrue(matches("https://youtu.be/abcdefghijk"))
+        XCTAssertFalse(matches("https://youtu.be/zzzzzzzzzzz"))
+        XCTAssertFalse(matches("bjork oslo"))
+        XCTAssertTrue(matches("clip", .filename))
+        XCTAssertFalse(matches("bjork", .filename))
+        XCTAssertFalse(matches("clip", .metadata))
+    }
+
     func testEmptyAndPrefixes() {
         XCTAssertNil(SearchQuery.matchExpression(for: "   ", scope: .all))
         XCTAssertEqual(
