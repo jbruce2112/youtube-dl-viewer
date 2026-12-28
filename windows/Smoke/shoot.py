@@ -9,6 +9,9 @@ from smoke import DATA, wait
 from smoke_use import Window
 
 server.start()
+import winreg
+with winreg.CreateKey(winreg.HKEY_CURRENT_USER, r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize") as k:
+    for n in ("AppsUseLightTheme", "SystemUsesLightTheme"): winreg.SetValueEx(k, n, 0, winreg.REG_DWORD, 0)
 
 def settings(layout):
     DATA.mkdir(parents=True, exist_ok=True)
@@ -24,7 +27,7 @@ def grab(name, box):
         for k in range(0, len(text), 4000): print("@@" + text[k:k + 4000])
         print(f"@@END {name}", flush=True)
 
-for layout in ("grid", "list"):
+for layout in ("grid",):
     settings(layout)
     w = Window(None)
     try:

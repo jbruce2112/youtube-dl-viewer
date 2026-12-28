@@ -4,7 +4,8 @@ from pathlib import Path
 root = Path(sys.argv[1]); first = next(r["id"] for r in json.loads((Path(__file__).parent / "library.json").read_text())["videos"] if r["title"].startswith("Crossing"))
 def edit(name, old, new):
     p = root / name; s = p.read_text(); assert s.count(old) == 1, (name, s.count(old)); p.write_text(s.replace(old, new))
-edit("Sources/YouTubeDLViewer/LibraryModel.swift", '        if CommandLine.arguments.contains("--rescan"), folderURL != nil {', f'''        hostWindow()?.setFrame(NSRect(x: 60, y: 60, width: 1500, height: 900), display: true)
+edit("Sources/YouTubeDLViewer/LibraryModel.swift", '        if CommandLine.arguments.contains("--rescan"), folderURL != nil {', f'''        if UserDefaults.standard.bool(forKey: "demoDark") {{ NSApp.appearance = NSAppearance(named: .darkAqua) }}
+        hostWindow()?.setFrame(NSRect(x: 60, y: 60, width: 1500, height: 900), display: true)
         try? await Task.sleep(for: .seconds(3))
         selection = [{first}]
         try? await Task.sleep(for: .seconds(2))
