@@ -31,20 +31,7 @@ public sealed class LibraryStatusWindow : Window
         Title = "Library Status";
         SystemBackdrop = new MicaBackdrop();
         Content = new ScrollViewer { Content = _body, HorizontalScrollMode = ScrollMode.Disabled };
-        var scale = App.Window?.Content?.XamlRoot?.RasterizationScale ?? 1;
-        AppWindow.Resize(new Windows.Graphics.SizeInt32((int)(760 * scale), (int)(820 * scale)));
-        if (AppWindow.Presenter is Microsoft.UI.Windowing.OverlappedPresenter presenter)
-        {
-            presenter.PreferredMinimumWidth = (int)(620 * scale);
-            presenter.PreferredMinimumHeight = (int)(480 * scale);
-        }
-
-        var icon = Path.Combine(AppContext.BaseDirectory, "Assets", "AppIcon.ico");
-        if (File.Exists(icon))
-        {
-            AppWindow.SetIcon(icon);
-        }
-
+        SideWindow.Prepare(this, new Windows.Graphics.SizeInt32(760, 820), new Windows.Graphics.SizeInt32(620, 480));
         _timer.Tick += (_, _) => Load();
         _session.Changed += LibraryMayHaveChanged;
         Closed += (_, _) =>

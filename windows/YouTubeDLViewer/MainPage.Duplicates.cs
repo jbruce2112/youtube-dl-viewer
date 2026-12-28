@@ -1,5 +1,3 @@
-using System.Runtime.InteropServices;
-using Microsoft.UI.Windowing;
 using Microsoft.UI.Xaml;
 using Windows.Graphics;
 
@@ -29,20 +27,7 @@ public sealed partial class MainPage
             view.Close();
             _duplicatesWindow = null;
         };
-        var scale = GetDpiForWindow(WinRT.Interop.WindowNative.GetWindowHandle(window)) / 96.0;
-        window.AppWindow.Resize(new SizeInt32((int)(1120 * scale), (int)(760 * scale)));
-        if (window.AppWindow.Presenter is OverlappedPresenter presenter)
-        {
-            presenter.PreferredMinimumWidth = (int)(860 * scale);
-            presenter.PreferredMinimumHeight = (int)(520 * scale);
-        }
-
-        var icon = Path.Combine(AppContext.BaseDirectory, "Assets", "AppIcon.ico");
-        if (File.Exists(icon))
-        {
-            window.AppWindow.SetIcon(icon);
-        }
-
+        SideWindow.Prepare(window, new SizeInt32(1120, 760), new SizeInt32(860, 520));
         _duplicatesWindow = window;
         window.Activate();
     }
@@ -59,7 +44,4 @@ public sealed partial class MainPage
             VideoList.ScrollIntoView(row);
         }
     }
-
-    [DllImport("user32.dll")]
-    private static extern uint GetDpiForWindow(nint window);
 }

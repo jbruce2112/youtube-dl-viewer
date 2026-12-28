@@ -40,6 +40,10 @@
                 </Grid.ColumnDefinitions>
                 <ListView x:Name="GroupList" SelectionChanged="GroupList_SelectionChanged" ContainerContentChanging="GroupList_ContainerContentChanging"
                           BorderBrush="{ThemeResource DividerStrokeColorDefaultBrush}" BorderThickness="0,0,1,0">
+                    <ListView.Resources>
+                        <!-- The headings are disabled rows, and they should stay readable. -->
+                        <x:Double x:Key="ListViewItemDisabledThemeOpacity">0.7</x:Double>
+                    </ListView.Resources>
                     <ListView.ItemContainerStyle>
                         <Style TargetType="ListViewItem" BasedOn="{StaticResource DefaultListViewItemStyle}">
                             <Setter Property="HorizontalContentAlignment" Value="Stretch" />
