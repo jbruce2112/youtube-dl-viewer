@@ -2,7 +2,7 @@
 # Mac app: throwaway build, throwaway settings, made-up server on this machine only.
 # usage: mac.sh <source copy> <folder for pictures>
 set -euo pipefail
-SRC="$1"; OUT="$2"; HERE="$(cd "$(dirname "$0")" && pwd)"; mkdir -p "$OUT"
+mkdir -p "$2"; SRC="$(cd "$1" && pwd)"; OUT="$(cd "$2" && pwd)"; HERE="$(cd "$(dirname "$0")" && pwd)"
 HOME_DEMO="$(mktemp -d /tmp/ytv-demo-home.XXXXXX)"
 python3 "$HERE/server.py" 8797 & SERVER=$!
 APP=""
