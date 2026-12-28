@@ -33,6 +33,10 @@ clip -t 120 -c:v libsvtav1 -preset 12 -pix_fmt yuv420p -c:a libopus "$ARCHIVE/AV
 for kind in webm mp4; do
   ffmpeg -nostdin -loglevel error -y -i "$ARCHIVE/AV1 Clip.mkv" -c copy "$ARCHIVE/AV1 in $kind.$kind"
 done
+for kind in mkv mp4; do
+  ffmpeg -nostdin -loglevel error -y -i "$ARCHIVE/Music/Live in Reykjavik [abcdefghijk].webm" -c copy "$ARCHIVE/VP9 in $kind.$kind"
+done
+clip -t 60 -c:v libvpx-vp9 -deadline realtime -cpu-used 8 -b:v 600k -pix_fmt yuv420p10le -c:a libopus "$ARCHIVE/VP9 10 bit.mkv"
 ffmpeg -nostdin -loglevel error -y -f lavfi -i testsrc2=size=1280x720 -frames:v 1 "$RICK.jpg"
 # An audio track and no picture.
 ffmpeg -nostdin -loglevel error -y -f lavfi -i anullsrc=r=48000:cl=stereo -t 30 -c:a aac "$ARCHIVE/Radio Hour.mp4"

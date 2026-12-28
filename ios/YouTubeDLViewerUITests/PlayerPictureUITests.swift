@@ -35,6 +35,20 @@ final class PlayerPictureUITests: XCTestCase {
         }
     }
 
+    /// The simulator has no VP9 hardware, so this covers VP9 in software.
+    @MainActor
+    func testPictureForVP9InEveryContainer() throws {
+        let app = try launch()
+        for title in [vp9, "VP9 in mkv", "VP9 in mp4", "VP9 10 bit"] {
+            play(title, app)
+            expectPicture(.detail, app, title)
+            app.buttons["Forward 10 seconds"].tap()
+            expectPicture(.detail, app, "\(title), after a skip")
+            app.buttons["Close the player"].tap()
+            goBack(app)
+        }
+    }
+
     @MainActor
     func testPictureWhenAnotherVideoIsInTheMiniPlayer() throws {
         let app = try launch()
