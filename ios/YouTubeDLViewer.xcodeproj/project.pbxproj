@@ -482,7 +482,7 @@
 			repositoryURL = "https://github.com/jbruce2112/SwiftVLC.git";
 			requirement = {
 				kind = revision;
-				revision = 485b41cfcc2958f60da87e6578eda143678b6fd3;
+				revision = b5ff26cad42ab66e79430abd691fa8668b690381;
 			};
 		};
 /* End XCRemoteSwiftPackageReference section */
