@@ -121,13 +121,10 @@ struct PlayerSurface: View {
 struct PlayerControls: View {
     var player: LibraryPlayer
     var onClose: () -> Void
-    var onExpand: (() -> Void)?
-    @State private var scrub: Double = 0
-    @State private var scrubbing = false
+    var onExpand: () -> Void
+    @State private var scrub = Scrub()
 
     var body: some View {
-        let length = player.shownLength ?? 0
-        let position = player.shownPosition
         VStack(alignment: .leading, spacing: 4) {
             HStack(spacing: 0) {
                 transportButton("gobackward.10", "Back 10 seconds") { player.skip(by: -10) }
@@ -137,7 +134,7 @@ struct PlayerControls: View {
                 ) { player.togglePaused() }
                 transportButton("goforward.10", "Forward 10 seconds") { player.skip(by: 10) }
                 Spacer(minLength: 8)
-                Text("\(Format.duration(scrubbing ? scrub : position)) / \(Format.duration(length > 0 ? length : nil))")
+                Text("\(scrub.positionLabel(player)) / \(scrub.lengthLabel(player))")
                     .font(.caption.monospacedDigit())
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
@@ -148,23 +145,10 @@ struct PlayerControls: View {
                 ) { player.floating.toggle() }
                     .disabled(!player.floating.isPossible && !player.floating.isActive)
                     .opacity(player.floating.isPossible || player.floating.isActive ? 1 : 0.35)
-                if let onExpand {
-                    transportButton("arrow.up.left.and.arrow.down.right", "Full screen", action: onExpand)
-                }
+                transportButton("arrow.up.left.and.arrow.down.right", "Full screen", action: onExpand)
                 transportButton("xmark", "Close the player", action: onClose)
             }
-            Slider(
-                value: Binding(
-                    get: { scrubbing ? scrub : position },
-                    set: { scrub = $0 }
-                ),
-                in: 0...max(length, 1)
-            ) { editing in
-                scrubbing = editing
-                if !editing { player.seek(to: scrub) }
-            }
-            .disabled(length <= 0)
-            .accessibilityLabel("Playback position")
+            PlaybackSlider(player: player, scrub: $scrub)
             if let playbackError = player.playbackError {
                 Text(playbackError)
                     .font(.callout)
@@ -175,7 +159,7 @@ struct PlayerControls: View {
 
     private func transportButton(_ symbol: String, _ label: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            // Six of these and a long time have to fit across a small iPhone.
+            // All of these and a long time have to fit across a small iPhone.
             Image(systemName: symbol)
                 .frame(width: 40, height: 44)
         }
@@ -184,31 +168,187 @@ struct PlayerControls: View {
     }
 }
 
+/// Where a finger holds the slider. The video goes there once it lets go.
+struct Scrub {
+    var value: TimeInterval = 0
+    var isActive = false
+
+    @MainActor
+    func positionLabel(_ player: LibraryPlayer) -> String {
+        Format.duration(isActive ? value : player.shownPosition)
+    }
+
+    @MainActor
+    func lengthLabel(_ player: LibraryPlayer) -> String {
+        let length = player.shownLength ?? 0
+        return Format.duration(length > 0 ? length : nil)
+    }
+}
+
+struct PlaybackSlider: View {
+    var player: LibraryPlayer
+    @Binding var scrub: Scrub
+
+    var body: some View {
+        let length = player.shownLength ?? 0
+        let position = player.shownPosition
+        Slider(
+            value: Binding(
+                get: { scrub.isActive ? scrub.value : position },
+                set: { scrub.value = $0 }
+            ),
+            in: 0...max(length, 1)
+        ) { editing in
+            scrub.isActive = editing
+            if !editing { player.seek(to: scrub.value) }
+        }
+        .disabled(length <= 0)
+        .accessibilityLabel("Playback position")
+    }
+}
+
+/// Only the video, as large as the screen allows. The controls lie over it and hide by themselves while it plays.
 struct FullPlayer: View {
-    @Bindable var model: LibraryModel
+    var model: LibraryModel
+    @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
+    @State private var showsControls = true
+    @State private var scrub = Scrub()
+    /// Counts the taps on the controls. Each one starts the wait over.
+    @State private var uses = 0
+
+    private static let hideDelay: Duration = .seconds(3)
+
+    private struct HideTimer: Equatable {
+        var showsControls: Bool
+        var keepsControls: Bool
+        var uses: Int
+    }
+
+    private var player: LibraryPlayer { model.player }
+
+    /// The controls don't hide by themselves while there is a reason to look at them.
+    private var keepsControls: Bool {
+        !player.player.isPlaybackRequestedActive || player.hasEnded || player.isPreparing || player.playbackError != nil
+            || player.floating.isActive || scrub.isActive || voiceOver
+    }
 
     var body: some View {
         ZStack {
-            Color.black.ignoresSafeArea()
-            VStack(spacing: 12) {
-                PlayerSurface(model: model)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                PlayerControls(player: model.player, onClose: { model.stopPlayback() }, onExpand: nil)
-                    .padding(.horizontal, 8)
+            PlayerSurface(model: model)
+                .ignoresSafeArea()
+                .accessibilityHidden(true)
+            Color.clear
+                .contentShape(Rectangle())
+                .ignoresSafeArea()
+                .onTapGesture { toggleControls() }
+                .accessibilityElement()
+                .accessibilityLabel(showsControls ? "Hide controls" : "Show controls")
+                .accessibilityAddTraits(.isButton)
+                .accessibilityAction { toggleControls() }
+            if showsControls {
+                controls
+                    .transition(.opacity)
             }
-            .padding(.bottom, 8)
+        }
+        .background(Color.black.ignoresSafeArea())
+        .environment(\.colorScheme, .dark)
+        .statusBarHidden()
+        .persistentSystemOverlays(.hidden)
+        .onChange(of: keepsControls) { _, keeps in
+            if keeps { setControls(shown: true) }
+        }
+        .task(id: HideTimer(showsControls: showsControls, keepsControls: keepsControls, uses: uses)) {
+            guard showsControls, !keepsControls else { return }
+            try? await Task.sleep(for: Self.hideDelay)
+            guard !Task.isCancelled else { return }
+            setControls(shown: false)
+        }
+    }
+
+    private var controls: some View {
+        ZStack {
+            // Keeps white controls readable on a bright picture. Taps go through it.
+            Color.black.opacity(0.35)
+                .ignoresSafeArea()
+                .allowsHitTesting(false)
+            middleButtons
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                // In the middle of the video, not of the part of the screen that is clear of the camera.
+                .ignoresSafeArea()
+            VStack(spacing: 0) {
+                topButtons
+                Spacer(minLength: 0)
+                bottomBar
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 8)
         }
         .foregroundStyle(.white)
-        .overlay(alignment: .topLeading) {
-            Button {
-                model.playerExpanded = false
-            } label: {
-                Image(systemName: "chevron.down")
-                    .frame(width: 44, height: 44)
+    }
+
+    private var topButtons: some View {
+        HStack(spacing: 12) {
+            roundButton("chevron.down", "Leave full screen") { model.playerExpanded = false }
+            Spacer(minLength: 0)
+            if player.floating.isPossible || player.floating.isActive {
+                roundButton(
+                    player.floating.isActive ? "pip.exit" : "pip.enter",
+                    player.floating.isActive ? "Leave picture in picture" : "Picture in picture"
+                ) { player.floating.toggle() }
             }
-            .accessibilityLabel("Leave full screen")
-            .padding(8)
+            roundButton("xmark", "Close the player") { model.stopPlayback() }
         }
-        .persistentSystemOverlays(.hidden)
+    }
+
+    private var middleButtons: some View {
+        let isPlaying = player.player.isPlaybackRequestedActive
+        return HStack(spacing: 32) {
+            roundButton("gobackward.10", "Back 10 seconds", size: 56) { player.skip(by: -10) }
+            roundButton(isPlaying ? "pause.fill" : "play.fill", isPlaying ? "Pause" : "Play", size: 72) {
+                player.togglePaused()
+            }
+            roundButton("goforward.10", "Forward 10 seconds", size: 56) { player.skip(by: 10) }
+        }
+    }
+
+    private var bottomBar: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            if let playbackError = player.playbackError {
+                Text(playbackError)
+                    .font(.callout)
+            }
+            HStack(spacing: 12) {
+                Text(scrub.positionLabel(player))
+                PlaybackSlider(player: player, scrub: $scrub)
+                    .tint(.white)
+                Text(scrub.lengthLabel(player))
+            }
+            .font(.caption.monospacedDigit())
+        }
+    }
+
+    private func roundButton(
+        _ symbol: String, _ label: String, size: CGFloat = 44, action: @escaping () -> Void
+    ) -> some View {
+        Button {
+            uses += 1
+            action()
+        } label: {
+            Image(systemName: symbol)
+                .font(.system(size: size * 0.42, weight: .semibold))
+                .frame(width: size, height: size)
+                .contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .glassEffect(.clear.interactive(), in: .circle)
+        .accessibilityLabel(label)
+    }
+
+    private func toggleControls() {
+        setControls(shown: !showsControls)
+    }
+
+    private func setControls(shown: Bool) {
+        withAnimation(.easeInOut(duration: 0.25)) { showsControls = shown }
     }
 }

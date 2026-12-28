@@ -74,11 +74,55 @@ final class PlayerPictureUITests: XCTestCase {
             expectPicture(.detail, app, "\(title), back from the mini player")
             app.buttons["Full screen"].tap()
             expectPicture(.fullScreen, app, "\(title), full screen")
+            showControls(app)
             app.buttons["Leave full screen"].tap()
             expectPicture(.detail, app, "\(title), after full screen")
             app.buttons["Close the player"].tap()
             goBack(app)
         }
+    }
+
+    /// In full screen the controls lie over the video, and nothing but the video is left once they hide.
+    @MainActor
+    func testFullScreenShowsOnlyTheVideo() throws {
+        let app = try launch()
+        defer { XCUIDevice.shared.orientation = .portrait }
+        let slider = app.sliders["Playback position"]
+        play(h264, app)
+        expectPicture(.detail, app, "first")
+        app.buttons["Full screen"].tap()
+        for (orientation, name) in [(UIDeviceOrientation.portrait, "portrait"), (.landscapeLeft, "landscape")] {
+            XCUIDevice.shared.orientation = orientation
+            XCTAssertTrue(app.buttons["Show controls"].waitForExistence(timeout: 10), "The controls stayed, \(name)")
+            XCTAssertFalse(slider.exists, name)
+            XCTAssertFalse(app.buttons["Leave full screen"].exists, name)
+            expectPicture(.fullScreen, app, "\(name), without controls")
+            attach("fullscreen-\(name)-video-only")
+
+            showControls(app)
+            XCTAssertTrue(slider.exists, name)
+            attach("fullscreen-\(name)-controls")
+
+            // Paused, they stay until a tap beside them.
+            app.buttons["Pause"].tap()
+            XCTAssertFalse(app.buttons["Show controls"].waitForExistence(timeout: 5), "The controls hid while paused, \(name)")
+            tapBesideControls(app)
+            XCTAssertTrue(app.buttons["Show controls"].waitForExistence(timeout: 3), "A tap did not hide the controls, \(name)")
+            showControls(app)
+            app.buttons["Play"].tap()
+        }
+        XCTAssertTrue(app.buttons["Show controls"].waitForExistence(timeout: 10))
+        XCTAssertGreaterThan(app.frame.width, app.frame.height, "The app did not turn.")
+        // The clip is wider than it is high, but less so than the phone, so in landscape it reaches the top and the bottom.
+        let strip = CGRect(x: app.frame.width / 4, y: 0, width: app.frame.width / 2, height: 8)
+        for (edge, area) in [("top", strip), ("bottom", strip.offsetBy(dx: 0, dy: app.frame.height - 8))] {
+            let pixels = try XCTUnwrap(Self.pixels(XCUIScreen.main.screenshot().image, area))
+            XCTAssertGreaterThan(pixels.filter { $0 > 60 }.count, pixels.count / 5, "The video does not reach the \(edge).")
+        }
+        showControls(app)
+        app.buttons["Leave full screen"].tap()
+        XCUIDevice.shared.orientation = .portrait
+        expectPicture(.detail, app, "after full screen")
     }
 
     /// The picture moves while the video is still opening.
@@ -129,6 +173,28 @@ final class PlayerPictureUITests: XCTestCase {
         XCTAssertTrue(app.buttons["favorites-filter"].waitForExistence(timeout: 4))
     }
 
+    /// Waits for the controls to hide first, so that they don't hide between a look at them and a tap.
+    @MainActor
+    private func showControls(_ app: XCUIApplication) {
+        let show = app.buttons["Show controls"]
+        XCTAssertTrue(show.waitForExistence(timeout: 10), app.debugDescription)
+        show.tap()
+        XCTAssertTrue(app.buttons["Leave full screen"].waitForExistence(timeout: 3))
+    }
+
+    @MainActor
+    private func tapBesideControls(_ app: XCUIApplication) {
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.25)).tap()
+    }
+
+    @MainActor
+    private func attach(_ name: String) {
+        let shot = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        shot.name = name
+        shot.lifetime = .keepAlways
+        add(shot)
+    }
+
     /// Passes once two looks in a row show a picture that is not black and is not the same.
     @MainActor
     private func expectPicture(_ place: Place, _ app: XCUIApplication, _ what: String, line: UInt = #line) {
@@ -167,15 +233,21 @@ final class PlayerPictureUITests: XCTestCase {
             guard mini.exists else { return nil }
             return CGRect(x: mini.frame.minX, y: mini.frame.midY - 27, width: 96, height: 54).insetBy(dx: 10, dy: 8)
         case .fullScreen:
-            guard app.buttons["Leave full screen"].exists else { return nil }
-            let slider = app.sliders["Playback position"]
-            guard slider.exists else { return nil }
-            let middle = CGPoint(x: app.frame.midX, y: slider.frame.minY / 2)
+            guard app.buttons["Show controls"].exists || app.buttons["Hide controls"].exists else { return nil }
+            let middle = CGPoint(x: app.frame.midX, y: app.frame.midY)
             return CGRect(x: middle.x - 150, y: middle.y - 60, width: 300, height: 120)
         }
     }
 
     private static func pixels(_ image: UIImage, _ area: CGRect) -> [UInt8]? {
+        // A turned phone's screenshot can hold its pixels sideways, with a note on how to turn them.
+        var image = image
+        if image.imageOrientation != .up {
+            let format = UIGraphicsImageRendererFormat()
+            format.scale = image.scale
+            let turned = image
+            image = UIGraphicsImageRenderer(size: image.size, format: format).image { _ in turned.draw(at: .zero) }
+        }
         let scaled = area.applying(CGAffineTransform(scaleX: image.scale, y: image.scale))
         guard let cropped = image.cgImage?.cropping(to: scaled) else { return nil }
         let width = 96, height = 54

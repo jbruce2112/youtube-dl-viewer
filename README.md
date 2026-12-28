@@ -55,7 +55,7 @@ The iOS app is in `ios/`. It needs iOS 27. Open `ios/YouTubeDLViewer.xcodeproj`,
 ./scripts/build-ios.sh
 ```
 
-The first screen asks for the index server address and token. When that server has more than one library, the next screen asks which one to open. Videos and thumbnails come from that server. Playback uses the same VLC engine, with a full-width player, a mini player, full screen, and picture in picture. Picture in picture starts from its button, or when you leave the app while a video plays. It needs a real iPhone or iPad, because the simulator can't show it. If the server restarts during a video, Play continues from the same place. Subject grouping runs on the index server.
+The first screen asks for the index server address and token. When that server has more than one library, the next screen asks which one to open. Videos and thumbnails come from that server. Playback uses the same VLC engine, with a full-width player, a mini player, full screen, and picture in picture. In full screen the controls lie over the video and hide by themselves while it plays; a tap brings them back. Picture in picture starts from its button, or when you leave the app while a video plays. It needs a real iPhone or iPad, because the simulator can't show it. If the server restarts during a video, Play continues from the same place. Subject grouping runs on the index server.
 
 Each video shows its tags, subjects, resolution, codec, and the comments the server has. Tap a tag to open its collection. Select Videos, in the library's options menu, marks several videos watched or favorite at once. Library Status is in the same menu. Reviewing duplicates stays on the Mac.
 
