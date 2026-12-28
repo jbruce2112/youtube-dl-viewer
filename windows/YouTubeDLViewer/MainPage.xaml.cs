@@ -733,22 +733,29 @@ public sealed partial class MainPage : Page
         PlayIcon.Visibility = paused ? Visibility.Visible : Visibility.Collapsed;
         PauseIcon.Visibility = paused ? Visibility.Collapsed : Visibility.Visible;
         var pauseLabel = paused ? "Play" : "Pause";
-        AutomationProperties.SetName(PauseButton, pauseLabel);
-        ToolTipService.SetToolTip(PauseButton, paused ? "Play (Space)" : "Pause (Space)");
+        Label(PauseButton, pauseLabel, pauseLabel + " (Space)");
 
         PipEnterIcon.Visibility = _inPip ? Visibility.Collapsed : Visibility.Visible;
         PipExitIcon.Visibility = _inPip ? Visibility.Visible : Visibility.Collapsed;
         var pipLabel = _inPip ? "Back in the window" : "Picture in picture";
-        AutomationProperties.SetName(PipButton, pipLabel);
-        ToolTipService.SetToolTip(PipButton, pipLabel);
+        Label(PipButton, pipLabel, pipLabel);
 
         var showFullScreen = !_inPip;
         FullScreenButton.Visibility = showFullScreen ? Visibility.Visible : Visibility.Collapsed;
         FullScreenEnterIcon.Visibility = _fullScreen ? Visibility.Collapsed : Visibility.Visible;
         FullScreenLeaveIcon.Visibility = _fullScreen ? Visibility.Visible : Visibility.Collapsed;
         var fullLabel = _fullScreen ? "Leave full screen" : "Full screen";
-        AutomationProperties.SetName(FullScreenButton, fullLabel);
-        ToolTipService.SetToolTip(FullScreenButton, fullLabel);
+        Label(FullScreenButton, fullLabel, fullLabel);
+    }
+
+    /// <summary>This runs all the time while a video plays. A tooltip that is open must not be replaced each time.</summary>
+    private static void Label(Button button, string name, string tip)
+    {
+        if (AutomationProperties.GetName(button) != name || ToolTipService.GetToolTip(button) as string != tip)
+        {
+            AutomationProperties.SetName(button, name);
+            ToolTipService.SetToolTip(button, tip);
+        }
     }
 
     private void UpdatePlayerChrome()
@@ -1495,6 +1502,7 @@ public sealed partial class MainPage : Page
         }
 
         _borderedPlayer = _inPip;
+        _playerPlace = null;
         presenter.IsAlwaysOnTop = _inPip;
         presenter.IsResizable = _inPip;
         presenter.SetBorderAndTitleBar(_inPip, false);
@@ -1513,12 +1521,22 @@ public sealed partial class MainPage : Page
         }
     }
 
+    /// <summary>Where the borderless player window was put, or null when that is not known.</summary>
+    private RectInt32? _playerPlace;
+
     /// <summary>
     /// Puts the player window on a part of the screen. Without a border, Windows still draws a thin light edge around it
     /// and the presenter puts that edge back when it is removed. So the window is made larger by the edge, and the edge is cut off.
     /// </summary>
     private void MovePlayerWindow(RectInt32 rect)
     {
+        // Moving the window, even to where it is, takes the mouse away from the slider.
+        if (_playerPlace == rect)
+        {
+            return;
+        }
+
+        _playerPlace = rect;
         var hwnd = WinRT.Interop.WindowNative.GetWindowHandle(_playerWindow);
         var corner = default(PointInt32);
         ClientToScreen(hwnd, ref corner);

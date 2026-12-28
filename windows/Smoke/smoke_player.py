@@ -19,6 +19,7 @@ from pathlib import Path
 import imageio_ffmpeg
 import numpy
 import win32api
+import win32con
 import win32gui
 import win32process
 from PIL import ImageGrab
@@ -52,7 +53,7 @@ def make_videos(folder):
                 [imageio_ffmpeg.get_ffmpeg_exe(), "-y", "-loglevel", "error",
                  "-f", "lavfi", "-i", f"testsrc2=s=1280x720:r=30:d={LENGTH},noise=alls=12:allf=t,"
                  f"drawbox=x=0:y=200:w=400:h=300:color={box}:t=fill,format=yuv420p",
-                 "-f", "lavfi", "-i", f"sine=f={tone}:r=48000:d={LENGTH}", *codecs.split(), "-b:v", "2M", "-shortest", str(folder / name)]))
+                 "-f", "lavfi", "-i", f"sine=f={tone}:r=48000:d={LENGTH}", *codecs.split(), "-b:v", "2M", "-g", "150", "-shortest", str(folder / name)]))
     if any([each.wait() for each in making]):
         raise RuntimeError("A test video could not be made.")
     (folder / "broken.mp4").write_bytes(b"This is not a video. " * 5000)
@@ -148,7 +149,8 @@ class Player:
             self.press(row)
             wait(lambda: self.button("Mark as Watched", "Mark as Unwatched"))
             time.sleep(1)
-            self.press(self.button("Play", "Resume"))
+            # The player's own window can have a Play button too.
+            self.press(next(e for e in self.window.descendants(control_type="Button") if e.window_text() in ("Play", "Resume") and e.is_visible()))
 
 
 def use(player, ear, stub):
@@ -306,11 +308,17 @@ def slide(player, share):
     y = area.mid_point().y
     mouse.press(coords=(area.left + area.width() // 3, y))
     x = area.left + 9 + int((area.width() - 18) * share)
-    mouse.move(coords=(x - 4, y))
-    time.sleep(0.2)
-    mouse.move(coords=(x, y))
-    time.sleep(0.2)
+    for step in range(-5, 1):
+        point(x + step, y)
     mouse.release(coords=(x, y))
+
+
+def point(x, y):
+    """Moves the mouse as a hand does. Placing the pointer is not enough for the app to see a drag."""
+    size = win32api.GetSystemMetrics(0), win32api.GetSystemMetrics(1)
+    win32api.mouse_event(win32con.MOUSEEVENTF_MOVE | win32con.MOUSEEVENTF_ABSOLUTE,
+                         *(int((value + 0.5) * 65536 / length) for value, length in zip((x, y), size)))
+    time.sleep(0.05)
 
 
 def steps():
