@@ -5,6 +5,17 @@ namespace YouTubeDLViewer.Tests;
 public class LibraryPathTests
 {
     [Fact]
+    public void AMarkOnThePlayingVideoIsKept()
+    {
+        var playing = new WatchProgress(WatchStatus.InProgress, 50, null);
+        var finished = WatchRules.MarkWatched();
+        Assert.True(new HeldMark(7, AtEnd: false).Drops(7, playing));
+        Assert.False(new HeldMark(7, AtEnd: false).Drops(7, finished));
+        Assert.True(new HeldMark(7, AtEnd: true).Drops(7, finished));
+        Assert.False(new HeldMark(7, AtEnd: true).Drops(8, playing));
+    }
+
+    [Fact]
     public void NormalizeDropsWhatDoesNotMatter()
     {
         Assert.Equal(

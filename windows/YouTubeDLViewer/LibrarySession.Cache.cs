@@ -114,6 +114,7 @@ public sealed partial class LibrarySession
         {
             // Another library. Nothing of the one before it may stay on screen or be saved under the new name.
             _player.Stop();
+            _heldMark = null;
             FlushSnapshot();
             _snapshot = null;
             _databasePath = key;

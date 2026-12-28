@@ -19,6 +19,9 @@ public sealed partial class LibrarySession : INotifyPropertyChanged
 
     /// <summary>Watch positions that the server does not have yet, the newest for each video.</summary>
     private readonly Dictionary<long, WatchProgress> _unsavedWatch = [];
+
+    /// <summary>Lasts until a video is played from here again, because the player sends one more reading when it stops.</summary>
+    private HeldMark? _heldMark;
     private Task? _watchSaving;
     private Task _watchRequest = Task.CompletedTask;
     private RemoteIndex? _store;
@@ -62,7 +65,7 @@ public sealed partial class LibrarySession : INotifyPropertyChanged
     {
         _settings = AppSettings.Load();
         _player = new InlinePlayer(queue);
-        _player.Sampled += OnSampled;
+        _player.Sampled += OnPlayerSampled;
         _player.Continue += ContinuePlayback;
         _player.Changed += () =>
         {
@@ -694,7 +697,9 @@ public sealed partial class LibrarySession : INotifyPropertyChanged
                 return false;
             }
 
+            // This first sends the last reading of the video before it.
             _player.Play(id, url, position);
+            _heldMark = null;
             return true;
         }
         catch (StoreError ex)
@@ -787,11 +792,32 @@ public sealed partial class LibrarySession : INotifyPropertyChanged
     public void Mark(IReadOnlyList<long> ids, bool watched)
     {
         var progress = watched ? WatchRules.MarkWatched() : WatchRules.MarkUnwatched();
+        HeldMark? held = null;
+        if (_store != null && _player.IsActive && ids.Contains(_player.VideoId))
+        {
+            var (position, duration) = _player.Times;
+            _heldMark = held = new HeldMark(_player.VideoId, WatchRules.Finished(position, duration));
+        }
+
         Change(new LibraryChange.Watch(progress), ids, async (store, id) =>
         {
             // A position that is still waiting to be saved is older than this.
             _unsavedWatch.Remove(id);
-            await store.SetWatch(id, progress);
+            try
+            {
+                await store.SetWatch(id, progress);
+            }
+            catch (StoreError)
+            {
+                // The mark is not stored, so the place in the video counts again.
+                if (ReferenceEquals(_heldMark, held))
+                {
+                    _heldMark = null;
+                }
+
+                throw;
+            }
+
             _lastNoted[id] = progress;
         });
     }
@@ -1201,6 +1227,14 @@ public sealed partial class LibrarySession : INotifyPropertyChanged
                 await Apply(store, new LibraryChange.Viewed(at), [ids[i]], (remote, id) => remote.RecordView(id, at));
             }
         });
+    }
+
+    private void OnPlayerSampled(long id, WatchProgress progress)
+    {
+        if (_heldMark?.Drops(id, progress) != true)
+        {
+            OnSampled(id, progress);
+        }
     }
 
     private void OnSampled(long id, WatchProgress progress)
