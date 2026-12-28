@@ -248,6 +248,8 @@ def handler(main, other):
             video = library.videos[video_id]
             if action is None:
                 return self.reply(library.detail(video_id))
+            if action == "thumbnail" and video["thumbnailPath"] is None:
+                return self.reply({"error": "This video has no thumbnail."}, 404)
             if action == "thumbnail":
                 return self.send((MEDIA / video["thumbnailPath"].rsplit("/", 1)[1]).read_bytes(), "image/jpeg")
             if action == "ticket":
