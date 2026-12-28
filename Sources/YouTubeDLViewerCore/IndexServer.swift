@@ -747,7 +747,8 @@ private actor IndexService {
         case ("GET", "recent-count", []):
             return await catching { try await self.recentCount(database) }
         case ("POST", "tags", ["refresh"]):
-            return await catching { try await self.refreshTags(database) }
+            // Older apps ask for this. The rescan has already done it.
+            return await catching { IndexAck(ok: true) }
         case ("GET", "collections", []):
             return await catching { try await self.collections(database) }
         case ("GET", "comments", []):
@@ -898,11 +899,6 @@ private actor IndexService {
 
     private func recentCount(_ database: String) async throws -> IndexCount {
         IndexCount(count: try await libraryStore(database).recentCount())
-    }
-
-    private func refreshTags(_ database: String) async throws -> IndexAck {
-        try await libraryStore(database).refreshLocalTags()
-        return IndexAck(ok: true)
     }
 
     private func collections(_ database: String) async throws -> [VideoCollection] {

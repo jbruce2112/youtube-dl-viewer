@@ -259,6 +259,19 @@ def use(window, stub):
     keyboard.send_keys("{DOWN}")
     check("the arrow keys choose the next one", bool(wait(lambda: stub.asked("GET", "/videos/3$", started))))
 
+    # A search can hide the selected video. Its details stay, and so does its Play button.
+    window.main.set_focus()
+    keyboard.send_keys("^f")
+    keyboard.send_keys("webm", pause=0.05)
+    window.shows("the search hides the selected video", "Alpha", "Bravo")
+    started = time.time()
+    window.button("Play")
+    check("a video that a search hides still plays", bool(wait(lambda: stub.asked("GET", "/v1/media/3", started))))
+    window.main.set_focus()
+    keyboard.send_keys("^f")
+    keyboard.send_keys("^a{DELETE}")
+    window.shows("the list is back after the search", *NAMES)
+
     # A click while the server scans.
     library.scan_ends = time.time() + 12
     window.button("Rescan")

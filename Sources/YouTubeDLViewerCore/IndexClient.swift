@@ -167,10 +167,6 @@ public actor RemoteIndex {
         try await info().scan
     }
 
-    public func refreshLocalTags() async throws {
-        let _: IndexAck = try await send("POST", library("tags/refresh"))
-    }
-
     public func subjectCollections() async throws -> [VideoCollection] {
         try await get(library("collections"))
     }

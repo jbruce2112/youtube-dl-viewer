@@ -15,21 +15,22 @@ public enum SearchScope: String, CaseIterable, Sendable, Hashable, Codable {
 }
 
 public enum SearchQuery {
-    /// Builds an FTS5 MATCH expression. Empty input returns nil so the caller lists everything.
-    /// A bare YouTube id or URL searches that id exactly. Other text is an AND of prefix terms.
+    /// Builds an FTS5 MATCH expression. Input without a letter or a digit returns nil so the caller lists everything.
+    /// A YouTube URL searches its id exactly. Other text is an AND of prefix terms. A bare id is found in any scope.
     public static func matchExpression(for raw: String, scope: SearchScope) -> String? {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nil }
 
-        if !trimmed.contains(where: \.isWhitespace) {
-            if let videoID = youtubeID(in: trimmed) ?? bareVideoID(trimmed) {
-                return quotedExact(videoID)
-            }
+        if !trimmed.contains(where: \.isWhitespace), let videoID = youtubeID(in: trimmed) {
+            return quotedExact(videoID)
         }
 
         let tokens = tokenize(trimmed)
         guard !tokens.isEmpty else { return nil }
-        return tokens.map { scoped($0, scope: scope) }.joined(separator: " AND ")
+        let terms = tokens.map { scoped($0, scope: scope) }.joined(separator: " AND ")
+        // Many ordinary words have the length of an id too, so this only adds to what the word finds.
+        guard scope == .filename, isBareVideoID(trimmed) else { return terms }
+        return "\(terms) OR video_id : \(quotedExact(trimmed))"
     }
 
     /// Whether a row saved on this device matches, for when the server can't be asked. It knows the title, channel,
@@ -68,11 +69,8 @@ public enum SearchQuery {
         return nil
     }
 
-    private static func bareVideoID(_ text: String) -> String? {
-        guard text.range(of: #"^[0-9A-Za-z_-]{11}$"#, options: .regularExpression) != nil else {
-            return nil
-        }
-        return text
+    private static func isBareVideoID(_ text: String) -> Bool {
+        text.range(of: #"^[0-9A-Za-z_-]{11}$"#, options: .regularExpression) != nil
     }
 
     private struct Token {
@@ -80,7 +78,14 @@ public enum SearchQuery {
         var phrase: Bool
     }
 
+    /// The index holds only letters and digits, so a lone "-" or "&" would match nothing and hide every video.
     private static func tokenize(_ raw: String) -> [Token] {
+        split(raw).filter { token in
+            token.text.unicodeScalars.contains { CharacterSet.alphanumerics.contains($0) }
+        }
+    }
+
+    private static func split(_ raw: String) -> [Token] {
         var tokens: [Token] = []
         var current = ""
         var inQuotes = false

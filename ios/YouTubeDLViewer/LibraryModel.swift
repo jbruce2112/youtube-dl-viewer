@@ -1050,7 +1050,6 @@ final class LibraryModel {
             return
         }
         do {
-            try await store.refreshLocalTags()
             try await reloadSubjectCollections()
         } catch {
             errorMessage = error.localizedDescription

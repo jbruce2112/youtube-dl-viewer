@@ -91,8 +91,6 @@ public sealed partial class RemoteIndex
     public Task<byte[]> Thumbnail(long videoId) =>
         IndexHttp.Send(_baseUrl, _token, HttpMethod.Get, Library(Video(videoId) + "/thumbnail"), null);
 
-    public Task RefreshLocalTags() => Send<IndexAck>(HttpMethod.Post, "tags/refresh", null);
-
     public async Task<IReadOnlyList<VideoCollection>> SubjectCollections() =>
         await Get<List<VideoCollection>>("collections").ConfigureAwait(false);
 

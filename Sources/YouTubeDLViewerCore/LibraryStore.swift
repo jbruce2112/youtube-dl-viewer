@@ -500,56 +500,23 @@ public actor LibraryStore {
         return ids
     }
 
-    /// Rebuilds title, description, and sidecar tags. Fetched YouTube tags are left in place.
+    /// Copies the tags in the .info.json files to where grouping and the details read them. Each rescan ends with this.
+    /// Fetched YouTube tags are left in place.
     public func refreshLocalTags() throws {
-        let read = try connection.prepare("SELECT id, title, description, tags FROM videos")
+        let read = try connection.prepare("SELECT id, tags FROM videos WHERE COALESCE(tags, '') != ''")
         let insert = try connection.prepare(
             "INSERT OR IGNORE INTO video_tag (video_id, tag, display, source) VALUES (?, ?, ?, ?)"
         )
         try connection.transaction {
+            // Earlier versions also stored 'derived' tags, made from titles and descriptions.
             try connection.exec("DELETE FROM video_tag WHERE source IN ('derived', 'indexed')")
             while try read.step() {
                 let id = read.columnInt(0) ?? 0
-                let derived = TopicTags.derived(
-                    title: read.columnString(1) ?? "",
-                    description: read.columnString(2) ?? ""
-                )
-                for tag in derived {
-                    try insertTag(insert, videoID: id, tag: tag, source: "derived")
-                }
-                for tag in TopicTags.storedTags(read.columnString(3) ?? "") {
+                for tag in TopicTags.storedTags(read.columnString(1) ?? "") {
                     try insertTag(insert, videoID: id, tag: tag, source: "indexed")
                 }
             }
         }
-    }
-
-    public func collections(minimumSize: Int = TopicTags.minimumCollectionSize) throws -> [VideoCollection] {
-        let total = try count()
-        let maximum = max(minimumSize, Int((Double(total) * TopicTags.maximumFraction).rounded(.down)))
-        let statement = try connection.prepare(
-            """
-            SELECT tag, MIN(display), COUNT(DISTINCT video_id)
-            FROM video_tag
-            GROUP BY tag
-            HAVING COUNT(DISTINCT video_id) >= ? AND COUNT(DISTINCT video_id) <= ?
-            ORDER BY COUNT(DISTINCT video_id) DESC, MIN(display)
-            LIMIT 800
-            """
-        )
-        statement.bind(1, Int64(minimumSize))
-        statement.bind(2, Int64(maximum))
-        var rows: [VideoCollection] = []
-        while try statement.step() {
-            rows.append(
-                VideoCollection(
-                    tag: statement.columnString(0) ?? "",
-                    name: statement.columnString(1) ?? "",
-                    count: Int(statement.columnInt(2) ?? 0)
-                )
-            )
-        }
-        return Self.withoutCoveredWords(rows).prefix(300).map { $0 }
     }
 
     /// "Pumpkins" is not its own collection when "Smashing Pumpkins" already covers those videos.
