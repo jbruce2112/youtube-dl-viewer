@@ -7,6 +7,7 @@ using Microsoft.UI.Windowing;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Controls.Primitives;
 using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
 using Windows.Graphics;
@@ -27,7 +28,7 @@ public sealed partial class MainPage : Page
     private double _handleStart;
     private double _heightStart;
     private DispatcherTimer? _hideTimer;
-    private readonly MenuFlyout _menu = new();
+    private MenuFlyout _menu = new();
     private bool _applyingUi;
     private bool _started;
     private bool _sidebarGuard;
@@ -191,13 +192,7 @@ public sealed partial class MainPage : Page
         RescanButton.Visibility = _session.IsScanning ? Visibility.Collapsed : Visibility.Visible;
         StopButton.Visibility = _session.IsScanning ? Visibility.Visible : Visibility.Collapsed;
         RefreshToolbar();
-        WatchFilterLabel.Text = _session.WatchFilter switch
-        {
-            WatchFilter.Unfinished => "Still to watch",
-            WatchFilter.InProgress => "In progress",
-            WatchFilter.Watched => "Watched",
-            _ => "Show all",
-        };
+        WatchFilterLabel.Text = FilterTitle(_session.WatchFilter);
         AutomationProperties.SetName(WatchFilterButton, "Watch state: " + WatchFilterLabel.Text);
         if (SearchBox.Text != _session.SearchText)
         {
@@ -824,13 +819,27 @@ public sealed partial class MainPage : Page
 
     private void Favorites_Click(object sender, RoutedEventArgs e) => _session.ShowFavorites(!_session.FavoritesOnly);
 
-    private void WatchAll_Click(object sender, RoutedEventArgs e) => _session.WatchFilter = WatchFilter.All;
+    /// <summary>A new menu for each click, because one with a chosen item takes no click the second time it opens.</summary>
+    private void WatchFilter_Click(object sender, RoutedEventArgs e)
+    {
+        var menu = new MenuFlyout { Placement = FlyoutPlacementMode.BottomEdgeAlignedLeft };
+        foreach (var filter in new[] { WatchFilter.All, WatchFilter.Unfinished, WatchFilter.InProgress, WatchFilter.Watched })
+        {
+            var item = new RadioMenuFlyoutItem { Text = FilterTitle(filter), GroupName = "watch", IsChecked = filter == _session.WatchFilter };
+            item.Click += (_, _) => _session.WatchFilter = filter;
+            menu.Items.Add(item);
+        }
 
-    private void WatchUnfinished_Click(object sender, RoutedEventArgs e) => _session.WatchFilter = WatchFilter.Unfinished;
+        menu.ShowAt(WatchFilterButton);
+    }
 
-    private void WatchProgress_Click(object sender, RoutedEventArgs e) => _session.WatchFilter = WatchFilter.InProgress;
-
-    private void WatchDone_Click(object sender, RoutedEventArgs e) => _session.WatchFilter = WatchFilter.Watched;
+    private static string FilterTitle(WatchFilter filter) => filter switch
+    {
+        WatchFilter.Unfinished => "Still to watch",
+        WatchFilter.InProgress => "In progress",
+        WatchFilter.Watched => "Watched",
+        _ => "Show all",
+    };
 
     private void ListLayout_Click(object sender, RoutedEventArgs e) => ShowLayout(grid: false);
 
@@ -847,10 +856,6 @@ public sealed partial class MainPage : Page
     {
         ListLayoutButton.IsChecked = !_session.IsGrid;
         GridLayoutButton.IsChecked = _session.IsGrid;
-        WatchAll.IsChecked = _session.WatchFilter == WatchFilter.All;
-        WatchUnfinished.IsChecked = _session.WatchFilter == WatchFilter.Unfinished;
-        WatchProgress.IsChecked = _session.WatchFilter == WatchFilter.InProgress;
-        WatchDone.IsChecked = _session.WatchFilter == WatchFilter.Watched;
         var favorites = _session.FavoritesOnly;
         FavoritesIcon.Glyph = favorites ? "\uEB52" : "\uEB51";
         if (favorites)
@@ -1028,7 +1033,8 @@ public sealed partial class MainPage : Page
 
     private void ShowMenu(RightTappedRoutedEventArgs e)
     {
-        _menu.Items.Clear();
+        // One that opened before takes no click when it opens again.
+        _menu = new MenuFlyout();
         var ids = _session.Selection.ToList();
         if (ids.Count == 0)
         {
