@@ -682,9 +682,17 @@ public sealed partial class MainPage : Page
             }
 
             ConfigurePlayerPresenter();
+            if (_dialogOpen && !_inPip)
+            {
+                // The player lies over this window, so it would cover a part of the dialog. The sound goes on.
+                _playerWindow.AppWindow.Hide();
+                return;
+            }
+
             if (!_playerWindow.AppWindow.IsVisible)
             {
-                _playerWindow.Activate();
+                // The keyboard stays with the list.
+                _playerWindow.AppWindow.Show(activateWindow: false);
             }
 
             if (_inPip)
@@ -1318,7 +1326,7 @@ public sealed partial class MainPage : Page
             DefaultButton = ContentDialogButton.Primary,
             XamlRoot = XamlRoot,
         };
-        var result = await dialog.ShowAsync();
+        var result = await ShowDialog(dialog);
         _settingsOpen = false;
         if (result == ContentDialogResult.Primary)
         {
@@ -1331,6 +1339,24 @@ public sealed partial class MainPage : Page
         }
 
         Refresh();
+    }
+
+    private bool _dialogOpen;
+
+    private async Task<ContentDialogResult> ShowDialog(ContentDialog dialog)
+    {
+        _dialogOpen = true;
+        _fullScreen = false;
+        PlacePlayer();
+        try
+        {
+            return await dialog.ShowAsync();
+        }
+        finally
+        {
+            _dialogOpen = false;
+            PlacePlayer();
+        }
     }
 
     private void Error_Closed(InfoBar sender, InfoBarClosedEventArgs args) => _session.ErrorMessage = null;
