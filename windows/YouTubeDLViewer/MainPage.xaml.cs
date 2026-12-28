@@ -178,7 +178,7 @@ public sealed partial class MainPage : Page
         {
             try
             {
-                App.Window.Title = _session.FolderTitle;
+                ((MainWindow)App.Window).ShowTitle(_session.FolderTitle, _session.Subtitle);
             }
             catch (System.Runtime.InteropServices.COMException)
             {
@@ -193,14 +193,15 @@ public sealed partial class MainPage : Page
         PathText.Text = _session.VideoFolder ?? "";
         RescanButton.Visibility = _session.IsScanning ? Visibility.Collapsed : Visibility.Visible;
         StopButton.Visibility = _session.IsScanning ? Visibility.Visible : Visibility.Collapsed;
-        FavoritesLabel.Text = _session.FavoritesOnly ? "Showing favorites" : "Favorites";
-        WatchFilterButton.Content = _session.WatchFilter switch
+        RefreshToolbar();
+        WatchFilterLabel.Text = _session.WatchFilter switch
         {
             WatchFilter.Unfinished => "Still to watch",
             WatchFilter.InProgress => "In progress",
             WatchFilter.Watched => "Watched",
-            _ => "All",
+            _ => "Show all",
         };
+        AutomationProperties.SetName(WatchFilterButton, "Watch state: " + WatchFilterLabel.Text);
         if (SearchBox.Text != _session.SearchText)
         {
             SearchBox.Text = _session.SearchText;
@@ -226,7 +227,7 @@ public sealed partial class MainPage : Page
         EmptyState.Visibility = showRows ? Visibility.Collapsed : Visibility.Visible;
         EmptyTitle.Text = _session.EmptyTitle;
         EmptyDetail.Text = _session.EmptyDetail;
-        EmptyAction.Content = _session.HasLibrary ? (_session.IsScanning ? "Stop" : "Show all videos") : "Connect to a server…";
+        EmptyAction.Content = _session.HasLibrary ? (_session.IsScanning ? "Stop" : "Show All Videos") : "Connect to a server…";
         RefreshScreens();
         RenderDetail();
         PlacePlayer();
@@ -414,9 +415,9 @@ public sealed partial class MainPage : Page
         }
 
         _pipSizing = true;
-        _playerWindow!.AppWindow.MoveAndResize(rect);
+        MovePlayerWindow(rect);
         _pipSizing = false;
-        _playerWindow.Activate();
+        _playerWindow!.Activate();
         _surface.UpdateLayout();
 
         var finished = await Task.WhenAny(_surfaceReady.Task, Task.Delay(TimeSpan.FromSeconds(20)));
@@ -437,103 +438,124 @@ public sealed partial class MainPage : Page
         KeepFocus();
         DetailBody.Children.Clear();
         var detail = _session.Detail;
-        if (_session.Selection.Count > 1)
+        var several = _session.Selection.Count > 1;
+        DetailEmpty.Visibility = several || detail == null ? Visibility.Visible : Visibility.Collapsed;
+        DetailScroller.Visibility = several || detail == null ? Visibility.Collapsed : Visibility.Visible;
+        DetailEmptyPlay.Visibility = several ? Visibility.Visible : Visibility.Collapsed;
+        if (several)
         {
-            DetailBody.Children.Add(new TextBlock { Text = $"{_session.Selection.Count} videos selected", FontSize = 20 });
-            DetailBody.Children.Add(MakeButton("Play", () => _ = PlaySelection(_session.Selection.ToList(), false)));
+            DetailEmptyTitle.Text = $"{DisplayFormat.Decimal(_session.Selection.Count)} Videos Selected";
+            DetailEmptyText.Text = "Play starts the first selected video in this window.";
             return;
         }
 
         if (detail == null)
         {
-            DetailBody.Children.Add(new TextBlock
-            {
-                Text = _session.PlayerActive
-                    ? "Select another video to read its details. This one keeps playing."
-                    : "Select a video. Double-click it to play it here.",
-                TextWrapping = TextWrapping.Wrap,
-            });
+            DetailEmptyTitle.Text = _session.PlayerActive ? "Playing" : "No Video Selected";
+            DetailEmptyText.Text = _session.PlayerActive
+                ? "Select another video to read its details. This one keeps playing."
+                : "Select a video. Double-click it to play it here.";
             return;
         }
 
         if (!_session.PlayerActive && ThumbnailImages.Key(detail.Id, detail.ThumbnailPath) is { } thumbnail)
         {
-            DetailBody.Children.Add(new Poster
+            DetailBody.Children.Add(new Border
             {
-                Thumbnail = thumbnail,
-                MaxHeight = 220,
-                Stretch = Stretch.Uniform,
-                HorizontalAlignment = HorizontalAlignment.Left,
+                CornerRadius = new CornerRadius(8),
+                HorizontalAlignment = HorizontalAlignment.Center,
+                Child = new Poster { Thumbnail = thumbnail, MaxHeight = 240, Stretch = Stretch.Uniform },
             });
         }
 
-        DetailBody.Children.Add(new TextBlock { Text = detail.Title, FontSize = 22, FontWeight = FontWeights.SemiBold, TextWrapping = TextWrapping.Wrap, IsTextSelectionEnabled = true });
+        DetailBody.Children.Add(new TextBlock { Text = detail.Title, FontSize = 20, FontWeight = FontWeights.SemiBold, TextWrapping = TextWrapping.Wrap, IsTextSelectionEnabled = true });
         var playingThis = _session.Player.IsActive && _session.Player.VideoId == detail.Id;
         if (!playingThis && detail.ProgressFraction is double fraction)
         {
             DetailBody.Children.Add(new ProgressBar { Value = fraction * 100, Maximum = 100 });
         }
 
-        _progressLine = new TextBlock { Text = ProgressWords(detail), Opacity = 0.75 };
+        _progressLine = new TextBlock { Text = ProgressWords(detail), Opacity = 0.7 };
         DetailBody.Children.Add(_progressLine);
         var actions = new WrapRow { Spacing = 8 };
-        actions.Children.Add(MakeButton(detail.ResumePosition > 0 ? "Resume" : "Play", () => _ = PlaySelection([detail.Id], false)));
+        var play = MakeButton(detail.ResumePosition > 0 ? "Resume" : "Play", () => _ = PlaySelection([detail.Id], false), "\uE768");
+        play.Style = (Style)Application.Current.Resources["AccentButtonStyle"];
+        actions.Children.Add(play);
         if (detail.ResumePosition > 0)
         {
-            actions.Children.Add(MakeButton("Play from start", () => _ = PlaySelection([detail.Id], true)));
+            actions.Children.Add(MakeButton("Play from Start", () => _ = PlaySelection([detail.Id], true)));
         }
 
-        actions.Children.Add(MakeButton("File Explorer", () => _session.Reveal([detail.Id])));
-        if (!string.IsNullOrWhiteSpace(detail.WebpageUrl))
+        // Without a folder on this PC there is no file to show.
+        if (_session.VideoFolder != null)
         {
-            actions.Children.Add(MakeButton(SourceTitle(detail.WebpageUrl!), () => _session.OpenSource([detail.Id])));
+            actions.Children.Add(MakeButton("File Explorer", () => _session.Reveal([detail.Id]), "\uE8B7"));
         }
 
-        actions.Children.Add(MakeButton(detail.WatchStatus == WatchStatus.Watched ? "Mark as unwatched" : "Mark as watched", () => _session.Mark([detail.Id], detail.WatchStatus != WatchStatus.Watched)));
-        actions.Children.Add(MakeButton(detail.IsFavorite ? "Unfavorite" : "Favorite", () => _session.SetFavorite([detail.Id], !detail.IsFavorite)));
-        actions.Children.Add(MakeButton("Copy link", () => _session.CopyLink([detail.Id])));
+        var hasSource = !string.IsNullOrWhiteSpace(detail.WebpageUrl);
+        if (hasSource)
+        {
+            actions.Children.Add(MakeButton(SourceTitle(detail.WebpageUrl!) == "Open on YouTube" ? "YouTube" : "Source", () => _session.OpenSource([detail.Id]), "\uE8A7"));
+        }
+
+        actions.Children.Add(MakeButton(detail.WatchStatus == WatchStatus.Watched ? "Mark as Unwatched" : "Mark as Watched", () => _session.Mark([detail.Id], detail.WatchStatus != WatchStatus.Watched)));
+        actions.Children.Add(MakeButton(detail.IsFavorite ? "Favorited" : "Favorite", () => _session.SetFavorite([detail.Id], !detail.IsFavorite), detail.IsFavorite ? "\uEB52" : "\uEB51"));
+        if (hasSource)
+        {
+            actions.Children.Add(MakeButton("Copy Link", () => _session.CopyLink([detail.Id])));
+        }
+
         DetailBody.Children.Add(actions);
 
         AddCapsules(detail);
-        AddFact("Channel", string.IsNullOrEmpty(detail.Channel) ? detail.Uploader : detail.Channel);
+        var facts = new StackPanel { Spacing = 6 };
+        AddFact(facts, "Channel", string.IsNullOrEmpty(detail.Channel) ? detail.Uploader : detail.Channel);
         if (!string.IsNullOrEmpty(detail.Uploader) && detail.Uploader != detail.Channel && !string.IsNullOrEmpty(detail.Channel))
         {
-            AddFact("Uploader", detail.Uploader);
+            AddFact(facts, "Uploader", detail.Uploader);
         }
 
         if (DisplayFormat.IsoDay(detail.UploadDate ?? "") is string published)
         {
-            AddFact("Published", published);
+            AddFact(facts, "Published", published);
         }
 
-        AddFact("Downloaded", detail.DownloadedLabel);
+        AddFact(facts, "Downloaded", detail.DownloadedLabel);
         if (detail.Duration != null)
         {
-            AddFact("Duration", DisplayFormat.Duration(detail.Duration));
+            AddFact(facts, "Duration", DisplayFormat.Duration(detail.Duration));
         }
 
-        AddFact("Size", detail.Ext.ToUpperInvariant() + " · " + DisplayFormat.Bytes(detail.FileSize));
-        AddFact("Resolution", detail.ResolutionLabel);
-        AddFact("Codec", detail.CodecLabel);
+        AddFact(facts, "Size", detail.Ext.ToUpperInvariant() + " · " + DisplayFormat.Bytes(detail.FileSize));
+        AddFact(facts, "Resolution", detail.ResolutionLabel);
+        AddFact(facts, "Codec", detail.CodecLabel);
         if (detail.ViewCount is long views)
         {
-            AddFact("Views", views.ToString("N0"));
+            AddFact(facts, "Views", views.ToString("N0"));
         }
 
-        AddFact("Playlist", detail.Playlist);
-        AddFact("Source", detail.Extractor);
-        AddFact("Video ID", detail.VideoId);
+        AddFact(facts, "Playlist", detail.Playlist);
+        AddFact(facts, "Source", detail.Extractor);
+        AddFact(facts, "Video ID", detail.VideoId);
+        DetailBody.Children.Add(facts);
         if (!string.IsNullOrWhiteSpace(detail.VideoDescription))
         {
+            AddHeading("Description");
             DetailBody.Children.Add(new TextBlock { Text = detail.VideoDescription, TextWrapping = TextWrapping.Wrap, IsTextSelectionEnabled = true });
         }
 
         AddComments(detail.VideoId);
-        DetailBody.Children.Add(new TextBlock { Text = detail.Path, Opacity = 0.7, TextWrapping = TextWrapping.Wrap, IsTextSelectionEnabled = true });
-        AddFact("File", detail.Filename);
-        AddFact("Modified", detail.FileModified.ToLocalTime().ToString("g"));
-        AddFact("Folder", detail.RelativeDirectory);
+        DetailBody.Children.Add(new Border { Height = 1, Background = (Brush)Application.Current.Resources["DividerStrokeColorDefaultBrush"] });
+        var file = new StackPanel { Spacing = 6 };
+        AddFact(file, "File", detail.Filename);
+        AddFact(file, "Modified", detail.FileModified.ToLocalTime().ToString("g"));
+        AddFact(file, "Folder", detail.RelativeDirectory);
+        AddFact(file, "Path", detail.Path);
+        DetailBody.Children.Add(file);
     }
+
+    private void AddHeading(string text) =>
+        DetailBody.Children.Add(new TextBlock { Text = text, FontSize = 16, FontWeight = FontWeights.SemiBold });
 
     private void AddComments(string? youtubeId)
     {
@@ -542,7 +564,7 @@ public sealed partial class MainPage : Page
             return;
         }
 
-        DetailBody.Children.Add(new TextBlock { Text = "Comments", FontSize = 16, FontWeight = FontWeights.SemiBold });
+        AddHeading("Comments");
         if (!_session.DetailCommentsFetched)
         {
             AddMuted(_session.FetchingOpenComments ? "Fetching comments…" : "Comments haven't been fetched yet.");
@@ -588,26 +610,45 @@ public sealed partial class MainPage : Page
         return likes + " · " + day;
     }
 
-    private void AddFact(string label, string? value)
+    private static void AddFact(StackPanel rows, string label, string? value)
     {
         if (string.IsNullOrWhiteSpace(value))
         {
             return;
         }
 
-        DetailBody.Children.Add(new TextBlock { Text = label + "  " + value, IsTextSelectionEnabled = true });
+        var row = new Grid { ColumnSpacing = 12 };
+        row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(88) });
+        row.ColumnDefinitions.Add(new ColumnDefinition());
+        row.Children.Add(new TextBlock { Text = label, Opacity = 0.7 });
+        var words = new TextBlock { Text = value, TextWrapping = TextWrapping.Wrap, IsTextSelectionEnabled = true };
+        Grid.SetColumn(words, 1);
+        row.Children.Add(words);
+        rows.Children.Add(row);
     }
 
     private static string ProgressWords(VideoDetail detail) => detail.WatchStatus switch
     {
         WatchStatus.Watched => "Watched",
-        WatchStatus.InProgress => "In progress · " + DisplayFormat.Duration(detail.WatchPosition),
+        WatchStatus.InProgress => "In progress · " + DisplayFormat.Duration(detail.WatchPosition)
+            + (detail.Duration > 0 ? " of " + DisplayFormat.Duration(detail.Duration) : ""),
         _ => "Unwatched",
     };
 
-    private static Button MakeButton(string label, Action click)
+    private void PlaySelected_Click(object sender, RoutedEventArgs e) => _ = PlaySelection([.. _session.Selection], false);
+
+    private static Button MakeButton(string label, Action click, string? glyph = null)
     {
         var button = new Button { Content = label };
+        if (glyph != null)
+        {
+            var words = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
+            words.Children.Add(new FontIcon { Glyph = glyph, FontSize = 14 });
+            words.Children.Add(new TextBlock { Text = label });
+            button.Content = words;
+            AutomationProperties.SetName(button, label);
+        }
+
         button.Click += (_, _) => click();
         return button;
     }
@@ -697,7 +738,7 @@ public sealed partial class MainPage : Page
             }
 
             _pipSizing = true;
-            _playerWindow.AppWindow.MoveAndResize(rect);
+            MovePlayerWindow(rect);
             _pipSizing = false;
         }
         finally
@@ -791,12 +832,6 @@ public sealed partial class MainPage : Page
         Refresh();
     }
 
-    private void Folder_Click(object sender, RoutedEventArgs e)
-    {
-        _session.PrepareOpen(_session.VideoFolder);
-        Refresh();
-    }
-
     private void Rescan_Click(object sender, RoutedEventArgs e) => _session.Rescan();
 
     private void Stop_Click(object sender, RoutedEventArgs e) => _session.StopScan();
@@ -811,9 +846,53 @@ public sealed partial class MainPage : Page
 
     private void WatchDone_Click(object sender, RoutedEventArgs e) => _session.WatchFilter = WatchFilter.Watched;
 
-    private void ListLayout_Click(object sender, RoutedEventArgs e) => _session.IsGrid = false;
+    private void ListLayout_Click(object sender, RoutedEventArgs e) => ShowLayout(grid: false);
 
-    private void GridLayout_Click(object sender, RoutedEventArgs e) => _session.IsGrid = true;
+    private void GridLayout_Click(object sender, RoutedEventArgs e) => ShowLayout(grid: true);
+
+    private void ShowLayout(bool grid)
+    {
+        _session.IsGrid = grid;
+        // A click on the chosen half would switch it off.
+        RefreshToolbar();
+    }
+
+    private void RefreshToolbar()
+    {
+        ListLayoutButton.IsChecked = !_session.IsGrid;
+        GridLayoutButton.IsChecked = _session.IsGrid;
+        WatchAll.IsChecked = _session.WatchFilter == WatchFilter.All;
+        WatchUnfinished.IsChecked = _session.WatchFilter == WatchFilter.Unfinished;
+        WatchProgress.IsChecked = _session.WatchFilter == WatchFilter.InProgress;
+        WatchDone.IsChecked = _session.WatchFilter == WatchFilter.Watched;
+        var favorites = _session.FavoritesOnly;
+        FavoritesIcon.Glyph = favorites ? "\uEB52" : "\uEB51";
+        if (favorites)
+        {
+            FavoritesIcon.Foreground = new SolidColorBrush(Microsoft.UI.Colors.IndianRed);
+        }
+        else
+        {
+            FavoritesIcon.ClearValue(IconElement.ForegroundProperty);
+        }
+
+        var label = favorites ? "Showing favorites" : "Show favorites";
+        AutomationProperties.SetName(FavoritesButton, label);
+        ToolTipService.SetToolTip(FavoritesButton, label);
+        foreach (var (button, title, column) in new[]
+        {
+            (TitleHeader, "Title", SortColumn.Title), (ProgressHeader, "Progress", SortColumn.Progress),
+            (ChannelHeader, "Channel", SortColumn.Channel), (DateHeader, "Date", SortColumn.Date),
+            (DurationHeader, "Duration", SortColumn.Duration), (SizeHeader, "Size", SortColumn.Size),
+        })
+        {
+            // Recent keeps its own order.
+            var sorted = !_session.RecentOnly && _session.Sort == column;
+            button.Content = sorted ? title + (_session.SortDescending ? "  ↓" : "  ↑") : title;
+            button.FontWeight = sorted ? FontWeights.SemiBold : FontWeights.Normal;
+            AutomationProperties.SetName(button, title);
+        }
+    }
 
     private void Search_TextChanged(AutoSuggestBox sender, AutoSuggestBoxTextChangedEventArgs args)
     {
@@ -1176,17 +1255,35 @@ public sealed partial class MainPage : Page
         _settingsOpen = true;
         var server = new TextBox { Header = "Index server", Text = _session.PendingServerURL ?? "", PlaceholderText = "http://server:8765" };
         var token = new PasswordBox { Header = "Access token", PlaceholderText = "Leave blank to keep the saved token" };
-        var after = 0;
-        ContentDialog? dialog = null;
         var panel = new StackPanel { Spacing = 12, Width = 420 };
         AddPlayerSetting(panel);
-        panel.Children.Add(new TextBlock { Text = "Video folder", FontWeight = Microsoft.UI.Text.FontWeights.SemiBold });
-        panel.Children.Add(new TextBlock { Text = _session.VideoFolder ?? "Not chosen", TextWrapping = TextWrapping.Wrap });
-        panel.Children.Add(MakeButton("Choose video folder…", () =>
+        panel.Children.Add(new TextBlock { Text = "Video folder" });
+        var folder = new TextBlock { TextWrapping = TextWrapping.Wrap, IsTextSelectionEnabled = true };
+        var folderButtons = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
+        Button? remove = null;
+        void ShowFolder()
         {
-            after = 1;
-            dialog?.Hide();
+            folder.Text = _session.VideoFolder ?? "Not chosen";
+            remove!.Visibility = _session.VideoFolder == null ? Visibility.Collapsed : Visibility.Visible;
+        }
+
+        folderButtons.Children.Add(MakeButton("Choose Folder…", async () =>
+        {
+            if (await LibrarySession.PickFolder(WindowHandle) is { } picked)
+            {
+                _session.ChangeVideoFolder(picked);
+                ShowFolder();
+            }
         }));
+        remove = MakeButton("Remove", () =>
+        {
+            _session.ChangeVideoFolder(null);
+            ShowFolder();
+        });
+        folderButtons.Children.Add(remove);
+        ShowFolder();
+        panel.Children.Add(folder);
+        panel.Children.Add(folderButtons);
         panel.Children.Add(new TextBlock
         {
             Text = "Optional. Videos play from the server. The folder is only for File Explorer, external players and Copy File Path.",
@@ -1201,12 +1298,13 @@ public sealed partial class MainPage : Page
             TextWrapping = TextWrapping.Wrap,
             Opacity = 0.75,
         });
-        dialog = new ContentDialog
+        var dialog = new ContentDialog
         {
             Title = "Settings",
             Content = new ScrollViewer { Content = panel },
             PrimaryButtonText = "Save",
             CloseButtonText = "Close",
+            DefaultButton = ContentDialogButton.Primary,
             XamlRoot = XamlRoot,
         };
         var result = await dialog.ShowAsync();
@@ -1219,11 +1317,6 @@ public sealed partial class MainPage : Page
                 _session.PendingToken = token.Password;
                 _session.ConfirmOpen();
             }
-        }
-
-        if (after == 1)
-        {
-            _session.PrepareOpen(_session.VideoFolder);
         }
 
         Refresh();
@@ -1391,6 +1484,7 @@ public sealed partial class MainPage : Page
             }
         };
         _playerWindow = window;
+        _borderedPlayer = null;
         _playerRoot = root;
         _pipClose = close;
         if (!_trackingMainWindow && App.Window != null)
@@ -1406,6 +1500,9 @@ public sealed partial class MainPage : Page
         }
     }
 
+    /// <summary>Whether the player window has its picture-in-picture border. Null before it was set up.</summary>
+    private bool? _borderedPlayer;
+
     private void ConfigurePlayerPresenter()
     {
         if (_playerWindow?.AppWindow?.Presenter is not OverlappedPresenter presenter)
@@ -1413,6 +1510,12 @@ public sealed partial class MainPage : Page
             return;
         }
 
+        if (_borderedPlayer == _inPip)
+        {
+            return;
+        }
+
+        _borderedPlayer = _inPip;
         presenter.IsAlwaysOnTop = _inPip;
         presenter.IsResizable = _inPip;
         presenter.SetBorderAndTitleBar(_inPip, false);
@@ -1424,6 +1527,31 @@ public sealed partial class MainPage : Page
         var style = GetWindowLongPtr(hwnd, GwlExStyle);
         style = (style | WsExToolWindow) & ~WsExAppWindow;
         SetWindowLongPtr(hwnd, GwlExStyle, style);
+        SetWindowPos(hwnd, 0, 0, 0, 0, 0, SwpFrameChanged);
+        if (_inPip)
+        {
+            SetWindowRgn(hwnd, 0, true);
+        }
+    }
+
+    /// <summary>
+    /// Puts the player window on a part of the screen. Without a border, Windows still draws a thin light edge around it
+    /// and the presenter puts that edge back when it is removed. So the window is made larger by the edge, and the edge is cut off.
+    /// </summary>
+    private void MovePlayerWindow(RectInt32 rect)
+    {
+        var hwnd = WinRT.Interop.WindowNative.GetWindowHandle(_playerWindow);
+        var corner = default(PointInt32);
+        ClientToScreen(hwnd, ref corner);
+        GetClientRect(hwnd, out var inside);
+        var outside = _playerWindow!.AppWindow;
+        var left = Math.Max(0, corner.X - outside.Position.X);
+        var top = Math.Max(0, corner.Y - outside.Position.Y);
+        var across = Math.Max(0, outside.Size.Width - inside.Right);
+        var down = Math.Max(0, outside.Size.Height - inside.Bottom);
+        outside.MoveAndResize(new RectInt32(rect.X - left, rect.Y - top, rect.Width + across, rect.Height + down));
+        // Windows owns the region from here on.
+        SetWindowRgn(hwnd, CreateRectRgn(left, top, left + rect.Width, top + rect.Height), true);
     }
 
     private void ClosePlayerWindow()
@@ -1447,7 +1575,9 @@ public sealed partial class MainPage : Page
         var scale = element.XamlRoot?.RasterizationScale ?? 1;
         var root = App.Window?.Content as UIElement ?? element;
         var origin = element.TransformToVisual(root).TransformPoint(new Windows.Foundation.Point(0, 0));
-        var window = App.Window?.AppWindow?.Position ?? default;
+        // The position of the window itself includes the invisible edge that resizes it.
+        var window = default(PointInt32);
+        ClientToScreen(WindowHandle, ref window);
         return new RectInt32(
             window.X + (int)Math.Round(origin.X * scale),
             window.Y + (int)Math.Round(origin.Y * scale),
@@ -1648,6 +1778,32 @@ public sealed partial class MainPage : Page
     private const nint WsExToolWindow = 0x80;
     private const nint WsExAppWindow = 0x40000;
 
+    /// <summary>SWP_FRAMECHANGED, without a change of place, size, order or focus.</summary>
+    private const uint SwpFrameChanged = 0x37;
+
+    [DllImport("user32.dll")]
+    private static extern bool ClientToScreen(nint hWnd, ref PointInt32 point);
+
+    private struct ClientRect
+    {
+        public int Left;
+        public int Top;
+        public int Right;
+        public int Bottom;
+    }
+
+    [DllImport("user32.dll")]
+    private static extern bool GetClientRect(nint hWnd, out ClientRect rect);
+
+    [DllImport("user32.dll")]
+    private static extern int SetWindowRgn(nint hWnd, nint region, bool redraw);
+
+    [DllImport("gdi32.dll")]
+    private static extern nint CreateRectRgn(int left, int top, int right, int bottom);
+
+    [DllImport("user32.dll")]
+    private static extern bool SetWindowPos(nint hWnd, nint after, int x, int y, int width, int height, uint flags);
+
     [DllImport("user32.dll", EntryPoint = "GetWindowLongPtrW", SetLastError = true)]
     private static extern nint GetWindowLongPtr(nint hWnd, int nIndex);
 
@@ -1680,8 +1836,6 @@ public sealed class SidebarItem : INotifyPropertyChanged
 
     /// <summary>The name of a section, or a note in one. It can't be chosen.</summary>
     public bool Header { get; init; }
-
-    public double TitleOpacity => Header ? 0.65 : 1;
 
     public double TitleSize => Header ? 12 : 14;
 

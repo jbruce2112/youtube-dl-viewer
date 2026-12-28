@@ -86,6 +86,10 @@ public sealed class VideoItem : INotifyPropertyChanged
 
     public Microsoft.UI.Xaml.Media.Brush CardFill => IsSelected ? SelectedFill : ClearFill;
 
+    public Microsoft.UI.Xaml.Media.Brush CardEdge => IsSelected
+        ? (Microsoft.UI.Xaml.Media.Brush)Microsoft.UI.Xaml.Application.Current.Resources["AccentFillColorDefaultBrush"]
+        : ClearFill;
+
     private static readonly Microsoft.UI.Xaml.Media.SolidColorBrush SelectedFill =
         new(Windows.UI.Color.FromArgb(40, 0, 120, 215));
 
@@ -109,8 +113,6 @@ public sealed class VideoItem : INotifyPropertyChanged
     public double ResumePosition =>
         new WatchProgress(WatchStatus, WatchPosition, null).ResumePosition;
 
-    public string Heart => IsFavorite ? "♥" : "";
-
     public event PropertyChangedEventHandler? PropertyChanged;
 
     public void ApplyWatch(WatchStatus status, double position, bool favorite)
@@ -132,7 +134,6 @@ public sealed class VideoItem : INotifyPropertyChanged
         Raise(nameof(ProgressSort));
         Raise(nameof(ProgressFraction));
         Raise(nameof(ResumePosition));
-        Raise(nameof(Heart));
     }
 
     public void SetSelected(bool selected)
@@ -145,6 +146,7 @@ public sealed class VideoItem : INotifyPropertyChanged
         IsSelected = selected;
         Raise(nameof(IsSelected));
         Raise(nameof(CardFill));
+        Raise(nameof(CardEdge));
     }
 
     /// <summary>Behind the thumbnail, so it shows when there is none: a note for a sound-only file, or a film strip.</summary>

@@ -4,6 +4,32 @@
     xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
     xmlns:local="using:YouTubeDLViewer">
+    <Page.Resources>
+        <!-- An icon in the toolbar. It has a background only while the pointer is over it. -->
+        <Style x:Key="ToolButton" TargetType="Button" BasedOn="{StaticResource DefaultButtonStyle}">
+            <Setter Property="Background" Value="Transparent" />
+            <Setter Property="BorderBrush" Value="Transparent" />
+            <Setter Property="Width" Value="38" />
+            <Setter Property="Height" Value="34" />
+            <Setter Property="Padding" Value="0" />
+            <Setter Property="VerticalAlignment" Value="Center" />
+        </Style>
+        <Style x:Key="SwitchButton" TargetType="ToggleButton" BasedOn="{StaticResource DefaultToggleButtonStyle}">
+            <Setter Property="Background" Value="Transparent" />
+            <Setter Property="BorderThickness" Value="0" />
+            <Setter Property="Width" Value="38" />
+            <Setter Property="Height" Value="30" />
+            <Setter Property="Padding" Value="0" />
+        </Style>
+        <Style x:Key="ColumnButton" TargetType="Button" BasedOn="{StaticResource DefaultButtonStyle}">
+            <Setter Property="Background" Value="Transparent" />
+            <Setter Property="BorderThickness" Value="0" />
+            <Setter Property="FontSize" Value="12" />
+            <Setter Property="Padding" Value="0,4" />
+            <Setter Property="HorizontalAlignment" Value="Stretch" />
+            <Setter Property="HorizontalContentAlignment" Value="Left" />
+        </Style>
+    </Page.Resources>
     <Grid>
         <Grid x:Name="OpenPanel" Padding="48" Visibility="Collapsed">
             <StackPanel MaxWidth="640" HorizontalAlignment="Center" VerticalAlignment="Center" Spacing="12">
@@ -40,69 +66,81 @@
                 <RowDefinition Height="*" />
                 <RowDefinition Height="Auto" />
             </Grid.RowDefinitions>
-            <Border Padding="12,8" BorderBrush="{ThemeResource DividerStrokeColorDefaultBrush}" BorderThickness="0,0,0,1">
-                <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
-                    <Button Click="Folder_Click" VerticalAlignment="Center">
-                        <StackPanel Orientation="Horizontal" Spacing="6">
-                            <SymbolIcon Symbol="Folder" VerticalAlignment="Center" />
-                            <TextBlock Text="Folder" VerticalAlignment="Center" />
-                        </StackPanel>
-                    </Button>
-                    <Button x:Name="RescanButton" AutomationProperties.Name="Rescan" Click="Rescan_Click" VerticalAlignment="Center"
-                            ToolTipService.ToolTip="Read the archive folder again, then fetch and group what is new (Ctrl+R)">
-                        <StackPanel Orientation="Horizontal" Spacing="6">
-                            <SymbolIcon Symbol="Refresh" VerticalAlignment="Center" />
-                            <TextBlock Text="Rescan" VerticalAlignment="Center" />
-                        </StackPanel>
-                    </Button>
-                    <Button x:Name="StopButton" Click="Stop_Click" VerticalAlignment="Center" Visibility="Collapsed">
-                        <StackPanel Orientation="Horizontal" Spacing="6">
-                            <SymbolIcon Symbol="Stop" VerticalAlignment="Center" />
-                            <TextBlock Text="Stop" VerticalAlignment="Center" />
-                        </StackPanel>
-                    </Button>
-                    <DropDownButton x:Name="LibraryButton" Click="Library_Click" VerticalAlignment="Center" Visibility="Collapsed"
-                                    AutomationProperties.Name="Library" ToolTipService.ToolTip="Choose a library">
-                        <FontIcon Glyph="&#xE8F1;" FontSize="16" />
-                    </DropDownButton>
-                    <Button x:Name="StatusButton" Click="Status_Click" VerticalAlignment="Center" AutomationProperties.Name="Library Status"
-                            ToolTipService.ToolTip="Library Status: size, formats, and what the library is missing (Ctrl+Shift+I)">
-                        <FontIcon Glyph="&#xE9D2;" FontSize="16" />
-                    </Button>
-                    <Button x:Name="FavoritesButton" Click="Favorites_Click" VerticalAlignment="Center">
-                        <StackPanel Orientation="Horizontal" Spacing="6">
-                            <SymbolIcon Symbol="OutlineStar" VerticalAlignment="Center" />
-                            <TextBlock x:Name="FavoritesLabel" Text="Favorites" VerticalAlignment="Center" />
-                        </StackPanel>
-                    </Button>
-                    <Border Width="1" Height="20" Background="{ThemeResource DividerStrokeColorDefaultBrush}" VerticalAlignment="Center" />
-                    <DropDownButton x:Name="WatchFilterButton" Content="All" MinWidth="148" MinHeight="32" VerticalAlignment="Center" VerticalContentAlignment="Center" HorizontalContentAlignment="Center">
-                        <DropDownButton.Flyout>
-                            <MenuFlyout>
-                                <MenuFlyoutItem Text="All" Click="WatchAll_Click" />
-                                <MenuFlyoutItem Text="Still to watch" Click="WatchUnfinished_Click" />
-                                <MenuFlyoutItem Text="In progress" Click="WatchProgress_Click" />
-                                <MenuFlyoutItem Text="Watched" Click="WatchDone_Click" />
-                            </MenuFlyout>
-                        </DropDownButton.Flyout>
-                    </DropDownButton>
-                    <StackPanel Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
-                        <Button x:Name="ListLayoutButton" Content="List" Click="ListLayout_Click" MinWidth="64" MinHeight="32" VerticalAlignment="Center" />
-                        <Button x:Name="GridLayoutButton" Content="Grid" Click="GridLayout_Click" MinWidth="64" MinHeight="32" VerticalAlignment="Center" />
+            <Border Padding="10,6" BorderBrush="{ThemeResource DividerStrokeColorDefaultBrush}" BorderThickness="0,0,0,1">
+                <Border.Resources>
+                    <SolidColorBrush x:Key="ButtonBackgroundDisabled" Color="Transparent" />
+                    <SolidColorBrush x:Key="ButtonBorderBrushDisabled" Color="Transparent" />
+                </Border.Resources>
+                <!-- As in the Mac app: the library is on the left, and what the list shows is on the right. -->
+                <Grid>
+                    <StackPanel Orientation="Horizontal" Spacing="4" HorizontalAlignment="Left">
+                        <Button x:Name="RescanButton" Style="{StaticResource ToolButton}" Click="Rescan_Click" AutomationProperties.Name="Rescan"
+                                ToolTipService.ToolTip="Rescan: read the archive folder again, then fetch and group what is new (Ctrl+R)">
+                            <FontIcon Glyph="&#xE72C;" FontSize="16" />
+                        </Button>
+                        <Button x:Name="StopButton" Style="{StaticResource ToolButton}" Click="Stop_Click" Visibility="Collapsed"
+                                AutomationProperties.Name="Stop" ToolTipService.ToolTip="Stop scanning">
+                            <FontIcon Glyph="&#xE71A;" FontSize="16" />
+                        </Button>
+                        <Button x:Name="StatusButton" Style="{StaticResource ToolButton}" Click="Status_Click" AutomationProperties.Name="Library Status"
+                                ToolTipService.ToolTip="Library Status: size, formats, duplicates, and what is missing (Ctrl+Shift+I)">
+                            <FontIcon Glyph="&#xE9D2;" FontSize="16" />
+                        </Button>
+                        <DropDownButton x:Name="LibraryButton" Click="Library_Click" Height="34" Padding="10,0" Background="Transparent" BorderBrush="Transparent"
+                                        Visibility="Collapsed" AutomationProperties.Name="Library" ToolTipService.ToolTip="Choose a library">
+                            <FontIcon Glyph="&#xE8F1;" FontSize="16" />
+                        </DropDownButton>
                     </StackPanel>
-                    <AutoSuggestBox x:Name="SearchBox" PlaceholderText="Search videos" QueryIcon="Find" Width="200" VerticalAlignment="Center" TextChanged="Search_TextChanged" />
-                    <ComboBox x:Name="ScopeBox" Width="132" Margin="4,0" VerticalAlignment="Center" SelectionChanged="Scope_Changed">
-                        <ComboBoxItem Content="All" />
-                        <ComboBoxItem Content="Filename" />
-                        <ComboBoxItem Content="Metadata" />
-                    </ComboBox>
-                    <Button Click="Settings_Click" VerticalAlignment="Center">
-                        <StackPanel Orientation="Horizontal" Spacing="6">
-                            <SymbolIcon Symbol="Setting" VerticalAlignment="Center" />
-                            <TextBlock Text="Settings" VerticalAlignment="Center" />
+                    <StackPanel Orientation="Horizontal" Spacing="20" HorizontalAlignment="Right">
+                        <StackPanel Orientation="Horizontal" Spacing="4">
+                            <Button x:Name="FavoritesButton" Style="{StaticResource ToolButton}" Click="Favorites_Click">
+                                <FontIcon x:Name="FavoritesIcon" Glyph="&#xEB51;" FontSize="16" />
+                            </Button>
+                            <DropDownButton x:Name="WatchFilterButton" Height="34" Padding="10,0" Background="Transparent" BorderBrush="Transparent"
+                                            ToolTipService.ToolTip="Filter by watch state">
+                                <DropDownButton.Flyout>
+                                    <MenuFlyout Placement="BottomEdgeAlignedLeft">
+                                        <RadioMenuFlyoutItem x:Name="WatchAll" GroupName="watch" Text="Show all" Click="WatchAll_Click" />
+                                        <RadioMenuFlyoutItem x:Name="WatchUnfinished" GroupName="watch" Text="Still to watch" Click="WatchUnfinished_Click" />
+                                        <RadioMenuFlyoutItem x:Name="WatchProgress" GroupName="watch" Text="In progress" Click="WatchProgress_Click" />
+                                        <RadioMenuFlyoutItem x:Name="WatchDone" GroupName="watch" Text="Watched" Click="WatchDone_Click" />
+                                    </MenuFlyout>
+                                </DropDownButton.Flyout>
+                                <StackPanel Orientation="Horizontal" Spacing="8">
+                                    <FontIcon Glyph="&#xE71C;" FontSize="16" />
+                                    <TextBlock x:Name="WatchFilterLabel" Width="86" />
+                                </StackPanel>
+                            </DropDownButton>
                         </StackPanel>
-                    </Button>
-                </StackPanel>
+                        <Border Padding="1" CornerRadius="6" VerticalAlignment="Center" Background="{ThemeResource ControlFillColorDefaultBrush}"
+                                BorderBrush="{ThemeResource ControlStrokeColorDefaultBrush}" BorderThickness="1">
+                            <StackPanel Orientation="Horizontal">
+                                <ToggleButton x:Name="ListLayoutButton" Style="{StaticResource SwitchButton}" Click="ListLayout_Click"
+                                              AutomationProperties.Name="List" ToolTipService.ToolTip="List">
+                                    <FontIcon Glyph="&#xE8FD;" FontSize="15" />
+                                </ToggleButton>
+                                <ToggleButton x:Name="GridLayoutButton" Style="{StaticResource SwitchButton}" Click="GridLayout_Click"
+                                              AutomationProperties.Name="Grid" ToolTipService.ToolTip="Thumbnail grid">
+                                    <FontIcon Glyph="&#xF0E2;" FontSize="15" />
+                                </ToggleButton>
+                            </StackPanel>
+                        </Border>
+                        <StackPanel Orientation="Horizontal" Spacing="4">
+                            <AutoSuggestBox x:Name="SearchBox" PlaceholderText="Search videos" QueryIcon="Find" Width="260" VerticalAlignment="Center"
+                                            TextChanged="Search_TextChanged" />
+                            <ComboBox x:Name="ScopeBox" Width="122" VerticalAlignment="Center" SelectionChanged="Scope_Changed"
+                                      AutomationProperties.Name="Where to search" ToolTipService.ToolTip="Where to search">
+                                <ComboBoxItem Content="Everywhere" />
+                                <ComboBoxItem Content="Filenames" />
+                                <ComboBoxItem Content="Metadata" />
+                            </ComboBox>
+                        </StackPanel>
+                        <Button Style="{StaticResource ToolButton}" Click="Settings_Click" AutomationProperties.Name="Settings"
+                                ToolTipService.ToolTip="Settings (Ctrl+,)">
+                            <FontIcon Glyph="&#xE713;" FontSize="16" />
+                        </Button>
+                    </StackPanel>
+                </Grid>
             </Border>
             <StackPanel Grid.Row="1">
                 <InfoBar x:Name="MissingBanner" IsOpen="False" Severity="Warning" IsClosable="False"
@@ -115,7 +153,7 @@
                     <ColumnDefinition Width="8" />
                     <ColumnDefinition Width="*" MinWidth="280" />
                     <ColumnDefinition Width="8" />
-                    <ColumnDefinition x:Name="DetailWidth" Width="460" MinWidth="320" MaxWidth="900" />
+                    <ColumnDefinition x:Name="DetailWidth" Width="500" MinWidth="320" MaxWidth="900" />
                 </Grid.ColumnDefinitions>
                 <Grid Background="{ThemeResource LayerFillColorDefaultBrush}">
                     <Grid.RowDefinitions>
@@ -124,6 +162,10 @@
                     </Grid.RowDefinitions>
                     <ListView x:Name="Sidebar" Padding="0,6" SelectionChanged="Sidebar_SelectionChanged"
                               ContainerContentChanging="Sidebar_ContainerContentChanging" AutomationProperties.Name="Library and collections">
+                        <ListView.Resources>
+                            <!-- The headings are disabled rows, and they should stay readable. -->
+                            <x:Double x:Key="ListViewItemDisabledThemeOpacity">0.7</x:Double>
+                        </ListView.Resources>
                         <ListView.ItemContainerStyle>
                             <Style TargetType="ListViewItem" BasedOn="{StaticResource DefaultListViewItemStyle}">
                                 <Setter Property="Padding" Value="12,0,12,0" />
@@ -140,7 +182,7 @@
                                     </Grid.ColumnDefinitions>
                                     <FontIcon Glyph="{Binding Glyph}" FontSize="16" Visibility="{Binding GlyphVisibility}" />
                                     <TextBlock Grid.Column="1" Text="{Binding Title}" FontWeight="{Binding TitleWeight}" FontSize="{Binding TitleSize}"
-                                               Opacity="{Binding TitleOpacity}" TextWrapping="{Binding TitleWrapping}" TextTrimming="CharacterEllipsis"
+                                               TextWrapping="{Binding TitleWrapping}" TextTrimming="CharacterEllipsis"
                                                VerticalAlignment="Center" />
                                     <TextBlock Grid.Column="2" Text="{Binding Count}" FontSize="12" Opacity="0.65" VerticalAlignment="Center" />
                                 </Grid>
@@ -157,13 +199,13 @@
                         <RowDefinition Height="Auto" />
                         <RowDefinition Height="*" />
                     </Grid.RowDefinitions>
-                    <local:VideoColumns x:Name="ListHeader" Padding="12,8">
-                        <Button Content="Title" Click="SortTitle_Click" HorizontalAlignment="Stretch" />
-                        <Button Grid.Column="1" Content="Progress" Click="SortProgress_Click" HorizontalAlignment="Stretch" />
-                        <Button Grid.Column="2" Content="Channel" Click="SortChannel_Click" HorizontalAlignment="Stretch" />
-                        <Button Grid.Column="3" Content="Date" Click="SortDate_Click" HorizontalAlignment="Stretch" />
-                        <Button Grid.Column="4" Content="Duration" Click="SortDuration_Click" HorizontalAlignment="Stretch" />
-                        <Button Grid.Column="5" Content="Size" Click="SortSize_Click" HorizontalAlignment="Stretch" />
+                    <local:VideoColumns x:Name="ListHeader" Padding="12,2,12,2" BorderBrush="{ThemeResource DividerStrokeColorDefaultBrush}" BorderThickness="0,0,0,1">
+                        <Button x:Name="TitleHeader" Grid.Column="0" Style="{StaticResource ColumnButton}" Click="SortTitle_Click" />
+                        <Button x:Name="ProgressHeader" Grid.Column="1" Style="{StaticResource ColumnButton}" Click="SortProgress_Click" />
+                        <Button x:Name="ChannelHeader" Grid.Column="2" Style="{StaticResource ColumnButton}" Click="SortChannel_Click" />
+                        <Button x:Name="DateHeader" Grid.Column="3" Style="{StaticResource ColumnButton}" Click="SortDate_Click" />
+                        <Button x:Name="DurationHeader" Grid.Column="4" Style="{StaticResource ColumnButton}" Click="SortDuration_Click" HorizontalContentAlignment="Right" />
+                        <Button x:Name="SizeHeader" Grid.Column="5" Style="{StaticResource ColumnButton}" Click="SortSize_Click" HorizontalContentAlignment="Right" />
                         <Border x:Name="ColumnEdge0" Grid.Column="0" Width="12" Margin="0,0,-6,0" HorizontalAlignment="Right" Background="Transparent" Canvas.ZIndex="2" Tag="0" PointerPressed="ColumnResize_Pressed">
                             <Border Width="1" HorizontalAlignment="Center" Background="{ThemeResource DividerStrokeColorDefaultBrush}" IsHitTestVisible="False" />
                         </Border>
@@ -187,49 +229,58 @@
                               IsItemClickEnabled="False" DoubleTapped="Video_DoubleTapped"
                               RightTapped="Video_RightTapped" SelectionChanged="VideoList_SelectionChanged">
                         <ListView.ItemContainerStyle>
-                            <Style TargetType="ListViewItem">
-                                <Setter Property="Padding" Value="12,4,12,4" />
+                            <Style TargetType="ListViewItem" BasedOn="{StaticResource DefaultListViewItemStyle}">
+                                <Setter Property="Padding" Value="12,0,12,0" />
+                                <Setter Property="MinHeight" Value="34" />
                                 <Setter Property="HorizontalContentAlignment" Value="Stretch" />
                             </Style>
                         </ListView.ItemContainerStyle>
                         <ListView.ItemTemplate>
                             <DataTemplate>
                                 <local:VideoColumns>
-                                    <StackPanel Orientation="Horizontal" Spacing="6">
-                                        <TextBlock Text="{Binding Heart}" Foreground="IndianRed" />
-                                        <TextBlock Text="{Binding Title}" TextTrimming="CharacterEllipsis" />
-                                    </StackPanel>
-                                    <TextBlock Grid.Column="1" Text="{Binding ProgressLabel}" ToolTipService.ToolTip="{Binding WatchHint}" />
-                                    <TextBlock Grid.Column="2" Text="{Binding Channel}" TextTrimming="CharacterEllipsis" />
-                                    <TextBlock Grid.Column="3" Text="{Binding DateLabel}" />
-                                    <TextBlock Grid.Column="4" Text="{Binding DurationLabel}" />
-                                    <TextBlock Grid.Column="5" Text="{Binding SizeLabel}" />
+                                    <Grid>
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="Auto" />
+                                            <ColumnDefinition Width="*" />
+                                        </Grid.ColumnDefinitions>
+                                        <FontIcon Glyph="&#xEB52;" FontSize="12" Margin="0,0,6,0" Foreground="IndianRed" Visibility="{Binding HeartVisibility}" />
+                                        <TextBlock Grid.Column="1" Text="{Binding Title}" TextTrimming="CharacterEllipsis" />
+                                    </Grid>
+                                    <TextBlock Grid.Column="1" Text="{Binding ProgressLabel}" Opacity="0.7" ToolTipService.ToolTip="{Binding WatchHint}" />
+                                    <TextBlock Grid.Column="2" Text="{Binding Channel}" Opacity="0.7" TextTrimming="CharacterEllipsis" />
+                                    <TextBlock Grid.Column="3" Text="{Binding DateLabel}" Opacity="0.7" />
+                                    <TextBlock Grid.Column="4" Text="{Binding DurationLabel}" Opacity="0.7" HorizontalAlignment="Right" />
+                                    <TextBlock Grid.Column="5" Text="{Binding SizeLabel}" Opacity="0.7" HorizontalAlignment="Right" />
                                 </local:VideoColumns>
                             </DataTemplate>
                         </ListView.ItemTemplate>
                     </ListView>
-                    <ScrollViewer x:Name="GridScroller" Grid.RowSpan="2" Visibility="Collapsed" Padding="12">
+                    <ScrollViewer x:Name="GridScroller" Grid.RowSpan="2" Visibility="Collapsed" Padding="16">
                         <ItemsRepeater x:Name="VideoGrid">
                             <ItemsRepeater.Layout>
-                                <UniformGridLayout MinItemWidth="220" MinItemHeight="210" MaximumRowsOrColumns="12" MinColumnSpacing="12" MinRowSpacing="12" ItemsStretch="Fill" />
+                                <UniformGridLayout MinItemWidth="220" MinItemHeight="210" MaximumRowsOrColumns="12" MinColumnSpacing="8" MinRowSpacing="8" ItemsStretch="Fill" />
                             </ItemsRepeater.Layout>
                             <ItemsRepeater.ItemTemplate>
                                 <DataTemplate>
-                                    <Grid Padding="8" Background="{Binding CardFill}"
+                                    <Grid Padding="8" CornerRadius="10" BorderThickness="2" BorderBrush="{Binding CardEdge}" Background="{Binding CardFill}"
                                           Tapped="Card_Tapped" DoubleTapped="Video_DoubleTapped" RightTapped="Video_RightTapped">
                                         <Grid.RowDefinitions>
                                             <RowDefinition Height="Auto" />
                                             <RowDefinition Height="Auto" />
                                         </Grid.RowDefinitions>
                                         <local:AspectBox>
-                                            <Border Background="Black" CornerRadius="8">
+                                            <Border Background="{ThemeResource ControlAltFillColorTertiaryBrush}" CornerRadius="8">
                                                 <Grid>
                                                     <FontIcon Glyph="{Binding Glyph}" FontSize="32" Foreground="Gray" />
                                                     <local:Poster Thumbnail="{Binding Thumbnail}" />
-                                                    <TextBlock Text="♥" Margin="8" HorizontalAlignment="Left" VerticalAlignment="Top"
-                                                               Foreground="IndianRed" FontSize="18" Visibility="{Binding HeartVisibility}" />
-                                                    <TextBlock Text="✓" Margin="8" HorizontalAlignment="Right" VerticalAlignment="Top"
-                                                               Foreground="White" FontSize="18" Visibility="{Binding CheckVisibility}" />
+                                                    <Border Width="24" Height="24" Margin="8" CornerRadius="12" Background="White" HorizontalAlignment="Left"
+                                                            VerticalAlignment="Top" Visibility="{Binding HeartVisibility}">
+                                                        <FontIcon Glyph="&#xEB52;" FontSize="13" Foreground="#D13438" />
+                                                    </Border>
+                                                    <Border Width="24" Height="24" Margin="8" CornerRadius="12" Background="#B8000000" HorizontalAlignment="Right"
+                                                            VerticalAlignment="Top" Visibility="{Binding CheckVisibility}">
+                                                        <FontIcon Glyph="&#xE73E;" FontSize="13" Foreground="White" />
+                                                    </Border>
                                                     <StackPanel VerticalAlignment="Bottom" Margin="6" Spacing="4">
                                                         <Grid>
                                                             <Border HorizontalAlignment="Left" Background="#B8000000" CornerRadius="4" Padding="5,2"
@@ -247,49 +298,62 @@
                                             </Border>
                                         </local:AspectBox>
                                         <StackPanel Grid.Row="1" Margin="0,6,0,0">
-                                            <TextBlock Text="{Binding Title}" MaxLines="2" TextWrapping="Wrap" />
-                                            <TextBlock Text="{Binding Channel}" Opacity="0.7" TextTrimming="CharacterEllipsis" />
+                                            <TextBlock Text="{Binding Title}" FontWeight="SemiBold" MaxLines="2" TextWrapping="Wrap" TextTrimming="CharacterEllipsis" />
+                                            <TextBlock Text="{Binding Channel}" FontSize="12" Opacity="0.7" TextTrimming="CharacterEllipsis" />
                                         </StackPanel>
                                     </Grid>
                                 </DataTemplate>
                             </ItemsRepeater.ItemTemplate>
                         </ItemsRepeater>
                     </ScrollViewer>
-                    <StackPanel x:Name="EmptyState" Grid.RowSpan="2" VerticalAlignment="Center" HorizontalAlignment="Center" Spacing="8" MaxWidth="420">
+                    <StackPanel x:Name="EmptyState" Grid.RowSpan="2" VerticalAlignment="Center" HorizontalAlignment="Center" Spacing="10" MaxWidth="420">
+                        <FontIcon Glyph="&#xE8B2;" FontSize="40" Opacity="0.4" />
                         <TextBlock x:Name="EmptyTitle" FontSize="20" FontWeight="SemiBold" HorizontalAlignment="Center" />
-                        <TextBlock x:Name="EmptyDetail" TextWrapping="Wrap" HorizontalAlignment="Center" TextAlignment="Center" />
+                        <TextBlock x:Name="EmptyDetail" Opacity="0.7" TextWrapping="Wrap" HorizontalAlignment="Center" TextAlignment="Center" />
                         <Button x:Name="EmptyAction" HorizontalAlignment="Center" Click="EmptyAction_Click" />
                     </StackPanel>
                 </Grid>
                 <Border x:Name="DetailSplitter" Grid.Column="3" Background="Transparent"
                         BorderBrush="{ThemeResource DividerStrokeColorDefaultBrush}" BorderThickness="1,0,0,0"
                         PointerPressed="DetailResize_Pressed" />
-                <Grid Grid.Column="4" x:Name="DetailColumn" Padding="16">
+                <Grid Grid.Column="4" x:Name="DetailColumn" Padding="12,16,0,0">
                     <Grid.RowDefinitions>
                         <RowDefinition Height="Auto" />
                         <RowDefinition Height="Auto" />
                         <RowDefinition Height="*" />
                     </Grid.RowDefinitions>
-                    <StackPanel x:Name="PipBar" Orientation="Horizontal" Spacing="10" Visibility="Collapsed" Margin="0,0,0,8">
+                    <StackPanel x:Name="PipBar" Orientation="Horizontal" Spacing="10" Visibility="Collapsed" Margin="0,0,16,8">
                         <TextBlock Text="Playing in a picture-in-picture window" VerticalAlignment="Center" TextWrapping="Wrap" />
                         <Button Content="Back in Window" Click="BackInWindow_Click" />
                     </StackPanel>
-                    <Border x:Name="PlayerSlot" Height="0" Background="Black" />
-                    <Border x:Name="ResizeHandle" Grid.Row="1" Height="14" Background="{ThemeResource CardStrokeColorDefaultBrush}"
+                    <Border x:Name="PlayerSlot" Height="0" Margin="0,0,16,0" Background="Black" />
+                    <Border x:Name="ResizeHandle" Grid.Row="1" Height="14" Margin="0,0,16,0" Background="Transparent"
+                            ToolTipService.ToolTip="Drag to resize the video. Double-click to reset."
                             PointerPressed="Handle_Pressed" PointerMoved="Handle_Moved" PointerReleased="Handle_Released"
-                            DoubleTapped="Handle_DoubleTapped" Visibility="Collapsed" />
-                    <ScrollViewer Grid.Row="2">
-                        <StackPanel x:Name="DetailBody" Spacing="10" />
+                            DoubleTapped="Handle_DoubleTapped" Visibility="Collapsed">
+                        <Border Width="36" Height="4" CornerRadius="2" Background="{ThemeResource ControlStrongFillColorDefaultBrush}"
+                                HorizontalAlignment="Center" VerticalAlignment="Center" />
+                    </Border>
+                    <!-- The scroll bar has its own space on the right, beside the text. -->
+                    <ScrollViewer x:Name="DetailScroller" Grid.Row="2">
+                        <StackPanel x:Name="DetailBody" Spacing="14" Margin="0,0,16,20" />
                     </ScrollViewer>
+                    <StackPanel x:Name="DetailEmpty" Grid.Row="2" Spacing="10" MaxWidth="300" Margin="0,0,16,0" HorizontalAlignment="Center"
+                                VerticalAlignment="Center" Visibility="Collapsed">
+                        <FontIcon Glyph="&#xE714;" FontSize="40" Opacity="0.4" />
+                        <TextBlock x:Name="DetailEmptyTitle" FontSize="20" FontWeight="SemiBold" HorizontalAlignment="Center" TextAlignment="Center" />
+                        <TextBlock x:Name="DetailEmptyText" Opacity="0.7" TextWrapping="Wrap" TextAlignment="Center" />
+                        <Button x:Name="DetailEmptyPlay" Content="Play" Click="PlaySelected_Click" Style="{ThemeResource AccentButtonStyle}" HorizontalAlignment="Center" />
+                    </StackPanel>
                 </Grid>
             </Grid>
-            <Grid Grid.Row="3" Padding="12,6" ColumnSpacing="12">
+            <Grid Grid.Row="3" Padding="14,5" ColumnSpacing="12" BorderBrush="{ThemeResource DividerStrokeColorDefaultBrush}" BorderThickness="0,1,0,0">
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="*" />
-                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" MaxWidth="640" />
                 </Grid.ColumnDefinitions>
-                <TextBlock x:Name="StatusText" TextTrimming="CharacterEllipsis" Opacity="0.75" />
-                <TextBlock x:Name="PathText" Grid.Column="1" TextTrimming="CharacterEllipsis" HorizontalAlignment="Right" Opacity="0.75" />
+                <TextBlock x:Name="StatusText" FontSize="12" TextTrimming="CharacterEllipsis" Opacity="0.75" />
+                <TextBlock x:Name="PathText" FontSize="12" Grid.Column="1" TextTrimming="CharacterEllipsis" HorizontalAlignment="Right" Opacity="0.75" />
             </Grid>
         </Grid>
 
@@ -318,9 +382,9 @@
                     <ColumnDefinition Width="Auto" />
                     <ColumnDefinition Width="Auto" />
                     <ColumnDefinition Width="Auto" />
-                    <ColumnDefinition Width="64" />
+                    <ColumnDefinition Width="Auto" />
                     <ColumnDefinition Width="*" />
-                    <ColumnDefinition Width="64" />
+                    <ColumnDefinition Width="Auto" />
                     <ColumnDefinition Width="Auto" />
                     <ColumnDefinition Width="Auto" />
                 </Grid.ColumnDefinitions>
@@ -361,9 +425,9 @@
                 </Button>
                 <TextBlock x:Name="PlayerError" Grid.Row="1" Grid.ColumnSpan="8" Margin="4,6,4,0" Foreground="White"
                            TextWrapping="Wrap" Visibility="Collapsed" />
-                <TextBlock x:Name="PlayerTime" Grid.Column="3" VerticalAlignment="Center" Foreground="White" />
-                <Slider x:Name="PlayerSlider" Grid.Column="4" Minimum="0" Maximum="1" VerticalAlignment="Center" ValueChanged="Slider_Changed" />
-                <TextBlock x:Name="PlayerLength" Grid.Column="5" VerticalAlignment="Center" Foreground="White" />
+                <TextBlock x:Name="PlayerTime" Grid.Column="3" Margin="6,0" VerticalAlignment="Center" Foreground="White" />
+                <Slider x:Name="PlayerSlider" RequestedTheme="Dark" Grid.Column="4" Minimum="0" Maximum="1" VerticalAlignment="Center" ValueChanged="Slider_Changed" />
+                <TextBlock x:Name="PlayerLength" Grid.Column="5" Margin="6,0" VerticalAlignment="Center" Foreground="White" />
                 <Button x:Name="PipButton" Grid.Column="6" Style="{StaticResource PlayerButton}" Click="Pip_Click"
                         AutomationProperties.Name="Picture in picture" ToolTipService.ToolTip="Picture in picture">
                     <Grid Width="22" Height="22">

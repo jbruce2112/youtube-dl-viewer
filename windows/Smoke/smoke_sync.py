@@ -51,7 +51,7 @@ def use(app, window, stub):
 
     def rescan():
         started = time.time()
-        press(wait(lambda: element("Rescan", "Text")))
+        press(wait(lambda: element("Rescan", "Button")))
         sent = wait(lambda: stub.asked("POST", "/rescan", started))
         return json.loads(sent[0]["body"]) if sent else None
 

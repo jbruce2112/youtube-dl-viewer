@@ -266,14 +266,9 @@ public sealed partial class LibrarySession : INotifyPropertyChanged
     {
         get
         {
-            if (_player.IsActive)
+            if (_player.IsActive && _player.PlaybackError is string playbackError)
             {
-                if (_player.PlaybackError is string playbackError)
-                {
-                    return playbackError;
-                }
-
-                return _player.IsPaused ? "Paused" : "Playing";
+                return playbackError;
             }
 
             if (_isScanning && _scanProgress is ScanProgress progress)
@@ -368,6 +363,16 @@ public sealed partial class LibrarySession : INotifyPropertyChanged
         CatalogChoices.Clear();
         OpenError = null;
         OpenVisible = true;
+        Announce();
+    }
+
+    /// <summary>Uses another video folder at once. Null uses none.</summary>
+    public void ChangeVideoFolder(string? folder)
+    {
+        UseVideoFolder(folder == null ? null : LibraryPath.Normalize(folder));
+        PendingVideoFolder = _videoFolder;
+        _settings.VideoFolder = _videoFolder;
+        _settings.Save();
         Announce();
     }
 
@@ -472,6 +477,10 @@ public sealed partial class LibrarySession : INotifyPropertyChanged
         Raise(nameof(SearchText));
         Reload();
     }
+
+    public SortColumn Sort => _sort;
+
+    public bool SortDescending => _sortDescending;
 
     public void ToggleSort(SortColumn column)
     {
@@ -883,35 +892,35 @@ public sealed partial class LibrarySession : INotifyPropertyChanged
         {
             if (!HasLibrary)
             {
-                return Connecting ? "Connecting to the index server…" : "Choose your archive";
+                return Connecting ? "Connecting to the index server…" : "No Library";
             }
 
             if (_isScanning)
             {
-                return "Scanning archive";
+                return "Scanning Archive";
             }
 
             if (_searchText.Trim().Length > 0)
             {
-                return "No matches";
+                return "No Matches";
             }
 
             if (_recentOnly && _collectionTag == null && _watchFilter == WatchFilter.All)
             {
-                return "No recent videos";
+                return "No Recent Videos";
             }
 
             if (_favoritesOnly && _collectionTag == null && _watchFilter == WatchFilter.All)
             {
-                return "No favorites";
+                return "No Favorites";
             }
 
             if (_collectionTag != null || _watchFilter != WatchFilter.All || _favoritesOnly || _recentOnly)
             {
-                return CollectionName ?? "Nothing matches";
+                return CollectionName ?? "Nothing Matches";
             }
 
-            return "No videos found";
+            return "No Videos Found";
         }
     }
 
@@ -1429,7 +1438,7 @@ public sealed partial class LibrarySession : INotifyPropertyChanged
         Raise(nameof(CollectionTag));
     }
 
-    private static async Task<string?> PickFolder(IntPtr window)
+    public static async Task<string?> PickFolder(IntPtr window)
     {
         var picker = new FolderPicker();
         picker.FileTypeFilter.Add("*");
