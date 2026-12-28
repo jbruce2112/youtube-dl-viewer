@@ -1212,8 +1212,23 @@ public sealed partial class LibrarySession : INotifyPropertyChanged
                 Changed?.Invoke();
                 await LoadComments(store, detail?.VideoId, generation);
             }
-            catch (StoreError) when (generation != _detailGeneration)
+            catch (StoreError)
             {
+                if (generation != _detailGeneration)
+                {
+                    return;
+                }
+
+                // The details of another video would look as if they belong to this one.
+                if (_detail?.Id != id)
+                {
+                    _detail = null;
+                    ShowComments(null);
+                    Raise(nameof(Detail));
+                    Changed?.Invoke();
+                }
+
+                throw;
             }
         });
     }
