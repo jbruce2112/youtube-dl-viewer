@@ -1,0 +1,107 @@
+using System.Net;
+using System.Text;
+
+namespace YouTubeDLViewer.Tests;
+
+public class IndexClientTests
+{
+    /// <summary>Answers each request with what <paramref name="answer"/> returns for "METHOD /path".</summary>
+    private static (string Url, List<string> Asked, HttpListener Listener) Serve(Func<string, (int Status, string Body)> answer)
+    {
+        for (var attempt = 0; ; attempt++)
+        {
+            var url = $"http://127.0.0.1:{Random.Shared.Next(20000, 60000)}";
+            var listener = new HttpListener();
+            listener.Prefixes.Add(url + "/");
+            try
+            {
+                listener.Start();
+            }
+            catch (HttpListenerException) when (attempt < 20)
+            {
+                continue;
+            }
+
+            var asked = new List<string>();
+            _ = Task.Run(async () =>
+            {
+                while (listener.IsListening)
+                {
+                    var context = await listener.GetContextAsync();
+                    using var reader = new StreamReader(context.Request.InputStream);
+                    var request = context.Request.HttpMethod + " " + context.Request.RawUrl;
+                    asked.Add((request + " " + await reader.ReadToEndAsync()).Trim());
+                    var (status, body) = answer(request);
+                    context.Response.StatusCode = status;
+                    context.Response.Close(Encoding.UTF8.GetBytes(body), willBlock: true);
+                }
+            });
+            return (url, asked, listener);
+        }
+    }
+
+    [Fact]
+    public async Task DetailsWithoutADateOrDurationStillLoad()
+    {
+        // The server leaves out what it does not know.
+        const string body = """
+            {"channel":"","ext":"mkv","fileModified":1798402241.5,"fileSize":10,"filename":"a.mkv","hasInfoJSON":false,
+             "id":7,"isFavorite":false,"path":"/archive/a.mkv","playlist":"","readable":true,"relativeDirectory":"",
+             "subjects":[],"tags":[],"title":"A","uploader":"","videoDescription":"","watchPosition":0,"watchStatus":"unwatched"}
+            """;
+        var (url, _, listener) = Serve(_ => (200, body));
+        using (listener)
+        {
+            var detail = await new RemoteIndex(url, "token", "a.sqlite").Detail(7);
+            Assert.NotNull(detail);
+            Assert.Equal("A", detail.Title);
+            Assert.Null(detail.Duration);
+            Assert.Null(detail.UploadDate);
+            Assert.Null(detail.ThumbnailPath);
+        }
+    }
+
+    [Fact]
+    public async Task PlaybackAsksForAnAddressAndWatchIsStoredById()
+    {
+        var (url, asked, listener) = Serve(request => (200, request.EndsWith("/ticket") ? """{"ticket":"abc"}""" : """{"ok":true}"""));
+        using (listener)
+        {
+            var index = new RemoteIndex(url, "token", "a.sqlite");
+            Assert.Equal(url + "/v1/media/abc", await index.PlaybackUrl(7));
+            await index.SetWatch(7, new WatchProgress(WatchStatus.InProgress, 42.5, DateTime.UnixEpoch.AddSeconds(100)));
+            Assert.Equal("POST /v1/libraries/a.sqlite/videos/7/ticket", asked[0]);
+            Assert.Equal(
+                """PUT /v1/libraries/a.sqlite/videos/7/watch {"status":"inProgress","position":42.5,"updatedAt":100}""",
+                asked[1]);
+        }
+    }
+
+    [Fact]
+    public async Task EveryFailureIsAStoreError()
+    {
+        var answers = new Queue<(int, string)>([(401, """{"error":"The token is wrong."}"""), (500, "oops"), (200, "not json")]);
+        var (url, _, listener) = Serve(_ => answers.Dequeue());
+        var index = new RemoteIndex(url, "token", "a.sqlite");
+        using (listener)
+        {
+            Assert.Equal("The token is wrong.", (await Assert.ThrowsAsync<StoreError>(index.Info)).Message);
+            Assert.Equal("The index server returned 500.", (await Assert.ThrowsAsync<StoreError>(index.Info)).Message);
+            Assert.False((await Assert.ThrowsAsync<StoreError>(index.Info)).IsServerUnavailable);
+        }
+
+        Assert.True((await Assert.ThrowsAsync<StoreError>(index.Info)).IsServerUnavailable);
+        Assert.False((await Assert.ThrowsAsync<StoreError>(new RemoteIndex("server", "token", "a").Info)).IsServerUnavailable);
+        Assert.False((await Assert.ThrowsAsync<StoreError>(new RemoteIndex(url, "to\nken", "a").Info)).IsServerUnavailable);
+    }
+
+    [Fact]
+    public void AnEndBeforeTheEndIsNotAFinishedVideo()
+    {
+        Assert.False(WatchRules.ReachedEnd(300, 1200));
+        Assert.True(WatchRules.ReachedEnd(1195, 1200));
+        Assert.True(WatchRules.ReachedEnd(16, 20));
+        Assert.True(WatchRules.ReachedEnd(3, null));
+        Assert.False(WatchRules.ReachedEnd(0, null));
+    }
+}

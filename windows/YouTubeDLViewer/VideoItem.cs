@@ -4,8 +4,9 @@ namespace YouTubeDLViewer;
 
 public sealed class VideoItem : INotifyPropertyChanged
 {
-    public VideoItem(VideoListRow row, string? thumbnailFile)
+    public VideoItem(VideoListRow row)
     {
+        Row = row;
         Id = row.Id;
         IndexedPath = row.Path;
         Title = string.IsNullOrWhiteSpace(row.Title) ? row.Filename : row.Title;
@@ -20,11 +21,14 @@ public sealed class VideoItem : INotifyPropertyChanged
         SizeLabel = DisplayFormat.Bytes(row.FileSize);
         SizeSort = row.FileSize;
         WebpageUrl = row.WebpageUrl;
-        ThumbnailPath = thumbnailFile;
+        Thumbnail = ThumbnailImages.Key(row.Id, row.ThumbnailPath);
         ViewedAt = row.ViewedAt;
         Filename = row.Filename;
         ApplyWatch(row.WatchStatus, row.WatchPosition, row.IsFavorite);
     }
+
+    /// <summary>What the server listed, with the watch state shown now.</summary>
+    public VideoListRow Row { get; private set; }
 
     public long Id { get; }
     public string IndexedPath { get; }
@@ -38,7 +42,7 @@ public sealed class VideoItem : INotifyPropertyChanged
     public string SizeLabel { get; }
     public long SizeSort { get; }
     public string? WebpageUrl { get; }
-    public string? ThumbnailPath { get; }
+    public string? Thumbnail { get; }
     public double ViewedAt { get; }
 
     public WatchStatus WatchStatus { get; private set; }
@@ -111,6 +115,7 @@ public sealed class VideoItem : INotifyPropertyChanged
 
     public void ApplyWatch(WatchStatus status, double position, bool favorite)
     {
+        Row = Row with { WatchStatus = status, WatchPosition = position, IsFavorite = favorite };
         WatchStatus = status;
         WatchPosition = position;
         IsFavorite = favorite;

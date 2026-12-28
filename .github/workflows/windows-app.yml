@@ -36,3 +36,15 @@ jobs:
           name: YouTubeDLViewer-windows-x64
           path: app
           retention-days: 30
+      - name: Run the app against a stand-in server
+        id: smoke
+        run: |
+          pip install --quiet pywinauto==0.6.9 pillow
+          Set-DisplayResolution -Width 1920 -Height 1080 -Force
+          python windows/Smoke/smoke.py app screenshots
+      - uses: actions/upload-artifact@v5
+        if: always() && steps.smoke.outcome != 'skipped'
+        with:
+          name: screenshots
+          path: screenshots
+          retention-days: 7

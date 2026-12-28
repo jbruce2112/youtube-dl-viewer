@@ -86,7 +86,7 @@ How to build and run it is in [windows/README.md](windows/README.md).
 
 ## Index server
 
-The Mac app, the Windows app, and the iPhone app talk to one server. That process is the only one that opens the database. The archive folder is set on the server, and the catalog stores that path. The Mac and the iPhone ask for each video by id and the server sends the bytes. The Windows app still opens a file path; it will play from the server in a later change.
+The Mac app, the Windows app, and the iPhone app talk to one server. That process is the only one that opens the database. The archive folder is set on the server, and the catalog stores that path. Each app asks for a video by id and the server sends the bytes.
 
 The server has no library until `archives` names a folder. It does not open the index that already lives on the share. Leave that copy where it is until you decide to retire it. An old app that can still open the share file can replace it.
 

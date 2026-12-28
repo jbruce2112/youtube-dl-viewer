@@ -77,87 +77,10 @@ public class LibraryPathTests
 public class NetworkPlaybackTests
 {
     [Fact]
-    public void SmbUrlAppendsTheRelativeFileAndDropsCredentials()
+    public void AddressAndStartOption()
     {
-        var url = NetworkPlayback.Url(
-            "smb://john:secret@BIG-MAMA.local/media/videos/youtube-dl/",
-            "Never Gonna Give You Up [dQw4w9WgXcQ].mp4");
-        Assert.NotNull(url);
-        Assert.StartsWith("smb://BIG-MAMA.local/media/videos/youtube-dl/", url);
-        Assert.Contains("Never%20Gonna%20Give%20You%20Up%20%5BdQw4w9WgXcQ%5D.mp4", url);
-        Assert.DoesNotContain("secret", url);
-        Assert.DoesNotContain("john", url);
-    }
-
-    [Fact]
-    public void CanonicalRoot()
-    {
-        Assert.Equal("smb://server/share/folder", NetworkPlayback.CanonicalRoot("smb://server/share/folder/"));
-        Assert.Equal(
-            "smb://server/share/folder",
-            NetworkPlayback.CanonicalRoot("smb://john:secret@server/share/folder/"));
-        Assert.Null(NetworkPlayback.CanonicalRoot("https://server/share"));
-        Assert.Null(NetworkPlayback.CanonicalRoot("smb://"));
-    }
-
-    [Fact]
-    public void SmbUrlJoinsDirectories()
-    {
-        Assert.Equal(
-            "smb://server/share/videos/youtube-dl/Music/Live%20Show.mkv",
-            NetworkPlayback.Url("smb://server/share/videos/youtube-dl", "Music/Live Show.mkv"));
-    }
-
-    [Fact]
-    public void ArchiveUrlUsesTheSmbMountAndDropsTheAccount()
-    {
-        var url = NetworkPlayback.ArchiveUrl(
-            "//john:secret@BIG-MAMA._smb._tcp.local/media",
-            "/Volumes/media",
-            "/Volumes/media/videos/youtube-dl/");
-        Assert.Equal("smb://BIG-MAMA._smb._tcp.local/media/videos/youtube-dl", url);
-        Assert.DoesNotContain("secret", url);
-        Assert.DoesNotContain("john", url);
-        Assert.Null(NetworkPlayback.ArchiveUrl("//host/share", "/Volumes/other", "/Volumes/media/videos"));
-    }
-
-    [Fact]
-    public void CredentialOptionsStayOutOfTheUrlAndKeepAColon()
-    {
-        Assert.Equal(
-            [":smb-user=john", ":smb-pwd=a:bc"],
-            NetworkPlayback.CredentialOptions(" john ", "a:b\nc"));
-        Assert.Empty(NetworkPlayback.CredentialOptions(" ", "\n"));
-    }
-
-    [Fact]
-    public void PlaybackRootUsesTheCatalogWhenNothingIsSaved()
-    {
-        Assert.Equal(
-            "smb://saved.local/share/folder",
-            NetworkPlayback.PlaybackRoot("smb://saved.local/share/folder/", "smb://catalog.local/share/folder"));
-        Assert.Equal(
-            "smb://catalog.local/share/folder",
-            NetworkPlayback.PlaybackRoot(null, "smb://catalog.local/share/folder/"));
-        Assert.Equal(
-            "smb://catalog.local/share/folder",
-            NetworkPlayback.PlaybackRoot("https://nope", "smb://catalog.local/share/folder"));
-        Assert.Null(NetworkPlayback.PlaybackRoot(" ", null));
-    }
-
-    [Fact]
-    public void PlaybackUrlResolvesTheBonjourHostWithoutRewritingTheCatalogForm()
-    {
-        const string catalog = "smb://BIG-MAMA._smb._tcp.local/media/videos/youtube-dl";
-        Assert.Equal(catalog, NetworkPlayback.CanonicalRoot(catalog + "/"));
-        Assert.Equal(
-            "smb://BIG-MAMA.local/media/videos/youtube-dl/Music/Live%20Show.mkv",
-            NetworkPlayback.PlaybackUrl(catalog + "/", "Music/Live Show.mkv"));
-        Assert.StartsWith(
-            "smb://nas.local/",
-            NetworkPlayback.PlaybackUrl("smb://nas.local/share", "A.mkv"));
-        Assert.Equal(":network-caching=300", NetworkPlayback.ShareCachingOption);
-        Assert.Equal(":prefetch-buffer-size=32768", NetworkPlayback.SharePrefetchOption);
+        Assert.Equal("http://server:8765/v1/media/abc", NetworkPlayback.MediaUrl("http://server:8765/", "abc"));
+        Assert.Equal(":start-time=83.25", NetworkPlayback.StartOption(83.25));
     }
 }
 

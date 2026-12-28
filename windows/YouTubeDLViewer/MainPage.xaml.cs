@@ -20,6 +20,7 @@ public sealed partial class MainPage : Page
     private readonly LibrarySession _session;
     private bool _syncingSelection;
     private bool _sliderDragging;
+    private bool _settingSlider;
     private bool _pointerOverChrome;
     private bool _fullScreen;
     private bool _handleDragging;
@@ -83,17 +84,22 @@ public sealed partial class MainPage : Page
             }
 
             _started = true;
+            if (App.Window != null)
+            {
+                App.Window.Closed += (_, _) => Shutdown();
+            }
+
             DispatcherQueue.TryEnqueue(DispatcherQueuePriority.Low, () =>
             {
                 _session.Startup();
                 Refresh();
             });
         };
-        Unloaded += (_, _) =>
-        {
-            _session.Shutdown();
-            ClosePlayerWindow();
-        };
+        Unloaded += (_, _) => Shutdown();
+        // The slider marks these as handled, so handlers set in XAML would not run.
+        PlayerSlider.AddHandler(PointerPressedEvent, new PointerEventHandler(Slider_Pressed), true);
+        PlayerSlider.AddHandler(PointerReleasedEvent, new PointerEventHandler(Slider_Released), true);
+        PlayerSlider.AddHandler(PointerCaptureLostEvent, new PointerEventHandler(Slider_Released), true);
         PreviewKeyDown += Page_PreviewKeyDown;
         AddHandler(PointerMovedEvent, new PointerEventHandler(Drag_Moved), true);
         AddHandler(PointerReleasedEvent, new PointerEventHandler(Drag_Released), true);
@@ -106,6 +112,12 @@ public sealed partial class MainPage : Page
         UseResizeCursor(ColumnEdge3);
         UseResizeCursor(ColumnEdge4);
         UseResizeCursor(ColumnEdge5);
+    }
+
+    private void Shutdown()
+    {
+        _session.Shutdown();
+        ClosePlayerWindow();
     }
 
     private static void UseResizeCursor(UIElement element)
@@ -152,6 +164,8 @@ public sealed partial class MainPage : Page
         CatalogPrompt.Visibility = _session.CatalogChoices.Count > 1 ? Visibility.Visible : Visibility.Collapsed;
         CatalogList.Visibility = CatalogPrompt.Visibility;
         OpenErrorText.Text = _session.OpenError ?? "";
+        OpenButton.IsEnabled = !_session.Connecting;
+        OpenButton.Content = _session.Connecting ? "Connecting…" : "Open library";
 
         if (App.Window is MainWindow)
         {
@@ -208,7 +222,7 @@ public sealed partial class MainPage : Page
         EmptyState.Visibility = showRows || archivedOpen ? Visibility.Collapsed : Visibility.Visible;
         EmptyTitle.Text = _session.EmptyTitle;
         EmptyDetail.Text = _session.EmptyDetail;
-        EmptyAction.Content = _session.HasLibrary ? (_session.IsScanning ? "Stop" : "Show all videos") : "Choose archive folder…";
+        EmptyAction.Content = _session.HasLibrary ? (_session.IsScanning ? "Stop" : "Show all videos") : "Connect to a server…";
         RenderDetail();
         PlacePlayer();
         UpdatePlayerChrome();
@@ -227,7 +241,8 @@ public sealed partial class MainPage : Page
             VideoGrid.ItemsSource = _session.Rows;
         }
 
-        var wanted = _session.Rows.Where(row => _session.Selection.Contains(row.Id)).Select(row => row.Id).ToHashSet();
+        var chosen = _session.Selection.ToHashSet();
+        var wanted = _session.Rows.Where(row => chosen.Contains(row.Id)).Select(row => row.Id).ToHashSet();
         var current = VideoList.SelectedItems.OfType<VideoItem>().Select(row => row.Id).ToHashSet();
         if (!current.SetEquals(wanted))
         {
@@ -318,6 +333,15 @@ public sealed partial class MainPage : Page
         }
     }
 
+    /// <summary>Opens the files that are on this PC. Without any, the video plays in this window.</summary>
+    private async void OpenOrPlay(Task<bool> opening, IReadOnlyList<long> ids)
+    {
+        if (!await opening)
+        {
+            await PlaySelection(ids, false);
+        }
+    }
+
     private async Task PlaySelection(IReadOnlyList<long> ids, bool fromStart)
     {
         if (!await EnsurePlayerAsync())
@@ -352,16 +376,11 @@ public sealed partial class MainPage : Page
                     ToggleFullScreen();
                 }
             };
-            _surface.Initialized += (_, args) =>
+            _surface.Initialized += async (sender, args) =>
             {
                 try
                 {
-                    _session.Player.UseSwapChain(args.SwapChainOptions);
-                    if (_surface != null)
-                    {
-                        _session.Player.Attach(_surface);
-                    }
-
+                    await _session.Player.Open((VideoView)sender!, args.SwapChainOptions);
                     _surfaceReady?.TrySetResult(true);
                 }
                 catch (Exception)
@@ -400,7 +419,7 @@ public sealed partial class MainPage : Page
         _playerWindow.Activate();
         _surface.UpdateLayout();
 
-        var finished = await Task.WhenAny(_surfaceReady.Task, Task.Delay(3000));
+        var finished = await Task.WhenAny(_surfaceReady.Task, Task.Delay(TimeSpan.FromSeconds(20)));
         return finished == _surfaceReady.Task && _surfaceReady.Task.Result && _session.Player.IsReady;
     }
 
@@ -442,11 +461,11 @@ public sealed partial class MainPage : Page
             return;
         }
 
-        if (!_session.PlayerActive && !string.IsNullOrEmpty(detail.ThumbnailPath))
+        if (!_session.PlayerActive && ThumbnailImages.Key(detail.Id, detail.ThumbnailPath) is { } thumbnail)
         {
             DetailBody.Children.Add(new Poster
             {
-                MediaPath = _session.ThumbnailFile(detail.ThumbnailPath),
+                Thumbnail = thumbnail,
                 MaxHeight = 220,
                 Stretch = Stretch.Uniform,
                 HorizontalAlignment = HorizontalAlignment.Left,
@@ -454,10 +473,7 @@ public sealed partial class MainPage : Page
         }
 
         DetailBody.Children.Add(new TextBlock { Text = detail.Title, FontSize = 22, FontWeight = FontWeights.SemiBold, TextWrapping = TextWrapping.Wrap, IsTextSelectionEnabled = true });
-        var playingPath = _session.Player.IndexedPath;
-        var playingThis = _session.Player.IsActive
-            && playingPath != null
-            && string.Equals(LibraryPath.Normalize(playingPath), LibraryPath.Normalize(detail.Path), StringComparison.OrdinalIgnoreCase);
+        var playingThis = _session.Player.IsActive && _session.Player.VideoId == detail.Id;
         if (!playingThis && detail.ProgressFraction is double fraction)
         {
             DetailBody.Children.Add(new ProgressBar { Value = fraction * 100, Maximum = 100 });
@@ -779,14 +795,18 @@ public sealed partial class MainPage : Page
             return;
         }
 
-        var times = _session.Player.Times();
-        PlayerTime.Text = DisplayFormat.Duration(times.Position);
+        var times = _session.Player.Times;
+        PlayerError.Text = _session.PlaybackError ?? "";
+        PlayerError.Visibility = _session.PlaybackError == null ? Visibility.Collapsed : Visibility.Visible;
+        PlayerTime.Text = DisplayFormat.Duration(_sliderDragging ? PlayerSlider.Value : times.Position);
         PlayerLength.Text = DisplayFormat.Duration(times.Duration);
         SyncTransportIcons();
         if (!_sliderDragging && times.Duration is > 0)
         {
+            _settingSlider = true;
             PlayerSlider.Maximum = times.Duration.Value;
             PlayerSlider.Value = times.Position;
+            _settingSlider = false;
         }
 
         var show = _session.PlayerPaused || _pointerOverChrome || _sliderDragging || _session.PlaybackError != null || !(_session.Player.IsActive);
@@ -807,24 +827,6 @@ public sealed partial class MainPage : Page
     }
 
     private async void PickVideo_Click(object sender, RoutedEventArgs e) => await _session.PickVideoFolder(WindowHandle);
-
-    private async void PickAppData_Click(object sender, RoutedEventArgs e) => await _session.PickAppData(WindowHandle);
-
-    private void DefaultData_Checked(object sender, RoutedEventArgs e)
-    {
-        if (!_applyingUi)
-        {
-            _session.SetPendingDefault(true);
-        }
-    }
-
-    private void CustomData_Checked(object sender, RoutedEventArgs e)
-    {
-        if (!_applyingUi)
-        {
-            _session.SetPendingDefault(false);
-        }
-    }
 
     private void CatalogList_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
@@ -1028,9 +1030,9 @@ public sealed partial class MainPage : Page
             AddMenu("Play from Start", () => _ = PlaySelection(ids, true));
         }
 
-        AddMenu("Open in External Player", () => _session.OpenExternal(ids));
-        AddMenu("Open with Default App", () => _session.OpenDefault(ids));
-        AddMenu("Open with", () => _session.OpenWith(WindowHandle, ids));
+        AddMenu("Open in External Player", () => OpenOrPlay(_session.OpenExternal(ids), ids));
+        AddMenu("Open with Default App", () => OpenOrPlay(_session.OpenDefault(ids), ids));
+        AddMenu("Open with", () => OpenOrPlay(_session.OpenWith(WindowHandle, ids), ids));
         AddMenu("Mark as Watched", () => _session.Mark(ids, true));
         AddMenu("Mark as Unwatched", () => _session.Mark(ids, false));
         var favorite = ids.All(id => _session.Rows.FirstOrDefault(row => row.Id == id)?.IsFavorite == true);
@@ -1167,13 +1169,26 @@ public sealed partial class MainPage : Page
 
     private void Slider_Released(object sender, PointerRoutedEventArgs e)
     {
-        _sliderDragging = false;
-        _session.Player.Seek(PlayerSlider.Value);
+        if (_sliderDragging)
+        {
+            _sliderDragging = false;
+            _session.Player.Seek(PlayerSlider.Value);
+        }
     }
 
+    /// <summary>While the slider is dragged, only the time beside it follows. The video moves when it is let go.</summary>
     private void Slider_Changed(object sender, Microsoft.UI.Xaml.Controls.Primitives.RangeBaseValueChangedEventArgs e)
     {
+        if (_settingSlider)
+        {
+            return;
+        }
+
         if (_sliderDragging)
+        {
+            PlayerTime.Text = DisplayFormat.Duration(e.NewValue);
+        }
+        else
         {
             _session.Player.Seek(e.NewValue);
         }
@@ -1218,18 +1233,22 @@ public sealed partial class MainPage : Page
         var include = new ToggleSwitch { Header = "Include subfolders", IsOn = _session.IncludeSubfolders };
         var server = new TextBox { Header = "Index server", Text = _session.PendingServerURL ?? "", PlaceholderText = "http://server:8765" };
         var token = new PasswordBox { Header = "Access token", PlaceholderText = "Leave blank to keep the saved token" };
-        var user = new TextBox { Header = "SMB username", Text = _session.SmbUser };
-        var password = new PasswordBox { Header = "SMB password", PlaceholderText = "Leave blank to keep the saved password" };
         var after = 0;
         ContentDialog? dialog = null;
         var panel = new StackPanel { Spacing = 12, Width = 420 };
-        panel.Children.Add(new TextBlock { Text = "Archive", FontWeight = Microsoft.UI.Text.FontWeights.SemiBold });
+        panel.Children.Add(new TextBlock { Text = "Video folder", FontWeight = Microsoft.UI.Text.FontWeights.SemiBold });
         panel.Children.Add(new TextBlock { Text = _session.VideoFolder ?? "Not chosen", TextWrapping = TextWrapping.Wrap });
-        panel.Children.Add(MakeButton("Choose archive folder…", () =>
+        panel.Children.Add(MakeButton("Choose video folder…", () =>
         {
             after = 1;
             dialog?.Hide();
         }));
+        panel.Children.Add(new TextBlock
+        {
+            Text = "Optional. Videos play from the server. The folder is only for File Explorer, external players and Copy File Path.",
+            TextWrapping = TextWrapping.Wrap,
+            Opacity = 0.75,
+        });
         panel.Children.Add(server);
         panel.Children.Add(token);
         panel.Children.Add(new TextBlock
@@ -1240,20 +1259,11 @@ public sealed partial class MainPage : Page
         });
         panel.Children.Add(include);
         panel.Children.Add(new TextBlock { Text = "Applies the next time you rescan.", Opacity = 0.7 });
-        panel.Children.Add(user);
-        panel.Children.Add(password);
-        panel.Children.Add(new TextBlock
-        {
-            Text = "The username is saved for the archive that is open now. The password stays in Credential Manager and is not put in the video address.",
-            TextWrapping = TextWrapping.Wrap,
-            Opacity = 0.75,
-        });
         dialog = new ContentDialog
         {
             Title = "Settings",
             Content = panel,
             PrimaryButtonText = "Save",
-            SecondaryButtonText = "Clear share login",
             CloseButtonText = "Close",
             XamlRoot = XamlRoot,
         };
@@ -1262,21 +1272,12 @@ public sealed partial class MainPage : Page
         _session.SaveIncludeSubfolders();
         if (result == ContentDialogResult.Primary)
         {
-            _session.PendingServerURL = server.Text;
-            if (!string.IsNullOrWhiteSpace(token.Password))
+            if (_session.ServerChanged(server.Text, token.Password))
             {
+                _session.PendingServerURL = server.Text;
                 _session.PendingToken = token.Password;
+                _session.ConfirmOpen();
             }
-
-            _session.ConfirmOpen();
-            if (!string.IsNullOrWhiteSpace(user.Text))
-            {
-                _session.SaveShare(user.Text, string.IsNullOrEmpty(password.Password) ? null : password.Password);
-            }
-        }
-        else if (result == ContentDialogResult.Secondary)
-        {
-            _session.ClearShare();
         }
 
         if (after == 1)

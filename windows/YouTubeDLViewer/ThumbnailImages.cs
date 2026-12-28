@@ -1,6 +1,5 @@
-using System.Collections.Concurrent;
+using System.Globalization;
 using System.Runtime.InteropServices.WindowsRuntime;
-using Microsoft.UI.Dispatching;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media;
@@ -11,119 +10,77 @@ using Windows.Storage.Streams;
 namespace YouTubeDLViewer;
 
 /// <summary>
-/// Thumbnail reads stay off the playback path. A playing video pauses new reads.
-/// A network folder reads at most two files at a time. The file read and the decode
-/// run off the UI thread. Only the finished bitmap is handed back to the window.
+/// Thumbnails come from the index server, a few at a time. The request and the decode run off the UI thread.
+/// The rest of this class is used only from the UI thread.
 /// </summary>
 public static class ThumbnailImages
 {
     private const int MaxEdge = 480;
+    private const int MostKept = 300;
 
-    private static readonly ConcurrentDictionary<string, ImageSource> Cache = new(StringComparer.OrdinalIgnoreCase);
-    private static readonly SemaphoreSlim Slots = new(2, 2);
+    private static readonly Dictionary<string, ImageSource> Cache = [];
+    private static readonly SemaphoreSlim Slots = new(4, 4);
+    private static int _library;
 
-    public static bool Paused { get; private set; }
+    /// <summary>Reads the image for one video from the open library. Null while no server is connected.</summary>
+    public static Func<long, Task<byte[]>>? Source { get; private set; }
 
-    public static bool LimitConcurrency { get; set; }
-
+    /// <summary>The images on screen have to be loaded again.</summary>
     public static event Action? Changed;
 
-    public static void SetPaused(bool paused)
+    /// <summary>Names one image. The path is part of it, so a video that gets another image is loaded again.</summary>
+    public static string? Key(long videoId, string? path) =>
+        string.IsNullOrWhiteSpace(path) ? null : videoId.ToString(CultureInfo.InvariantCulture) + "|" + path;
+
+    /// <summary>Another library opened, or a scan ended. A scan can find a different image at the same path.</summary>
+    public static void Reset(Func<long, Task<byte[]>>? source)
     {
-        var was = Paused;
-        Paused = paused;
-        if (was && !paused)
-        {
-            Changed?.Invoke();
-        }
+        _library++;
+        Source = source;
+        Cache.Clear();
+        Changed?.Invoke();
     }
 
-    public static async Task<ImageSource?> LoadAsync(string? path, DispatcherQueue queue)
+    public static ImageSource? Loaded(string key) => Cache.GetValueOrDefault(key);
+
+    /// <summary>
+    /// <paramref name="wanted"/> is asked when a slot is free, so a row that was scrolled away does not hold up the ones on screen.
+    /// A failure is not remembered. The next time the row is shown it is tried again.
+    /// </summary>
+    public static async Task<ImageSource?> Load(string key, Func<bool> wanted)
     {
-        if (string.IsNullOrEmpty(path))
+        if (Source is not { } source || !long.TryParse(key.AsSpan(0, key.IndexOf('|')), CultureInfo.InvariantCulture, out var id))
         {
             return null;
         }
 
-        if (Cache.TryGetValue(path, out var cached))
-        {
-            return cached;
-        }
-
-        if (Paused)
-        {
-            return null;
-        }
-
-        // Task.Run is the first real wait, so a free slot cannot keep the file read on the UI thread.
-        var pixels = await Task.Run(() => ReadAndDecodeAsync(path)).ConfigureAwait(false);
-        if (pixels == null || Paused)
-        {
-            return Cache.TryGetValue(path, out cached) ? cached : null;
-        }
-
-        var ready = pixels.Value;
-        var done = new TaskCompletionSource<ImageSource?>();
-        if (!queue.TryEnqueue(() =>
-        {
-            try
-            {
-                done.TrySetResult(Realize(path, ready));
-            }
-            catch (Exception)
-            {
-                done.TrySetResult(null);
-            }
-        }))
-        {
-            done.TrySetResult(null);
-        }
-
-        return await done.Task.ConfigureAwait(false);
-    }
-
-    private static async Task<ThumbnailPixels?> ReadAndDecodeAsync(string path)
-    {
-        var limit = LimitConcurrency;
-        if (limit)
-        {
-            await Slots.WaitAsync().ConfigureAwait(false);
-        }
-
+        var library = _library;
+        ThumbnailPixels? pixels;
+        await Slots.WaitAsync();
         try
         {
-            if (Paused || Cache.ContainsKey(path))
+            if (library != _library || !wanted())
             {
                 return null;
             }
 
-            var bytes = await Task.Run(() => ReadFile(path)).ConfigureAwait(false);
-            if (bytes == null || Paused)
+            if (Loaded(key) is { } ready)
             {
-                return null;
+                return ready;
             }
 
-            return await DecodeAsync(bytes).ConfigureAwait(false);
+            pixels = await Task.Run(async () => await DecodeAsync(await source(id).ConfigureAwait(false)).ConfigureAwait(false));
+        }
+        catch (StoreError)
+        {
+            return null;
         }
         finally
         {
-            if (limit)
-            {
-                Slots.Release();
-            }
+            Slots.Release();
         }
-    }
 
-    private static byte[]? ReadFile(string path)
-    {
-        try
-        {
-            return File.ReadAllBytes(path);
-        }
-        catch (Exception)
-        {
-            return null;
-        }
+        return pixels is { } decoded && library == _library ? Realize(key, decoded) : null;
     }
 
     private static async Task<ThumbnailPixels?> DecodeAsync(byte[] bytes)
@@ -182,9 +139,9 @@ public static class ThumbnailImages
         }
     }
 
-    private static ImageSource? Realize(string path, ThumbnailPixels pixels)
+    private static ImageSource Realize(string key, ThumbnailPixels pixels)
     {
-        if (Cache.TryGetValue(path, out var existing))
+        if (Loaded(key) is { } existing)
         {
             return existing;
         }
@@ -196,53 +153,60 @@ public static class ThumbnailImages
         }
 
         bitmap.Invalidate();
-        if (Cache.Count > 300)
+        if (Cache.Count >= MostKept)
         {
-            foreach (var key in Cache.Keys.Take(80))
+            foreach (var old in Cache.Keys.Take(80).ToList())
             {
-                Cache.TryRemove(key, out _);
+                Cache.Remove(old);
             }
         }
 
-        Cache[path] = bitmap;
+        Cache[key] = bitmap;
         return bitmap;
     }
 
     private readonly record struct ThumbnailPixels(int Width, int Height, byte[] Pixels);
 }
 
+/// <summary>Shows the thumbnail named by <see cref="ThumbnailImages.Key"/>.</summary>
 public sealed class Poster : Grid
 {
-    public static readonly DependencyProperty MediaPathProperty = DependencyProperty.Register(
-        nameof(MediaPath),
+    public static readonly DependencyProperty ThumbnailProperty = DependencyProperty.Register(
+        nameof(Thumbnail),
         typeof(string),
         typeof(Poster),
-        new PropertyMetadata(null, (sender, _) => ((Poster)sender).QueueLoad()));
+        new PropertyMetadata(null, (sender, _) => ((Poster)sender).Show()));
 
     private readonly Image _image = new() { Stretch = Stretch.UniformToFill };
     private int _ticket;
-    private bool _hooked;
+    private bool _shown;
 
     public Poster()
     {
         Children.Add(_image);
         Loaded += (_, _) =>
         {
-            if (!_hooked)
+            if (!_shown)
             {
-                ThumbnailImages.Changed += OnGateChanged;
-                _hooked = true;
+                _shown = true;
+                ThumbnailImages.Changed += Show;
             }
 
-            QueueLoad();
+            if (_image.Source == null)
+            {
+                Show();
+            }
         };
         Unloaded += (_, _) =>
         {
-            if (_hooked)
+            // Scrolling can load an element again before it reports the unload.
+            if (IsLoaded)
             {
-                ThumbnailImages.Changed -= OnGateChanged;
-                _hooked = false;
+                return;
             }
+
+            _shown = false;
+            ThumbnailImages.Changed -= Show;
         };
     }
 
@@ -252,64 +216,27 @@ public sealed class Poster : Grid
         set => _image.Stretch = value;
     }
 
-    public string? MediaPath
+    public string? Thumbnail
     {
-        get => (string?)GetValue(MediaPathProperty);
-        set => SetValue(MediaPathProperty, value);
+        get => (string?)GetValue(ThumbnailProperty);
+        set => SetValue(ThumbnailProperty, value);
     }
 
-    private void OnGateChanged()
-    {
-        if (_image.Source == null && !string.IsNullOrEmpty(MediaPath))
-        {
-            QueueLoad();
-        }
-    }
-
-    private void QueueLoad()
+    private async void Show()
     {
         var ticket = ++_ticket;
-        var path = MediaPath;
-        _image.Source = null;
-        if (string.IsNullOrEmpty(path) || DispatcherQueue == null)
+        var key = Thumbnail;
+        _image.Source = key == null ? null : ThumbnailImages.Loaded(key);
+        if (key == null || _image.Source != null || !_shown)
         {
             return;
         }
 
-        var queue = DispatcherQueue;
-        _ = Finish(ticket, path, queue);
-    }
-
-    private async Task Finish(int ticket, string path, DispatcherQueue queue)
-    {
-        ImageSource? image;
-        try
-        {
-            image = await ThumbnailImages.LoadAsync(path, queue).ConfigureAwait(false);
-        }
-        catch (Exception)
-        {
-            return;
-        }
-
-        if (ticket != _ticket || image == null)
-        {
-            return;
-        }
-
-        if (queue.HasThreadAccess)
+        var image = await ThumbnailImages.Load(key, () => ticket == _ticket && _shown);
+        if (ticket == _ticket && image != null)
         {
             _image.Source = image;
-            return;
         }
-
-        queue.TryEnqueue(() =>
-        {
-            if (ticket == _ticket)
-            {
-                _image.Source = image;
-            }
-        });
     }
 }
 

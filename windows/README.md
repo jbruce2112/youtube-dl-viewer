@@ -9,6 +9,19 @@ dotnet test windows/YouTubeDLViewer.sln
 dotnet run --project windows/YouTubeDLViewer/YouTubeDLViewer.csproj -p:Platform=x64
 ```
 
-The first window asks for the index server address and token. A video folder is only for files that are already on this PC. Rescan and Group subjects ask the server to do that work. Tag download and comment download stay on the Mac.
+The first window asks for the index server address and token. Videos and thumbnails come from the server. A video folder is optional. It is only for File Explorer, external players and Copy File Path, when the same files can be opened from this PC. Rescan and Group subjects ask the server to do that work. Tag download and comment download stay on the Mac.
 
-`YouTubeDLViewer.Core` is the shared-index library. `YouTubeDLViewer.Tests` covers it. The window is `YouTubeDLViewer`. Playback uses LibVLC: a local or UNC file when the video is on this PC, and the catalog `playbackURL` only when it is not.
+`YouTubeDLViewer.Core` holds the index client and the rules shared by the window. `YouTubeDLViewer.Tests` covers it. The window is `YouTubeDLViewer`. Playback uses LibVLC, which streams each video from an address that the server gives out.
+
+## The build on GitHub
+
+Each push that changes `windows/` builds the app on a Windows machine and runs the tests. The run has the app as a zip, `YouTubeDLViewer-windows-x64`. Unpack it and start `YouTubeDLViewer.exe`.
+
+The run also starts the app against a stand-in server and checks that it plays, resumes, searches without freezing, and survives a server that goes away. Its screenshots are on the same run. To do the same on a Windows PC, publish the app to `app` and run:
+
+```powershell
+pip install pywinauto pillow
+python windows/Smoke/smoke.py app screenshots
+```
+
+It replaces the app's settings on that PC, so enter the server address and token again afterwards.
