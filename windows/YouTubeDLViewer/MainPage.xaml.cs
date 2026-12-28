@@ -1,6 +1,5 @@
 using System.ComponentModel;
 using System.Runtime.InteropServices;
-using LibVLCSharp.Platforms.Windows;
 using Microsoft.UI.Dispatching;
 using Microsoft.UI.Input;
 using Microsoft.UI.Text;
@@ -31,8 +30,6 @@ public sealed partial class MainPage : Page
     private readonly MenuFlyout _menu = new();
     private bool _applyingUi;
     private bool _started;
-    private VideoView? _surface;
-    private TaskCompletionSource<bool>? _surfaceReady;
     private bool _sidebarGuard;
     private Window? _playerWindow;
     private Grid? _playerRoot;
@@ -345,83 +342,40 @@ public sealed partial class MainPage : Page
 
     private async Task PlaySelection(IReadOnlyList<long> ids, bool fromStart)
     {
-        if (!await EnsurePlayerAsync())
-        {
-            _session.ErrorMessage = "This video couldn't be played.";
-            return;
-        }
-
+        PreparePlayer();
         await _session.PlayAsync(ids, fromStart);
     }
 
-    private async Task<bool> EnsurePlayerAsync()
+    /// <summary>The first video makes the player's window. The videos after it stay in that window.</summary>
+    private void PreparePlayer()
     {
-        if (_session.Player.IsReady)
+        if (_playerWindow != null)
         {
-            return true;
+            return;
         }
 
-        if (_surface == null)
+        EnsurePlayerWindow();
+        var host = new Grid { Background = new SolidColorBrush(Microsoft.UI.Colors.Black) };
+        host.DoubleTapped += (_, _) =>
         {
-            _surfaceReady = new TaskCompletionSource<bool>();
-            EnsurePlayerWindow();
-            _surface = new VideoView();
-            _surface.DoubleTapped += (_, _) =>
+            if (_inPip)
             {
-                if (_inPip)
-                {
-                    LeavePip();
-                }
-                else
-                {
-                    ToggleFullScreen();
-                }
-            };
-            _surface.Initialized += async (sender, args) =>
-            {
-                try
-                {
-                    await _session.Player.Open((VideoView)sender!, args.SwapChainOptions);
-                    _surfaceReady?.TrySetResult(true);
-                }
-                catch (Exception)
-                {
-                    _surfaceReady?.TrySetResult(false);
-                }
-            };
-            // Keep this view in the player window. Moving it later unloads the swap chain and playback stops.
-            _playerRoot!.Children.Insert(0, _surface);
-            if (PlayerChrome.Parent is Panel chromeParent)
-            {
-                chromeParent.Children.Remove(PlayerChrome);
+                LeavePip();
             }
-
-            _playerRoot.Children.Add(PlayerChrome);
-            Canvas.SetZIndex(PlayerChrome, 1);
-        }
-
-        if (_session.Player.IsReady)
+            else
+            {
+                ToggleFullScreen();
+            }
+        };
+        _playerRoot!.Children.Insert(0, host);
+        if (PlayerChrome.Parent is Panel chromeParent)
         {
-            return true;
+            chromeParent.Children.Remove(PlayerChrome);
         }
 
-        _surfaceReady ??= new TaskCompletionSource<bool>();
-        PlayerSlot.Height = Math.Max(180, _session.PlayerHeight);
-        PlayerSlot.UpdateLayout();
-        var rect = ElementScreenRect(PlayerSlot);
-        if (rect.Width < 2 || rect.Height < 2)
-        {
-            rect = new RectInt32(rect.X, rect.Y, 640, 360);
-        }
-
-        _pipSizing = true;
-        MovePlayerWindow(rect);
-        _pipSizing = false;
-        _playerWindow!.Activate();
-        _surface.UpdateLayout();
-
-        var finished = await Task.WhenAny(_surfaceReady.Task, Task.Delay(TimeSpan.FromSeconds(20)));
-        return finished == _surfaceReady.Task && _surfaceReady.Task.Result && _session.Player.IsReady;
+        _playerRoot.Children.Add(PlayerChrome);
+        Canvas.SetZIndex(PlayerChrome, 1);
+        _session.Player.Host = host;
     }
 
     private void UpdateProgressLine()
@@ -1593,7 +1547,6 @@ public sealed partial class MainPage : Page
         _playerWindow = null;
         _playerRoot = null;
         _pipClose = null;
-        _surface = null;
     }
 
     private RectInt32 ElementScreenRect(FrameworkElement element)

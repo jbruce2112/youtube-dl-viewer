@@ -1,30 +1,21 @@
-using LibVLCSharp.Platforms.Windows;
 using LibVLCSharp.Shared;
 using Microsoft.UI.Dispatching;
+using Microsoft.UI.Xaml.Controls;
 
 namespace YouTubeDLViewer;
 
 /// <summary>
-/// One libVLC surface for the window. Full screen moves that surface; it does not create a second one.
-/// The engine is created only after the WinUI surface has a swap chain, so startup does not
-/// open a Direct3D device while the window is still composing.
-/// libVLC can take seconds to open or stop a video that comes from the network, so its calls run one after
-/// another away from the window's thread. Everything this class reports is on the window's thread.
+/// The video that plays in this window. Each one gets a <see cref="PlayerEngine"/> of its own, with its own picture and sound,
+/// so what is left of the video before it can't get in the way. That one ends in the background.
+/// Everything this class reports is on the window's thread.
 /// </summary>
 public sealed class InlinePlayer
 {
     private const string Failure = "This video couldn't be played.";
 
     private readonly DispatcherQueue _queue;
-    private LibVLC? _vlc;
-    private MediaPlayer? _player;
-    private Media? _media;
-    private Task _work = Task.CompletedTask;
-    private Task? _opening;
-
-    /// <summary>Counts videos. A report that libVLC sent for an earlier one is dropped.</summary>
-    private int _video;
-    private int _reporting;
+    private readonly List<Task> _ending = [];
+    private PlayerEngine? _engine;
     private int _seeks;
     private long _id;
     private double _position;
@@ -40,7 +31,9 @@ public sealed class InlinePlayer
         _queue = queue;
     }
 
-    public bool IsReady => _player != null;
+    /// <summary>Where the picture goes. It must be in a window, and stay there.</summary>
+    public Panel? Host { get; set; }
+
     public bool IsActive { get; private set; }
     public long VideoId => _id;
     public bool IsPaused => _paused || _ended || _interrupted;
@@ -62,28 +55,9 @@ public sealed class InlinePlayer
     /// </summary>
     public event Action<long, double>? Continue;
 
-    /// <summary>Builds the player against the surface that just finished creating its swap chain.</summary>
-    public Task Open(VideoView view, IReadOnlyList<string> swapChainOptions) => _opening ??= OpenOnce(view, swapChainOptions);
-
-    private async Task OpenOnce(VideoView view, IReadOnlyList<string> swapChainOptions)
-    {
-        // Clock synchro is off so a jump in the file's timestamps does not stall the picture.
-        var options = swapChainOptions.Append("--clock-synchro=0").ToArray();
-        var (vlc, player) = await Task.Run(() =>
-        {
-            Core.Initialize();
-            var created = new LibVLC(options);
-            return (created, new MediaPlayer(created));
-        });
-        Hook(player);
-        view.MediaPlayer = player;
-        _vlc = vlc;
-        _player = player;
-    }
-
     public void Play(long videoId, string url, double resume)
     {
-        if (_vlc == null || _player == null)
+        if (Host is not { } host)
         {
             PlaybackError = Failure;
             Changed?.Invoke();
@@ -91,7 +65,7 @@ public sealed class InlinePlayer
         }
 
         Capture();
-        var video = ++_video;
+        EndCurrent();
         var start = resume >= WatchRules.MinimumProgress ? resume : 0;
         IsActive = true;
         _id = videoId;
@@ -103,32 +77,15 @@ public sealed class InlinePlayer
         _interrupted = false;
         _lastRecord = DateTime.MinValue;
         PlaybackError = null;
-        var (vlc, player) = (_vlc, _player);
-        Run(() =>
-        {
-            player.Stop();
-            Volatile.Write(ref _reporting, video);
-            var media = new Media(vlc, url, FromType.FromLocation);
-            media.AddOption(NetworkPlayback.NetworkCachingOption);
-            if (start > 0)
-            {
-                media.AddOption(NetworkPlayback.StartOption(start));
-            }
-
-            var started = player.Play(media);
-            _media?.Dispose();
-            _media = media;
-            if (!started)
-            {
-                Report(OnError);
-            }
-        });
+        var engine = new PlayerEngine(host);
+        _engine = engine;
+        engine.Start(url, start, player => Hook(engine, player), () => Report(engine, OnError));
         Changed?.Invoke();
     }
 
     public void TogglePause()
     {
-        if (!IsActive || _player is not { } player)
+        if (!IsActive || _engine is not { } engine)
         {
             return;
         }
@@ -148,7 +105,7 @@ public sealed class InlinePlayer
 
         var pause = !_paused;
         _paused = pause;
-        Run(() => player.SetPause(pause));
+        engine.Run(player => player.SetPause(pause));
         if (pause)
         {
             Capture();
@@ -159,7 +116,7 @@ public sealed class InlinePlayer
 
     public void Seek(double seconds)
     {
-        if (!IsActive || _player is not { } player || !double.IsFinite(seconds) || seconds < 0)
+        if (!IsActive || _engine is not { } engine || !double.IsFinite(seconds) || seconds < 0)
         {
             return;
         }
@@ -172,7 +129,7 @@ public sealed class InlinePlayer
 
         _position = seconds;
         var seek = ++_seeks;
-        Run(() =>
+        engine.Run(player =>
         {
             // Only the newest place matters when several were asked for in a row.
             if (seek == Volatile.Read(ref _seeks))
@@ -197,14 +154,9 @@ public sealed class InlinePlayer
         }
 
         Capture();
-        _video++;
         IsActive = false;
         PlaybackError = null;
-        if (_player is { } player)
-        {
-            Run(player.Stop);
-        }
-
+        EndCurrent();
         Changed?.Invoke();
     }
 
@@ -212,64 +164,43 @@ public sealed class InlinePlayer
     public void Close(TimeSpan limit)
     {
         Stop();
-        var (vlc, player) = (_vlc, _player);
-        _vlc = null;
-        _player = null;
-        if (player == null)
+        Host = null;
+        Task.WaitAll([.. _ending], limit);
+    }
+
+    private void EndCurrent()
+    {
+        if (_engine is not { } engine)
         {
             return;
         }
 
-        Run(() =>
-        {
-            _media?.Dispose();
-            player.Dispose();
-            vlc?.Dispose();
-        });
-        _work.Wait(limit);
+        _engine = null;
+        _ending.RemoveAll(task => task.IsCompleted);
+        _ending.Add(engine.End());
     }
 
-    /// <summary>libVLC must not be called from its own events or while an earlier call is still running.</summary>
-    private void Run(Action action)
+    private void Hook(PlayerEngine engine, MediaPlayer player)
     {
-        _work = _work.ContinueWith(
-            _ =>
-            {
-                try
-                {
-                    action();
-                }
-                catch (Exception)
-                {
-                    Report(OnError);
-                }
-            },
-            CancellationToken.None,
-            TaskContinuationOptions.None,
-            TaskScheduler.Default);
-    }
-
-    private void Hook(MediaPlayer player)
-    {
-        player.TimeChanged += (_, args) => Report(() => OnTime(args.Time / 1000.0));
-        player.LengthChanged += (_, args) => Report(() =>
+        player.TimeChanged += (_, args) => Report(engine, () => OnTime(args.Time / 1000.0));
+        player.LengthChanged += (_, args) => Report(engine, () =>
         {
             _length = args.Length > 0 ? args.Length / 1000.0 : _length;
             Clock?.Invoke();
         });
-        player.Playing += (_, _) => Report(() =>
+        player.Playing += (_, _) => Report(engine, () =>
         {
             _playing = true;
             _paused = false;
             Changed?.Invoke();
         });
-        player.Paused += (_, _) => Report(() =>
+        player.Paused += (_, _) => Report(engine, () =>
         {
             _paused = true;
             Changed?.Invoke();
         });
-        player.EndReached += (_, _) => Report(OnEnded);
-        player.Stopped += (_, _) => Report(() =>
+        player.EndReached += (_, _) => Report(engine, OnEnded);
+        player.Stopped += (_, _) => Report(engine, () =>
         {
             // The app's own stop is not reported here, because it moves on to the next video first.
             if (_playing && !_ended && !_interrupted && PlaybackError == null)
@@ -277,16 +208,15 @@ public sealed class InlinePlayer
                 Interrupt();
             }
         });
-        player.EncounteredError += (_, _) => Report(OnError);
+        player.EncounteredError += (_, _) => Report(engine, OnError);
     }
 
     /// <summary>Runs on the window's thread, unless another video has started since.</summary>
-    private void Report(Action action)
+    private void Report(PlayerEngine engine, Action action)
     {
-        var video = Volatile.Read(ref _reporting);
         _queue.TryEnqueue(() =>
         {
-            if (video == _video && IsActive)
+            if (engine == _engine && IsActive)
             {
                 action();
             }
