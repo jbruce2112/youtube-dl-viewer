@@ -52,7 +52,7 @@ public sealed partial class MainPage
                 DefaultButton = ContentDialogButton.Close,
                 XamlRoot = XamlRoot,
             };
-            var answer = await dialog.ShowAsync();
+            var answer = await ShowDialog(dialog);
             if (_session.MissingVideos != count)
             {
                 return;
