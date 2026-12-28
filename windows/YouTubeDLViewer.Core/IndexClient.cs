@@ -9,7 +9,7 @@ namespace YouTubeDLViewer;
 /// Asks the index server for one library. This process does not open the database.
 /// Every request is awaited, so the window keeps working while the server answers, and every failure is a <see cref="StoreError"/>.
 /// </summary>
-public sealed class RemoteIndex
+public sealed partial class RemoteIndex
 {
     private readonly string _baseUrl;
     private readonly string _token;
@@ -102,9 +102,6 @@ public sealed class RemoteIndex
         var page = await Get<IndexCommentPage>("comments?youtubeId=" + Uri.EscapeDataString(youtubeId)).ConfigureAwait(false);
         return page.Fetched ? page.Comments : null;
     }
-
-    public async Task<IReadOnlyList<CommentArchiveEntry>> ArchivedComments() =>
-        await Get<List<CommentArchiveEntry>>("comments/archived").ConfigureAwait(false);
 
     public Task<IndexGroupStatus> StartGrouping() => Send<IndexGroupStatus>(HttpMethod.Post, "group", null);
 

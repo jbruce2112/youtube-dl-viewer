@@ -57,8 +57,6 @@ public sealed partial class LibrarySession : INotifyPropertyChanged
     private StartupSnapshot? _snapshot;
     private string? _databasePath;
     private bool _indexUnavailable;
-    private readonly List<CommentArchiveEntry> _archived = [];
-    private CommentArchiveEntry? _archivedComment;
     private SortColumn _sort = SortColumn.Date;
     private bool _sortDescending = true;
     private bool _openVisible = true;
@@ -117,10 +115,6 @@ public sealed partial class LibrarySession : INotifyPropertyChanged
 
     /// <summary>The server is connected, so grouping and a rescan can start.</summary>
     public bool CanUseIndex => _store != null;
-
-    public IReadOnlyList<CommentArchiveEntry> ArchivedComments => _archived;
-
-    public CommentArchiveEntry? ArchivedComment => _archivedComment;
 
     public IReadOnlyList<SavedComment> DetailComments { get; private set; } = [];
 
@@ -440,7 +434,6 @@ public sealed partial class LibrarySession : INotifyPropertyChanged
 
     public void ShowFavorites(bool on)
     {
-        DismissArchivedComments();
         _favoritesOnly = on;
         if (on)
         {
@@ -454,7 +447,6 @@ public sealed partial class LibrarySession : INotifyPropertyChanged
 
     public void ShowRecent(bool on)
     {
-        DismissArchivedComments();
         _recentOnly = on;
         if (on)
         {
@@ -468,7 +460,6 @@ public sealed partial class LibrarySession : INotifyPropertyChanged
 
     public void ShowCollection(string? tag)
     {
-        DismissArchivedComments();
         _collectionTag = tag;
         if (tag != null)
         {
@@ -483,7 +474,6 @@ public sealed partial class LibrarySession : INotifyPropertyChanged
 
     public void ShowEntireLibrary()
     {
-        DismissArchivedComments();
         _favoritesOnly = false;
         _recentOnly = false;
         _collectionTag = null;
@@ -567,7 +557,6 @@ public sealed partial class LibrarySession : INotifyPropertyChanged
             await ReloadNow();
             await RefreshCollections();
             await CaptureSnapshot();
-            await LoadArchivedComments();
             LoadDetail();
             if (generation != _scanGeneration)
             {
@@ -619,7 +608,6 @@ public sealed partial class LibrarySession : INotifyPropertyChanged
                 await ReloadNow();
                 await RefreshCollections();
                 await CaptureSnapshot();
-                await LoadArchivedComments();
                 if (generation == _scanGeneration)
                 {
                     _videosRevision = _listedRevision;
@@ -630,7 +618,6 @@ public sealed partial class LibrarySession : INotifyPropertyChanged
 
     public void SelectOnly(long id)
     {
-        DismissArchivedComments();
         Selection.Clear();
         Selection.Add(id);
         LoadDetail();
@@ -640,7 +627,6 @@ public sealed partial class LibrarySession : INotifyPropertyChanged
 
     public void ToggleSelected(long id)
     {
-        DismissArchivedComments();
         if (!Selection.Remove(id))
         {
             Selection.Add(id);
@@ -653,7 +639,6 @@ public sealed partial class LibrarySession : INotifyPropertyChanged
 
     public void SelectRange(long id, IReadOnlyList<VideoItem> ordered)
     {
-        DismissArchivedComments();
         var anchor = Selection.Count == 0 ? id : Selection[0];
         var start = IndexOf(ordered, anchor);
         var end = IndexOf(ordered, id);
@@ -681,7 +666,6 @@ public sealed partial class LibrarySession : INotifyPropertyChanged
 
     public void SyncSelection(IEnumerable<long> ids)
     {
-        DismissArchivedComments();
         Selection.Clear();
         Selection.AddRange(ids);
         LoadDetail();
@@ -1205,11 +1189,7 @@ public sealed partial class LibrarySession : INotifyPropertyChanged
         if (_store is not { } store || Selection.Count != 1)
         {
             _detail = null;
-            if (_archivedComment == null)
-            {
-                ShowComments(null);
-            }
-
+            ShowComments(null);
             Raise(nameof(Detail));
             Changed?.Invoke();
             return;
