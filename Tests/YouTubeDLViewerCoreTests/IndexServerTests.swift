@@ -47,6 +47,87 @@ final class IndexServerTests: XCTestCase {
         XCTAssertEqual(status.note, "Subjects saved. 1 video is waiting for YouTube tags.")
     }
 
+    /// The one video is still waiting for its tags, so a pass has nothing to send and never calls xAI.
+    func testOnlyResumeOrTheEndOfThePauseStartsGroupingAgain() async throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("ytv-index-\(UUID().uuidString)", isDirectory: true)
+        let archive = root.appendingPathComponent("archive", isDirectory: true)
+        let data = root.appendingPathComponent("data", isDirectory: true)
+        try FileManager.default.createDirectory(at: archive, withIntermediateDirectories: true)
+        try Data("video".utf8).write(to: archive.appendingPathComponent("Talk [dQw4w9WgXcQ].mkv"))
+        defer { try? FileManager.default.removeItem(at: root) }
+        func start() async throws -> (server: IndexServer, client: RemoteIndex, database: String) {
+            let server = try IndexServer(options: IndexServerOptions(
+                dataRoot: data, token: "test-token", xaiKey: "not-a-real-key", archives: [archive.path]
+            ))
+            server.start()
+            await server.groupAll()
+            let base = try XCTUnwrap(URL(string: "http://127.0.0.1:\(server.port)"))
+            let catalog = try await IndexDirectory.catalog(baseURL: base, token: "test-token")
+            let database = try XCTUnwrap(catalog.libraries.first?.database)
+            return (server, RemoteIndex(baseURL: base, token: "test-token", database: database), database)
+        }
+        func finished(_ client: RemoteIndex) async throws -> IndexGroupStatus {
+            var status = try await client.groupingStatus()
+            for _ in 0..<200 where status.running || status.pausedUntil != nil || status.note == nil {
+                try await Task.sleep(for: .milliseconds(25))
+                status = try await client.groupingStatus()
+            }
+            return status
+        }
+
+        let first = try await start()
+        defer { first.server.stop() }
+        _ = try await first.client.startRescan()
+        for _ in 0..<200 where try await first.client.rescanStatus().running {
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        let before = "Subjects saved. 1 video is waiting for YouTube tags."
+        let grouped = try await finished(first.client)
+        XCTAssertEqual(grouped.note, before)
+        let paused = try await first.client.pauseGrouping()
+        XCTAssertFalse(paused.running)
+        let until = try XCTUnwrap(paused.pausedUntil)
+        XCTAssertEqual(until, Date().timeIntervalSince1970 + 7 * 24 * 60 * 60, accuracy: 60)
+        XCTAssertEqual(paused.note, PauseNote.grouping(until: until))
+
+        // Mac apps from before the pause send both of these on their own.
+        let stopped = try await first.client.stopGrouping()
+        XCTAssertEqual(stopped.pausedUntil, until)
+        let started = try await first.client.startGrouping()
+        XCTAssertFalse(started.running)
+        XCTAssertEqual(started.pausedUntil, until)
+
+        let resumed = try await first.client.resumeGrouping()
+        XCTAssertNil(resumed.pausedUntil)
+        let after = try await finished(first.client).note
+        XCTAssertEqual(after, before)
+
+        // An older app's stop is not a pause, because it also comes before each of its rescans.
+        let onlyStopped = try await first.client.stopGrouping()
+        XCTAssertNil(onlyStopped.pausedUntil)
+        _ = try await first.client.pauseGrouping()
+        first.server.stop()
+
+        let second = try await start()
+        let kept = try await second.client.groupingStatus()
+        second.server.stop()
+        XCTAssertEqual(kept.running, false)
+        XCTAssertNotNil(kept.pausedUntil)
+
+        var pauses = WorkPauses()
+        pauses.pause(.grouping, until: Date().addingTimeInterval(2))
+        try pauses.write(to: data.appendingPathComponent("paused-\(first.database).json"))
+        let third = try await start()
+        defer { third.server.stop() }
+        // An older app's stop must not cancel the wake at the end of the pause.
+        let waiting = try await third.client.stopGrouping()
+        XCTAssertNotNil(waiting.pausedUntil)
+        let ended = try await finished(third.client)
+        XCTAssertNil(ended.pausedUntil)
+        XCTAssertEqual(ended.note, before)
+    }
+
     /// Without protection the first write after the player is gone ends the whole test process.
     func testAPlayerThatLeavesEarlyDoesNotStopTheServer() async throws {
         // The shell that starts the tests may have turned the signal off.

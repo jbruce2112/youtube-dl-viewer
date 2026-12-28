@@ -196,7 +196,8 @@ public actor RemoteIndex {
         try await youTube("POST", "youtube/start")
     }
 
-    public func stopYouTube() async throws -> YouTubeStatus {
+    /// Pauses for 7 days. `startYouTube` ends the pause early. An older server stops until it restarts.
+    public func pauseYouTube() async throws -> YouTubeStatus {
         try await youTube("POST", "youtube/stop")
     }
 
@@ -219,6 +220,23 @@ public actor RemoteIndex {
 
     public func stopGrouping() async throws -> IndexGroupStatus {
         try await send("POST", library("group/stop"))
+    }
+
+    /// Pauses for 7 days. Unlike a stop, nothing but the end of the pause or `resumeGrouping` starts it again.
+    public func pauseGrouping() async throws -> IndexGroupStatus {
+        try await changeGroupingPause("group/pause")
+    }
+
+    public func resumeGrouping() async throws -> IndexGroupStatus {
+        try await changeGroupingPause("group/resume")
+    }
+
+    private func changeGroupingPause(_ path: String) async throws -> IndexGroupStatus {
+        do {
+            return try await send("POST", library(path))
+        } catch let error as StoreError where error.message == "That index request is not available." {
+            throw StoreError(message: "This index server is older than the app. Update it to pause grouping.")
+        }
     }
 
     public func groupingStatus() async throws -> IndexGroupStatus {

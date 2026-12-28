@@ -101,12 +101,15 @@ struct CollectionsScreen: View {
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }
-                    Button("Stop Grouping") { model.stopGroupingSubjects() }
+                    Button("Pause") { model.pauseGroupingSubjects() }
                 } else if let note = model.groupingNote {
                     Text(note)
                         .font(.caption)
                         .foregroundStyle(.secondary)
-                    if model.serverKeyConfigured {
+                    if model.groupingPausedUntil != nil {
+                        Button("Resume") { model.resumeGroupingSubjects() }
+                            .disabled(!model.indexConnected || model.isScanning)
+                    } else if model.serverKeyConfigured {
                         Button("Group Subjects") { model.groupSubjectsNow() }
                             .disabled(!model.indexConnected || model.isScanning)
                     }

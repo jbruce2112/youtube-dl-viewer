@@ -157,7 +157,7 @@ final class YouTubeTests: XCTestCase {
         XCTAssertEqual(Set(setup.asked()).count, 8)
     }
 
-    func testAStopEndsTheVisitAndTheOpenVideoGoesFirst() async throws {
+    func testAPauseEndsTheVisitAndTheOpenVideoGoesFirst() async throws {
         let files = (0..<4).map { "Clip \($0) [clip000000\($0)].mkv" }
         let setup = try await start(files, answers: """
             *) if [ ! -e "$0.go" ]; then exec sleep 30; fi; \(Self.video);;
@@ -167,20 +167,60 @@ final class YouTubeTests: XCTestCase {
         let running = try await wait(setup.client) { $0.current != nil && !setup.asked().isEmpty }
         XCTAssertTrue(running.running)
         XCTAssertEqual(running.total, 4)
-        let stopped = try await setup.client.stopYouTube()
-        XCTAssertFalse(stopped.running)
-        XCTAssertEqual(stopped.needsAttention, true)
+        let paused = try await setup.client.pauseYouTube()
+        XCTAssertFalse(paused.running)
+        XCTAssertEqual(paused.needsAttention, true)
+        let until = try XCTUnwrap(paused.pausedUntil)
+        XCTAssertEqual(until, Date().timeIntervalSince1970 + 7 * 24 * 60 * 60, accuracy: 60)
+        XCTAssertEqual(paused.note, PauseNote.youTube(until: until))
         try await rescan(setup.client)
         try await Task.sleep(for: .milliseconds(300))
-        XCTAssertEqual(setup.asked().count, 1, "A rescan does not undo a stop.")
+        XCTAssertEqual(setup.asked().count, 1, "A rescan does not end a pause.")
 
         try Data().write(to: setup.root.appendingPathComponent("yt-dlp.go"))
         let open = try XCTUnwrap(["clip0000000", "clip0000001"].first { $0 != setup.asked()[0] })
         _ = try await setup.client.fetchFirst(youtubeID: open)
-        _ = try await setup.client.startYouTube()
+        let resumed = try await setup.client.startYouTube()
+        XCTAssertNil(resumed.pausedUntil)
         _ = try await wait(setup.client) { !$0.running && $0.completed == 4 }
         XCTAssertEqual(setup.asked().dropFirst().first, open)
         XCTAssertEqual(setup.asked().count, 5)
+    }
+
+    func testAPauseOutlastsARestartAndEndsByItself() async throws {
+        let setup = try await start(["A [aaaaaaaaaaa].mkv"], answers: "*) \(Self.video);;")
+        defer { setup.close() }
+        _ = try await setup.client.pauseYouTube()
+        try await rescan(setup.client)
+        setup.server.stop()
+
+        func restart() async throws -> (server: IndexServer, client: RemoteIndex) {
+            let server = try IndexServer(options: IndexServerOptions(
+                dataRoot: setup.data, token: "test-token", archives: [setup.root.appendingPathComponent("archive").path],
+                youTube: YouTubeTool(executable: setup.root.appendingPathComponent("yt-dlp"), spacing: 0)
+            ))
+            server.start()
+            await server.fetchFromYouTube()
+            let base = try XCTUnwrap(URL(string: "http://127.0.0.1:\(server.port)"))
+            return (server, RemoteIndex(baseURL: base, token: "test-token", database: setup.database))
+        }
+        let second = try await restart()
+        try await Task.sleep(for: .milliseconds(300))
+        let status = try await second.client.youTubeStatus()
+        second.server.stop()
+        XCTAssertNotNil(status.pausedUntil)
+        XCTAssertEqual(setup.asked(), [])
+
+        var pauses = WorkPauses()
+        pauses.pause(.youTube, until: Date().addingTimeInterval(2))
+        try pauses.write(to: setup.data.appendingPathComponent("paused-\(setup.database).json"))
+        let third = try await restart()
+        defer { third.server.stop() }
+        let waiting = try await third.client.youTubeStatus()
+        XCTAssertNotNil(waiting.pausedUntil)
+        let done = try await wait(third.client) { $0.pausedUntil == nil && !$0.running && $0.completed == 1 }
+        XCTAssertEqual(done.note, "Tags, comments, and thumbnails saved.")
+        XCTAssertEqual(setup.asked().count, 1)
     }
 
     func testVisitsKeepTheirDistance() async throws {

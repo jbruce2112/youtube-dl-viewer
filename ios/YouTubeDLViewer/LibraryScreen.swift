@@ -220,7 +220,9 @@ struct LibraryScreen: View {
                     Button("Rescan") { model.rescan() }
                 }
                 if model.groupingRunning {
-                    Button("Stop Grouping") { model.stopGroupingSubjects() }
+                    Button("Pause Grouping") { model.pauseGroupingSubjects() }
+                } else if model.groupingPausedUntil != nil {
+                    Button("Resume Grouping") { model.resumeGroupingSubjects() }
                 } else if model.serverKeyConfigured {
                     Button("Group Subjects") { model.groupSubjectsNow() }
                 }

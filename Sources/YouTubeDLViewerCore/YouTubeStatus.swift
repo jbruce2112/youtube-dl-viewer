@@ -18,6 +18,8 @@ public struct YouTubeStatus: Codable, Equatable, Sendable {
     public var note: String?
     /// False when the note only says that everything went well.
     public var needsAttention = false
+    /// When a pause ends, in seconds since 1970. Nil when fetching is not paused, and from an older server.
+    public var pausedUntil: Double?
     /// The latest videos, oldest first. A visit that only checked that the video is still there is left out.
     public var finished: [Finished] = []
 

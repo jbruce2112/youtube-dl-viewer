@@ -45,6 +45,8 @@ final class LibraryModel {
     var groupingRunning = false
     var groupingNote: JobNote?
     var groupingDetail: String?
+    /// When the server's pause ends. Nil when grouping is not paused.
+    var groupingPausedUntil: Double?
     var frameCompleted = 0
     var frameTotal = 0
     var frameRunning = false
@@ -83,7 +85,6 @@ final class LibraryModel {
     private var changeTimer: Task<Void, Never>?
     private var groupingTask: Task<Void, Never>?
     private var groupingToken = 0
-    private var groupingSuppressed = false
     private var youTubeTask: Task<Void, Never>?
     private var youTubeToken = 0
     private var youTubeWatchWanted = false
@@ -345,6 +346,9 @@ final class LibraryModel {
         if newVideos {
             self.fetchedRevision = info.revision
             startSubjectGrouping()
+        } else if groupingPausedUntil != nil {
+            // The pause may be over, or another device may have ended it.
+            startSubjectGrouping(announce: false)
         }
         // The server may have started on new videos since the last look.
         watchYouTube()
@@ -368,7 +372,7 @@ final class LibraryModel {
     /// `confirmedRemovals` is how many missing videos the user agreed to remove.
     func rescan(confirmedRemovals: Int? = nil) {
         guard store != nil, !isScanning else { return }
-        stopSubjectGrouping(suppress: groupingSuppressed)
+        stopSubjectGrouping()
         scanGeneration += 1
         let generation = scanGeneration
         let session = ScanSession()
@@ -735,8 +739,8 @@ final class LibraryModel {
         changeYouTube { try await $0.startYouTube() }
     }
 
-    func stopFetchingFromYouTube() {
-        changeYouTube { try await $0.stopYouTube() }
+    func pauseFetchingFromYouTube() {
+        changeYouTube { try await $0.pauseYouTube() }
     }
 
     private func changeYouTube(_ change: @escaping @Sendable (RemoteIndex) async throws -> YouTubeStatus) {
@@ -794,13 +798,32 @@ final class LibraryModel {
     }
 
     func groupSubjectsNow() {
-        groupingSuppressed = false
         startSubjectGrouping()
     }
 
-    func stopGroupingSubjects() {
-        stopSubjectGrouping(suppress: true)
-        groupingNote = .attention("Grouping stopped. Subjects already saved stay on the index server.")
+    func pauseGroupingSubjects() {
+        changeGroupingPause { try await $0.pauseGrouping() }
+    }
+
+    func resumeGroupingSubjects() {
+        changeGroupingPause { try await $0.resumeGrouping() }
+    }
+
+    private func changeGroupingPause(_ change: @escaping @Sendable (RemoteIndex) async throws -> IndexGroupStatus) {
+        guard let store else { return }
+        stopGroupingWatch()
+        let token = groupingToken
+        Task {
+            do {
+                let status = try await change(store)
+                guard token == groupingToken else { return }
+                showGrouping(status)
+            } catch {
+                guard token == groupingToken else { return }
+                errorMessage = error.localizedDescription
+            }
+            startSubjectGrouping(announce: false)
+        }
     }
 
     private func refreshCollections() async {
@@ -1023,19 +1046,39 @@ final class LibraryModel {
     }
 
     private func startSubjectGrouping(announce: Bool = true) {
-        guard !groupingSuppressed, groupingTask == nil, !isScanning, store != nil else { return }
+        guard groupingTask == nil, !isScanning, store != nil else { return }
         let token = groupingToken
         groupingTask = Task { await self.watchGrouping(token: token, announce: announce) }
     }
 
-    private func stopSubjectGrouping(suppress: Bool) {
-        if suppress { groupingSuppressed = true }
+    /// The server starts grouping again after the rescan or the new connection that this makes way for.
+    private func stopSubjectGrouping() {
+        stopGroupingWatch()
+        let store = store
+        Task { try? await store?.stopGrouping() }
+    }
+
+    private func stopGroupingWatch() {
         groupingToken += 1
         groupingTask?.cancel()
         groupingTask = nil
         groupingRunning = false
-        let store = store
-        Task { try? await store?.stopGrouping() }
+    }
+
+    private func showGrouping(_ status: IndexGroupStatus) {
+        groupingRunning = status.running
+        groupingCompleted = status.assigned
+        groupingTotal = status.total
+        groupingPausedUntil = status.pausedUntil
+        if let until = status.pausedUntil {
+            groupingNote = .attention(PauseNote.grouping(until: until))
+        } else {
+            groupingNote = status.note.map {
+                JobNote(text: $0, needsAttention: !SubjectGrouping.isSettled(note: $0))
+            }
+        }
+        groupingDetail = status.detail
+        serverKeyConfigured = status.keyConfigured
     }
 
     private func watchGrouping(token: Int, announce: Bool) async {
@@ -1054,14 +1097,7 @@ final class LibraryModel {
             while !Task.isCancelled && token == groupingToken {
                 let status = try await store.groupingStatus()
                 guard token == groupingToken else { return }
-                groupingRunning = status.running
-                groupingCompleted = status.assigned
-                groupingTotal = status.total
-                groupingNote = status.note.map {
-                    JobNote(text: $0, needsAttention: !SubjectGrouping.isSettled(note: $0))
-                }
-                groupingDetail = status.detail
-                serverKeyConfigured = status.keyConfigured
+                showGrouping(status)
                 if status.assigned != lastAssigned {
                     lastAssigned = status.assigned
                     try? await reloadSubjectCollections()
@@ -1116,8 +1152,7 @@ final class LibraryModel {
         reconnectTask?.cancel()
         reconnectTask = nil
         await flushStartupSave()
-        groupingSuppressed = false
-        stopSubjectGrouping(suppress: false)
+        stopSubjectGrouping()
         stopFrameWatch()
         stopYouTubeWatch()
         libraryToken += 1
@@ -1128,6 +1163,7 @@ final class LibraryModel {
         detailCommentsFetched = false
         groupingNote = nil
         groupingDetail = nil
+        groupingPausedUntil = nil
         groupingCompleted = 0
         groupingTotal = 0
         serverKeyConfigured = false

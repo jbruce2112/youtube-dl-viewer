@@ -41,7 +41,7 @@ struct BottomChrome: View {
                 .font(.caption)
                 .lineLimit(1)
             Spacer(minLength: 8)
-            Button("Stop") { model.stopGroupingSubjects() }
+            Button("Pause") { model.pauseGroupingSubjects() }
                 .font(.caption.weight(.semibold))
         }
         .padding(.horizontal, 16)

@@ -512,6 +512,7 @@ private actor IndexService {
     private var scheduleTask: Task<Void, Never>?
     private var groups: [String: GroupJob] = [:]
     private var wakes: [String: Task<Void, Never>] = [:]
+    private var pauses: [String: WorkPauses] = [:]
     private var tickets: [String: MediaTicket] = [:]
     private var frameTasks: [String: Task<Void, Never>] = [:]
     private var frameRequests: Set<String> = []
@@ -529,8 +530,6 @@ private actor IndexService {
     private let youTubeTool: YouTubeTool?
     /// What the apps are told about each library.
     private var youTube: [String: YouTubeStatus] = [:]
-    /// Libraries whose downloads someone stopped. A restart of the server starts them again.
-    private var youTubeStopped: Set<String> = []
     /// The video someone has just opened, which goes first.
     private var youTubePriority: [String: String] = [:]
     private var youTubeTask: Task<Void, Never>?
@@ -541,7 +540,7 @@ private actor IndexService {
     private var youTubeLastCheck = Date.distantPast
     private var youTubeToolUpdate = Date.distantPast
     /// One address asks for every library, so they all wait together.
-    private var youTubePausedUntil: Date?
+    private var youTubeWaitsUntil: Date?
     private var youTubeUnanswered = UnansweredRun()
     /// Videos in the current run that have to be asked about again tomorrow.
     private var youTubePostponed: [String: Int] = [:]
@@ -729,7 +728,7 @@ private actor IndexService {
         case ("POST", "youtube", ["start"]):
             return await catching { try self.startYouTube(database) }
         case ("POST", "youtube", ["stop"]):
-            return await catching { try self.stopYouTube(database) }
+            return await catching { try self.pauseYouTube(database) }
         case ("POST", "youtube", ["first"]):
             return await catching { try self.putFirst(database, body: body) }
         // Mac apps from before the server asked YouTube itself still look for work here. An empty list keeps
@@ -768,7 +767,12 @@ private actor IndexService {
         case ("POST", "group", []):
             return await startGrouping(database)
         case ("POST", "group", ["stop"]):
+            // Mac apps also send this before a rescan, so it can't be the pause.
             return await stopGrouping(database)
+        case ("POST", "group", ["pause"]):
+            return await pauseGrouping(database)
+        case ("POST", "group", ["resume"]):
+            return await resumeGrouping(database)
         case ("GET", "group", []):
             return await groupStatus(database)
         case ("POST", "rescan", []):
@@ -1162,13 +1166,40 @@ private actor IndexService {
         }
     }
 
+    // MARK: Pauses
+
+    private func pauseURL(_ database: String) -> URL {
+        dataRoot.appendingPathComponent("paused-\(database).json")
+    }
+
+    private func currentPauses(_ database: String) -> WorkPauses {
+        if let known = pauses[database] { return known }
+        let saved = WorkPauses.load(from: pauseURL(database))
+        pauses[database] = saved
+        return saved
+    }
+
+    /// Nil when the work is not paused.
+    private func pauseEnd(_ work: WorkPauses.Work, _ database: String) -> Date? {
+        currentPauses(database).end(of: work)
+    }
+
+    /// Throws when the change can't be saved, because a restart would then undo it.
+    private func changePauses(_ database: String, _ change: (inout WorkPauses) -> Void) throws {
+        var changed = currentPauses(database)
+        change(&changed)
+        guard changed != currentPauses(database) else { return }
+        try changed.write(to: pauseURL(database))
+        pauses[database] = changed
+    }
+
     // MARK: YouTube
 
-    /// Call this after anything that can leave something to ask YouTube. Does nothing during a pause.
+    /// Call this after anything that can leave something to ask YouTube. Does nothing while YouTube is not answering.
     func beginYouTube() {
         guard let tool = youTubeTool else { return }
-        if let until = youTubePausedUntil, until > Date() { return }
-        youTubePausedUntil = nil
+        if let until = youTubeWaitsUntil, until > Date() { return }
+        youTubeWaitsUntil = nil
         youTubeRequested = true
         guard youTubeTask == nil else { return }
         youTubeWake?.cancel()
@@ -1176,13 +1207,13 @@ private actor IndexService {
     }
 
     /// One video at a time for the whole server. The list is read again before each one, because a rescan,
-    /// a stop, or a video someone opened can change it.
+    /// a pause, or a video someone opened can change it.
     private func runYouTube(_ tool: YouTubeTool) async {
         for database in youTube.keys { youTube[database]?.completed = 0 }
         youTubePostponed = [:]
         while !Task.isCancelled, youTubeRequested {
             youTubeRequested = false
-            while !Task.isCancelled, youTubePausedUntil == nil, let next = await nextYouTubeJob() {
+            while !Task.isCancelled, youTubeWaitsUntil == nil, let next = await nextYouTubeJob() {
                 let rest = tool.spacing - Date().timeIntervalSince(youTubeLastVisit)
                 if rest > 0, rest <= tool.spacing {
                     try? await Task.sleep(for: .seconds(rest))
@@ -1208,14 +1239,14 @@ private actor IndexService {
         guard let catalog = try? AppDataStore.loadCatalog(root: dataRoot) else { return nil }
         let databases = catalog.libraries.map(\.database).filter {
             // A rescan can remove or rename the video that is being asked about. It starts this again when it ends.
-            !youTubeStopped.contains($0) && scans[$0]?.running != true
+            pauseEnd(.youTube, $0) == nil && scans[$0]?.running != true
         }
         var next: (database: String, job: YouTubeJob)?
         for database in databases {
             guard let store = try? libraryStore(database) else { continue }
             var retries = youTubeRetries(database)
             guard let work = try? await store.youTubeJobs(retries: retries),
-                  !youTubeStopped.contains(database) else { continue }
+                  pauseEnd(.youTube, database) == nil else { continue }
             if !work.settled.isEmpty {
                 for key in work.settled { retries.clear(key) }
                 retries.write(to: youTubeRetryURL(database))
@@ -1250,7 +1281,7 @@ private actor IndexService {
     }
 
     private func visitYouTube(_ job: YouTubeJob, database: String, tool: YouTubeTool) async {
-        guard !youTubeStopped.contains(database) else { return }
+        guard pauseEnd(.youTube, database) == nil else { return }
         let visit = YouTubeVisit()
         youTubeVisit = (database, visit)
         if !job.isCheck { youTube[database]?.current = job.youtubeID }
@@ -1259,7 +1290,7 @@ private actor IndexService {
         youTube[database]?.current = nil
         youTubeLastVisit = Date()
         if job.isCheck { youTubeLastCheck = Date() }
-        // The server is closing, or someone stopped the downloads.
+        // The server is closing, or someone paused the downloads.
         if Task.isCancelled || visit.wasStopped { return }
 
         let isAnswered = answer.result != .none && !answer.blocked
@@ -1282,7 +1313,7 @@ private actor IndexService {
         }
         if youTubeUnanswered.shouldStop {
             youTubeUnanswered = UnansweredRun()
-            youTubePausedUntil = Date().addingTimeInterval(60 * 60)
+            youTubeWaitsUntil = Date().addingTimeInterval(60 * 60)
         }
     }
 
@@ -1366,10 +1397,11 @@ private actor IndexService {
         guard var status = youTube[database] else { return }
         status.current = nil
         status.running = false
-        if youTubeStopped.contains(database) {
-            status.note = "Fetching from YouTube stopped. Everything already saved stays on the index server."
-            status.needsAttention = true
-        } else if youTubePausedUntil != nil {
+        if pauseEnd(.youTube, database) != nil {
+            // `youTubeStatus` says so for as long as the pause lasts.
+            status.note = nil
+            status.needsAttention = false
+        } else if youTubeWaitsUntil != nil {
             status.note = "YouTube stopped answering. The server tries again in an hour."
             status.needsAttention = true
         } else if status.completed > 0 {
@@ -1384,20 +1416,27 @@ private actor IndexService {
         youTube[database] = status
     }
 
-    /// Wakes for the end of a pause, a video that is due again, or the next check.
+    /// Wakes when YouTube may answer again, a video is due again, a check is due, or a pause ends.
     private func scheduleYouTubeWake() async {
         youTubeWake?.cancel()
-        var wake = youTubePausedUntil
+        var wake = youTubeWaitsUntil
+        var resume: Date?
         if wake == nil, let catalog = try? AppDataStore.loadCatalog(root: dataRoot) {
-            for entry in catalog.libraries where !youTubeStopped.contains(entry.database) {
+            for entry in catalog.libraries {
+                if let end = pauseEnd(.youTube, entry.database) {
+                    resume = min(resume ?? end, end)
+                    continue
+                }
                 let retry = youTubeRetries(entry.database).waitSeconds().map { Date().addingTimeInterval($0) }
                 let check = await nextCheck(entry.database)?.at
                 wake = ([wake, retry, check] as [Date?]).compactMap { $0 }.min()
             }
         }
-        guard let wake, youTubeTask == nil else { return }
-        // At least a minute, so a wake that finds nothing to do can't repeat without a rest.
-        let wait = max(wake.timeIntervalSinceNow, 60)
+        guard youTubeTask == nil else { return }
+        // At least a minute, so a wake that finds nothing to do can't repeat without a rest. A pause ends only once.
+        let waits = [wake.map { max($0.timeIntervalSinceNow, 60) }, resume.map { max($0.timeIntervalSinceNow, 1) }]
+        guard let wait = waits.compactMap({ $0 }).min() else { return }
+        youTubeWake?.cancel()
         youTubeWake = Task {
             try? await Task.sleep(for: .seconds(wait))
             guard !Task.isCancelled else { return }
@@ -1411,26 +1450,33 @@ private actor IndexService {
         if youTubeTool == nil {
             status.note = "Install yt-dlp on the index server to fetch tags, comments, and thumbnails from YouTube."
             status.needsAttention = true
+        } else if let end = pauseEnd(.youTube, database)?.timeIntervalSince1970 {
+            status.running = false
+            status.pausedUntil = end
+            status.note = PauseNote.youTube(until: end)
+            status.needsAttention = true
         }
         return status
     }
 
-    /// Starts again after a stop, and does not wait for the end of a pause.
+    /// Ends a pause early, and does not wait until YouTube may answer again.
     private func startYouTube(_ database: String) throws -> YouTubeStatus {
         _ = try libraryStore(database)
-        youTubeStopped.remove(database)
-        youTubePausedUntil = nil
+        try changePauses(database) { $0.resume(.youTube) }
+        youTubeWaitsUntil = nil
         youTube[database]?.note = nil
         beginYouTube()
         return try youTubeStatus(database)
     }
 
-    private func stopYouTube(_ database: String) throws -> YouTubeStatus {
+    private func pauseYouTube(_ database: String) throws -> YouTubeStatus {
         _ = try libraryStore(database)
-        youTubeStopped.insert(database)
+        try changePauses(database) { $0.pause(.youTube) }
         if youTubeVisit?.database == database { youTubeVisit?.visit.stop() }
         youTube[database, default: YouTubeStatus()].running = false
         finishYouTubeRun(database)
+        // A run that is still going does this when it ends.
+        if youTubeTask == nil { Task { await self.scheduleYouTubeWake() } }
         return try youTubeStatus(database)
     }
 
@@ -1683,7 +1729,33 @@ private actor IndexService {
         job.detail = nil
         groups[database] = job
         wakes[database]?.cancel()
+        // The end of a pause still needs its wake.
+        if pauseEnd(.grouping, database) != nil { beginGrouping(database) }
         return await groupStatus(database)
+    }
+
+    private func pauseGrouping(_ database: String) async -> IndexHTTPResult {
+        do {
+            _ = try libraryStore(database)
+            try changePauses(database) { $0.pause(.grouping) }
+        } catch {
+            return .failure(error.localizedDescription, status: 400)
+        }
+        _ = await stopGrouping(database)
+        // Takes the place of the note about the stop, which would be old news once the pause is over.
+        groups[database]?.note = nil
+        beginGrouping(database)
+        return await groupStatus(database)
+    }
+
+    private func resumeGrouping(_ database: String) async -> IndexHTTPResult {
+        do {
+            _ = try libraryStore(database)
+            try changePauses(database) { $0.resume(.grouping) }
+        } catch {
+            return .failure(error.localizedDescription, status: 400)
+        }
+        return await startGrouping(database)
     }
 
     private func groupStatus(_ database: String) async -> IndexHTTPResult {
@@ -1691,13 +1763,15 @@ private actor IndexService {
             let store = try libraryStore(database)
             let progress = try await store.subjectProgress()
             let job = groups[database]
+            let pause = xaiKey == nil ? nil : pauseEnd(.grouping, database)?.timeIntervalSince1970
             return .json(IndexGroupStatus(
                 running: job?.running ?? false,
                 assigned: progress.assigned,
                 total: progress.total,
-                note: job?.note,
+                note: pause.map(PauseNote.grouping) ?? job?.note,
                 detail: job?.detail,
-                keyConfigured: xaiKey != nil
+                keyConfigured: xaiKey != nil,
+                pausedUntil: pause
             ))
         } catch let error as StoreError {
             return .failure(error.message, status: 404)
@@ -1706,6 +1780,7 @@ private actor IndexService {
         }
     }
 
+    /// Does nothing during a pause, except to make sure that grouping starts when it ends.
     private func beginGrouping(_ database: String) {
         if groups[database]?.running == true { return }
         if xaiKey == nil {
@@ -1716,6 +1791,10 @@ private actor IndexService {
                 note: "Add an xAI API key on the index server to group videos by subject.",
                 detail: nil
             )
+            return
+        }
+        if let end = pauseEnd(.grouping, database) {
+            wakeGrouping(database, after: max(end.timeIntervalSinceNow, 1))
             return
         }
         let token = (groups[database]?.token ?? 0) + 1
@@ -1881,9 +1960,13 @@ private actor IndexService {
     private func scheduleGroupingWake(database: String, retries: BackgroundRetryList) {
         wakes[database]?.cancel()
         guard let wait = retries.waitSeconds(), wait > 0 else { return }
-        let nanoseconds = UInt64(wait * 1_000_000_000)
+        wakeGrouping(database, after: wait)
+    }
+
+    private func wakeGrouping(_ database: String, after wait: TimeInterval) {
+        wakes[database]?.cancel()
         wakes[database] = Task {
-            try? await Task.sleep(nanoseconds: nanoseconds)
+            try? await Task.sleep(for: .seconds(wait))
             guard !Task.isCancelled else { return }
             self.beginGrouping(database)
         }

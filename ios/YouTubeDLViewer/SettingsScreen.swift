@@ -67,7 +67,10 @@ struct SettingsScreen: View {
                         .foregroundStyle(.secondary)
                 }
                 if model.groupingRunning {
-                    Button("Stop Grouping") { model.stopGroupingSubjects() }
+                    Button("Pause") { model.pauseGroupingSubjects() }
+                } else if model.groupingPausedUntil != nil {
+                    Button("Resume") { model.resumeGroupingSubjects() }
+                        .disabled(!model.indexConnected || model.isScanning)
                 } else if model.serverKeyConfigured {
                     Button("Group Subjects") { model.groupSubjectsNow() }
                         .disabled(!model.indexConnected || model.isScanning)

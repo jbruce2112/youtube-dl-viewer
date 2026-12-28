@@ -233,6 +233,8 @@ public struct IndexGroupStatus: Codable, Sendable, Equatable {
     public var note: String?
     public var detail: String?
     public var keyConfigured: Bool
+    /// When the pause ends, in seconds since 1970. Nil when grouping is not paused, and from an older server.
+    public var pausedUntil: Double?
 
     public init(
         running: Bool,
@@ -240,7 +242,8 @@ public struct IndexGroupStatus: Codable, Sendable, Equatable {
         total: Int,
         note: String?,
         detail: String?,
-        keyConfigured: Bool
+        keyConfigured: Bool,
+        pausedUntil: Double? = nil
     ) {
         self.running = running
         self.assigned = assigned
@@ -248,6 +251,7 @@ public struct IndexGroupStatus: Codable, Sendable, Equatable {
         self.note = note
         self.detail = detail
         self.keyConfigured = keyConfigured
+        self.pausedUntil = pausedUntil
     }
 }
 

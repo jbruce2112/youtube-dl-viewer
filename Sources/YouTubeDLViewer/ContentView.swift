@@ -800,9 +800,11 @@ struct SidebarFetchFooter: View {
                 id: "youtube",
                 progress: model.youTube.running
                     ? .init(label: "Server asking YouTube", completed: model.youTube.completed, total: model.youTube.total) : nil,
-                note: model.youTube.note.map { JobNote(text: $0, needsAttention: model.youTube.needsAttention) },
-                stop: .init(title: "Stop Fetch") { model.stopFetchingFromYouTube() },
-                start: .init(title: "Fetch from YouTube", isEnabled: canStart) { model.fetchFromYouTubeNow() }
+                note: youTubeNote,
+                pause: .init(title: "Pause") { model.pauseFetchingFromYouTube() },
+                start: .init(
+                    title: model.youTube.pausedUntil == nil ? "Fetch from YouTube" : "Resume", isEnabled: canStart
+                ) { model.fetchFromYouTubeNow() }
             ),
             SidebarJob(
                 id: "frames",
@@ -817,15 +819,22 @@ struct SidebarFetchFooter: View {
                 ? .init(label: "Grouping subjects", completed: model.groupingCompleted, total: model.groupingTotal) : nil,
             detail: model.groupingDetail,
             note: model.groupingNote,
-            stop: .init(title: "Stop Grouping") { model.stopGroupingSubjects() }
+            pause: .init(title: "Pause") { model.pauseGroupingSubjects() }
         )
-        if model.serverKeyConfigured {
+        if model.groupingPausedUntil != nil {
+            grouping.start = .init(title: "Resume", isEnabled: canStart) { model.resumeGroupingSubjects() }
+        } else if model.serverKeyConfigured {
             grouping.start = .init(title: "Group Subjects", isEnabled: canStart) { model.groupSubjectsNow() }
         } else if grouping.note == nil, model.folderURL != nil {
             grouping.note = .attention("Add an xAI API key on the index server to group videos by subject.")
         }
         jobs.append(grouping)
         return jobs.filter { $0.progress != nil || $0.note != nil }
+    }
+
+    private var youTubeNote: JobNote? {
+        if let until = model.youTube.pausedUntil { return .attention(PauseNote.youTube(until: until)) }
+        return model.youTube.note.map { JobNote(text: $0, needsAttention: model.youTube.needsAttention) }
     }
 }
 
@@ -848,7 +857,7 @@ private struct SidebarJob: Identifiable {
     /// Shown under the progress while the job runs.
     var detail: String?
     var note: JobNote?
-    var stop: Action?
+    var pause: Action?
     var start: Action?
 
     var isFinished: Bool { progress == nil && note?.needsAttention == false }
@@ -862,7 +871,7 @@ private struct SidebarJobRow: View {
             ProgressView(value: Double(progress.completed), total: Double(max(progress.total, 1)))
             caption("\(progress.label) · \(progress.completed) of \(progress.total)")
             if let detail = job.detail { caption(detail) }
-            if let stop = job.stop { button(stop) }
+            if let pause = job.pause { button(pause) }
         } else if let note = job.note {
             caption(note.text)
             if let start = job.start { button(start) }

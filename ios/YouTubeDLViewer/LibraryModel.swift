@@ -87,6 +87,8 @@ final class LibraryModel {
     var groupingRunning = false
     var groupingNote: String?
     var groupingDetail: String?
+    /// When the server's pause ends. Nil when grouping is not paused.
+    var groupingPausedUntil: Double?
     var showSettings = false
     var showCollections = false
     var showLibraryStatus = false
@@ -723,11 +725,39 @@ final class LibraryModel {
         watchSubjectGrouping(start: true)
     }
 
-    func stopGroupingSubjects() {
+    func pauseGroupingSubjects() {
+        changeGroupingPause { try await $0.pauseGrouping() }
+    }
+
+    func resumeGroupingSubjects() {
+        changeGroupingPause { try await $0.resumeGrouping() }
+    }
+
+    private func changeGroupingPause(_ change: @escaping @Sendable (RemoteIndex) async throws -> IndexGroupStatus) {
+        guard let store else { return }
         stopWatchingGrouping()
-        groupingNote = "Grouping stopped. Subjects already saved stay on the index server."
-        let store = store
-        Task { try? await store?.stopGrouping() }
+        let token = groupingToken
+        Task {
+            do {
+                let status = try await change(store)
+                guard token == groupingToken else { return }
+                showGrouping(status)
+            } catch {
+                guard token == groupingToken else { return }
+                errorMessage = error.localizedDescription
+            }
+            watchSubjectGrouping()
+        }
+    }
+
+    private func showGrouping(_ status: IndexGroupStatus) {
+        groupingRunning = status.running
+        groupingCompleted = status.assigned
+        groupingTotal = status.total
+        groupingPausedUntil = status.pausedUntil
+        groupingNote = status.pausedUntil.map(PauseNote.grouping) ?? status.note
+        groupingDetail = status.detail
+        serverKeyConfigured = status.keyConfigured
     }
 
     /// The server was away when the app connected, so this asks until it is back.
@@ -956,6 +986,7 @@ final class LibraryModel {
         }
         groupingNote = nil
         groupingDetail = nil
+        groupingPausedUntil = nil
         groupingCompleted = 0
         groupingTotal = 0
         statusBanner = nil
@@ -1180,12 +1211,7 @@ final class LibraryModel {
             while !Task.isCancelled && token == groupingToken {
                 let status = try await store.groupingStatus()
                 guard token == groupingToken else { return }
-                groupingRunning = status.running
-                groupingCompleted = status.assigned
-                groupingTotal = status.total
-                groupingNote = status.note
-                groupingDetail = status.detail
-                serverKeyConfigured = status.keyConfigured
+                showGrouping(status)
                 if let lastAssigned, status.assigned != lastAssigned {
                     try? await reloadSubjectCollections()
                     if collectionTag != nil { scheduleReload() }
