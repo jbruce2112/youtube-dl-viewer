@@ -269,7 +269,7 @@ def use(player, ear, stub):
             good(f"{number}: {title(video)} resumes", video)
             resumed = player.clock()
             check(f"{number}: {title(video)} goes on where it was", quarter - 2 <= resumed <= quarter + 45, f"{quarter} to {resumed}")
-            slide(player, 0.965)
+            slide(player, 1)  # To the very end.
             ended = wait(lambda: stub.library.videos[video]["watchStatus"] == "watched" and player.pause("Play"), 40)
             check(f"{number}: {title(video)} plays to the end", ended is not None, f"{player.clock()}")
             time.sleep(2)
