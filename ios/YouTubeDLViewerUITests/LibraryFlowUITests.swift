@@ -115,6 +115,11 @@ final class LibraryFlowUITests: XCTestCase {
         app.buttons["Settings"].firstMatch.tap()
         XCTAssertTrue(app.buttons["Save Index Server"].waitForExistence(timeout: 3), app.debugDescription)
         attach(app, name: "07-settings")
+        // The version is the last row, and the form only makes the rows that are near the screen.
+        app.swipeUp()
+        let version = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'Version'")).firstMatch
+        XCTAssertTrue(version.waitForExistence(timeout: 3), app.debugDescription)
+        attach(app, name: "07b-settings-version")
         app.buttons["Done"].tap()
     }
 

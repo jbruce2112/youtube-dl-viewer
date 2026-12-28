@@ -6,6 +6,10 @@ struct SettingsScreen: View {
     @State private var serverURLDraft = ""
     @State private var serverTokenDraft = ""
 
+    private var appVersion: String? {
+        Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String
+    }
+
     var body: some View {
         Form {
             Section {
@@ -72,6 +76,12 @@ struct SettingsScreen: View {
                 Text("Subjects")
             } footer: {
                 Text("Grouping runs on the index server, and so does fetching tags and comments from YouTube.")
+            }
+
+            if let appVersion {
+                Section {
+                    LabeledContent("Version", value: appVersion)
+                }
             }
         }
         .navigationTitle("Settings")
