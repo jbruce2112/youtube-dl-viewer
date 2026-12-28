@@ -13,6 +13,7 @@ public sealed class LibraryStatusWindow : Window
 {
     private readonly LibrarySession _session;
     private readonly Action<long> _showVideo;
+    private readonly Action _reviewDuplicates;
     private readonly StackPanel _body = new() { Spacing = 20, Padding = new Thickness(20) };
     private readonly HashSet<string> _expanded = [];
     private readonly DispatcherTimer _timer = new();
@@ -22,10 +23,11 @@ public sealed class LibraryStatusWindow : Window
     private int _loading;
     private bool _closed;
 
-    public LibraryStatusWindow(LibrarySession session, Action<long> showVideo)
+    public LibraryStatusWindow(LibrarySession session, Action<long> showVideo, Action reviewDuplicates)
     {
         _session = session;
         _showVideo = showVideo;
+        _reviewDuplicates = reviewDuplicates;
         Title = "Library Status";
         SystemBackdrop = new MicaBackdrop();
         Content = new ScrollViewer { Content = _body, HorizontalScrollMode = ScrollMode.Disabled };
@@ -298,6 +300,10 @@ public sealed class LibraryStatusWindow : Window
             .Append(new Line($"{Format.Bytes(group.ExtraBytes)} without the largest copy", null))).ToList();
         section.Children.Add(List("copies", "Extra copies of the same video: " + Format.Decimal(stats.DuplicateFiles)
             + (stats.DuplicateFiles > 0 ? $" ({Format.Bytes(stats.DuplicateBytes)})" : ""), copies));
+        var review = new HyperlinkButton { Content = "Review Duplicates" };
+        ToolTipService.SetToolTip(review, "Compare copies and list the files to delete");
+        review.Click += (_, _) => _reviewDuplicates();
+        section.Children.Add(review);
         section.Children.Add(List("gone", "No longer on YouTube: " + Format.Decimal(stats.Gone.Count), Lines(stats.Gone)));
         section.Children.Add(Caption(
             $"YouTube has answered for {Format.Decimal(stats.AvailabilityChecked)} of {Format.Decimal(stats.WithYouTubeID)}. "

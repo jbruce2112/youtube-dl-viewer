@@ -10,27 +10,6 @@ public sealed partial class LibrarySession
     private bool _snapshotUnsaved;
     private Task _snapshotWrite = Task.CompletedTask;
 
-    public void ShowArchivedComments(string youtubeId)
-    {
-        if (_archived.FirstOrDefault(item => item.Id == youtubeId) is not { } entry)
-        {
-            return;
-        }
-
-        _archivedComment = entry;
-        Selection.Clear();
-        _detail = null;
-        ShowComments(null);
-        MarkSelection();
-        Raise(nameof(ArchivedComment));
-        Changed?.Invoke();
-        var generation = ++_detailGeneration;
-        if (_store is { } store)
-        {
-            Attempt(() => LoadComments(store, entry.Id, generation));
-        }
-    }
-
     /// <param name="chosen">Someone just entered this server or folder, so a failure goes back to that form.</param>
     private async Task Connect(string url, string token, string? database, string? video, bool chosen)
     {
@@ -142,8 +121,6 @@ public sealed partial class LibrarySession
             _databasePath = key;
             _collectionTag = null;
             _listedRevision = null;
-            _archivedComment = null;
-            _archived.Clear();
             _unsavedWatch.Clear();
             _soundOnly = [];
             Collections = [];
@@ -215,12 +192,6 @@ public sealed partial class LibrarySession
             await CaptureSnapshot();
         }
 
-        if (library != _library)
-        {
-            return;
-        }
-
-        await LoadArchivedComments();
         if (library != _library)
         {
             return;
@@ -368,30 +339,6 @@ public sealed partial class LibrarySession
         _snapshotWrite.Wait(limit);
     }
 
-    private async Task LoadArchivedComments()
-    {
-        if (_store is not { } store)
-        {
-            return;
-        }
-
-        var library = _library;
-        var listed = await store.ArchivedComments();
-        if (library != _library)
-        {
-            return;
-        }
-
-        _archived.Clear();
-        _archived.AddRange(listed);
-        if (_archivedComment is { } open && _archived.All(item => item.Id != open.Id))
-        {
-            DismissArchivedComments();
-        }
-
-        Changed?.Invoke();
-    }
-
     private async Task LoadComments(RemoteIndex store, string? youtubeId, int generation)
     {
         var id = youtubeId?.Trim() ?? "";
@@ -408,15 +355,6 @@ public sealed partial class LibrarySession
     {
         DetailComments = comments?.Take(30).ToList() ?? [];
         DetailCommentsFetched = comments != null;
-    }
-
-    private void DismissArchivedComments()
-    {
-        if (_archivedComment != null)
-        {
-            _archivedComment = null;
-            ShowComments(null);
-        }
     }
 
     /// <summary>Follows grouping on the server, which can already be running. Only a start from here reports a failure.</summary>

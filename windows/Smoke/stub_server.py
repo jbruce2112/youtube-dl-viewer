@@ -34,6 +34,19 @@ class Library:
         self.videos[2].update(watchStatus="inProgress", watchPosition=30)
         self.stamps = {"watch": 0, "favorite": 0, "view": 0}
         self.missing = 0  # Videos that a rescan finds missing and keeps.
+        # Files that hold the same video. The first is the one to keep.
+        self.copies = [
+            self.copy(2, "Bravo", "bravo.webm", 3840, 2160, "vp9", "opus"),
+            self.copy(3, "Bravo", "bravo.mp4", 1280, 720, "h264", "aac"),
+        ]
+        # Two uploads with the same sound, and whether the user said that they are different videos.
+        self.uploads = [
+            self.copy(4, "Filler 004", "alpha.mp4", 1280, 720, "h264", "aac"),
+            self.copy(5, "Filler 005", "alpha.mp4", 1280, 720, "h264", "aac"),
+        ]
+        self.dismissed = False
+        self.comparing = 2
+        self.archive_folder = None
         self.delay = 0
         self.log = []
 
@@ -46,6 +59,39 @@ class Library:
             # The third one is sound only, so it has no thumbnail.
             "thumbnailPath": None if video_id == 3 else f"/archive/{title}/{Path(file).stem}.jpg",
         }
+
+    @staticmethod
+    def copy(video_id, title, file, width, height, video, audio):
+        return {
+            "id": video_id, "path": f"/archive/{title}/{file}", "title": title, "channel": "Smoke test", "youtubeID": "smoke",
+            "duration": 60, "fileSize": width * 1000, "fileMTime": 1, "readable": True, "videoCodec": video, "audioCodec": audio,
+            "width": width, "height": height, "hasInfoJSON": True, "hasThumbnail": True, "watchStatus": "unwatched",
+            "watchPosition": 0, "isFavorite": False, "isMarked": False,
+        }
+
+    def duplicates(self):
+        same = {"kind": "sameVideo", "copies": self.copies, "suggestionReason": "Higher resolution",
+                "noneStays": all(copy["isMarked"] for copy in self.copies)}
+        likely = {"kind": "likely", "copies": self.uploads, "suggestionReason": "Uploaded earlier", "noneStays": False}
+        report = {"groups": [same], "dismissed": []}
+        if self.dismissed:
+            report["dismissed"].append(likely | {"dismissed": True})
+        else:
+            report["groups"].append(likely | {"match": "soundOnly", "caution": "The sound is the same and the picture is different."})
+        # One video is compared each time this is asked for.
+        if self.comparing:
+            report["comparing"] = self.comparing
+            self.comparing -= 1
+        return report
+
+    def duplicate_files(self):
+        paths = [(self.archive_folder or "") + copy["path"].removeprefix("/archive") for copy in self.copies if copy["isMarked"]]
+        listed = {
+            "serverFolder": "/archive", "videos": len(paths), "files": len(paths), "bytes": 1280000,
+            "paths": "".join(f"{path}\n" for path in paths), "commands": "".join(f"rm -v -- '{path}'\n" for path in paths),
+            "losing": [], "skipped": [],
+        }
+        return listed | ({"archiveFolder": self.archive_folder} if self.archive_folder else {})
 
     def info(self):
         videos = self.videos.values()
@@ -158,7 +204,7 @@ def handler(main, other):
                 "collections": [{"tag": "woodworking", "name": "Woodworking", "count": 2}],
                 "thumbnails/frames": {"running": False, "completed": 0, "total": 0, "made": 0, "failed": 0, "ready": [],
                                       "newest": 0, "soundOnly": [3]},
-                "stats": library.stats(), "comments": {"fetched": False, "comments": []}, "comments/archived": [],
+                "stats": library.stats(), "comments": {"fetched": False, "comments": []},
                 "tags/refresh": {"ok": True},
                 "group": {"running": False, "assigned": 0, "total": 0, "keyConfigured": False},
             }
@@ -168,6 +214,19 @@ def handler(main, other):
                 return self.reply({"rows": library.listed(query)})
             if path == "rescan" and self.command == "POST":
                 return self.reply(library.rescan(json.loads(body)))
+            if path == "duplicates/marks":
+                asked = json.loads(body)
+                for copy in library.copies:
+                    if copy["id"] in asked["ids"]:
+                        copy["isMarked"] = asked["marked"]
+            if path == "duplicates/folder":
+                library.archive_folder = json.loads(body)["folder"] or None
+            if path == "duplicates/different":
+                library.dismissed = json.loads(body)["dismissed"]
+            if path in ("duplicates", "duplicates/marks", "duplicates/different"):
+                return self.reply(library.duplicates())
+            if path in ("duplicates/files", "duplicates/folder"):
+                return self.reply(library.duplicate_files())
             if path in fixed:
                 return self.reply(fixed[path])
             match = re.fullmatch(r"videos/(\d+)(?:/(\w+))?", path)

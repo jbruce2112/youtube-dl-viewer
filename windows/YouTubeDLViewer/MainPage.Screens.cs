@@ -52,11 +52,7 @@ public sealed partial class MainPage
 
         if (_status == null)
         {
-            _status = new LibraryStatusWindow(_session, id =>
-            {
-                _session.ShowVideo(id);
-                App.Window?.Activate();
-            });
+            _status = new LibraryStatusWindow(_session, ShowInLibrary, ShowDuplicates);
             _status.Closed += (_, _) => _status = null;
         }
 

@@ -131,6 +131,7 @@ def use(app, window, handle, stub):
     shot("2-details")
 
     screens(app, window, stub, text, said, press)
+    review_duplicates(app, window, stub)
 
     started = time.time()
     press(text("Bravo"), double=True)
@@ -173,11 +174,77 @@ def use(app, window, handle, stub):
     before = len(stub.asked("PUT", "/videos/1/watch"))
     check("positions are saved again when the server is back",
           bool(wait(lambda: len(stub.asked("PUT", "/videos/1/watch")) > before, 30)))
-    time.sleep(2)  # A position less than a second after the one just saved is not sent again.
+    # The app has to close with its other window open.
+    next(e for e in window.descendants(control_type="Button") if e.window_text() == "Review duplicates").invoke()
+    check("the duplicates window opens again", wait(lambda: any(
+        w.window_text() == "Duplicates" for w in Desktop(backend="uia").windows(process=app.pid))) is not None)
+    # The app does not save again within a second of the last save, and it saves every 5 seconds.
+    saved = len(stub.asked("PUT", "/videos/1/watch"))
+    wait(lambda: len(stub.asked("PUT", "/videos/1/watch")) > saved, 10)
+    time.sleep(2)
     started = time.time()
     window.close()
     check("the app closes", wait(lambda: app.poll() is not None, 15) is not None, f"after {time.time() - started:.1f} s")
     check("closing saves the last position", bool(stub.asked("PUT", "/videos/1/watch", started)))
+
+
+def review_duplicates(app, window, stub):
+    def find(kind, part, parent=None):
+        return next((e for e in (parent or review).descendants(control_type=kind) if part in e.window_text() and e.is_visible()), None)
+
+    find("Button", "Review duplicates", window).invoke()
+    review = wait(lambda: next((w for w in Desktop(backend="uia").windows(process=app.pid) if w.window_text() == "Duplicates"), None))
+    if not check("the duplicates window opens", review is not None):
+        return
+    check("the copies are compared", wait(lambda: find("Text", "2160p (3840")) is not None and find("Text", "H.264") is not None)
+    check("the server's comparison is followed", wait(lambda: find("Text", " left")) is not None
+          and wait(lambda: find("Text", "Filler 004") is not None and find("Text", " left") is None) is not None)
+
+    wait(lambda: find("Text", "Filler 004")).click_input()
+    wait(lambda: find("Button", "Not Duplicates").is_enabled())
+    shot("2a-same-sound")
+    find("Button", "Not Duplicates").invoke()
+    check("a wrong match moves to its own section", wait(lambda: find("Text", "Not duplicates (1)")) is not None
+          and find("Text", "Same sound, different picture") is None)
+    asked = stub.asked("PUT", "/duplicates/different")
+    check("the server remembers it", bool(asked)
+          and json.loads(asked[0]["body"]) == {"ids": [4, 5], "others": [4, 5], "dismissed": True})
+    find("Text", "Filler 004").click_input()
+    check("it can't be marked there", wait(lambda: find("Button", "Compare Them Again")) is not None
+          and find("CheckBox", "Delete this copy") is None)
+    shot("2b-not-duplicates")
+    find("Button", "Compare Them Again").invoke()
+    check("it can be compared again", wait(lambda: find("Text", "Same sound, different picture (1)")) is not None)
+
+    wait(lambda: find("Button", "Mark Suggested (1)").is_enabled())
+    find("Button", "Mark Suggested (1)").invoke()
+    check("the extra copy is marked", wait(lambda: find("Text", "1 marked · ")) is not None)
+    marks = stub.asked("PUT", "/duplicates/marks")
+    check("only the extra copy is marked", bool(marks) and json.loads(marks[0]["body"]) == {"ids": [3], "marked": True})
+    time.sleep(1)
+    shot("2c-duplicates")
+
+    wait(lambda: find("Button", "List Files to Delete").is_enabled())
+    find("Button", "List Files to Delete").invoke()
+    check("the files are listed", wait(lambda: find("Text", "bravo.mp4")) is not None)
+    check("nothing can be copied before the folder is set", not find("Button", "Copy rm Commands").is_enabled())
+    find("Edit", "").set_edit_text("/srv/videos")
+    wait(lambda: find("Button", "Save Folder").is_enabled())
+    find("Button", "Save Folder").invoke()
+    check("the paths are ready to copy", wait(lambda: find("Button", "Copy rm Commands").is_enabled()) is not None)
+    find("Button", "Copy rm Commands").invoke()
+    check("the commands are copied", wait(lambda: find("Text", "Commands copied")) is not None)
+    copied = subprocess.run(["powershell", "-NoProfile", "-Command", "Get-Clipboard -Raw"], capture_output=True, text=True).stdout
+    check("the clipboard has the commands", copied.strip() == "rm -v -- '/srv/videos/Bravo/bravo.mp4'", ascii(copied))
+    shot("2d-files-to-delete")
+    find("Button", "Done").invoke()
+    wait(lambda: find("Button", "Copy rm Commands") is None)
+
+    find("Hyperlink", "Show in Library").invoke()
+    check("a copy is shown in the library", wait(lambda: stub.asked("GET", r"/videos/2$")) is not None)
+    review.close()
+    check("only the duplicates window closes", wait(lambda: not any(
+        w.window_text() == "Duplicates" for w in Desktop(backend="uia").windows(process=app.pid))) and app.poll() is None)
 
 
 def screens(app, window, stub, text, said, press):
@@ -214,6 +281,13 @@ def screens(app, window, stub, text, said, press):
             if check("a list opens", line is not None):
                 press(line)
                 check("a line shows its video", bool(wait(lambda: stub.asked("GET", "/videos/7$", started))))
+        review = next((e for e in status.descendants() if e.window_text() == "Review Duplicates"), None)
+        if check("Library Status offers the duplicates", review is not None):
+            review.invoke()
+            windows = lambda: [w for w in Desktop(backend="uia").windows(process=app.pid) if w.window_text() == "Duplicates"]
+            if check("they open from there", bool(wait(windows))):
+                time.sleep(1)
+                windows()[0].close()
         status.close()
 
     window.set_focus()

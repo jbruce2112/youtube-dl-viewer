@@ -53,13 +53,6 @@ public sealed partial class LibrarySession
     /// <summary>Null when no library is open.</summary>
     public async Task<LibraryStats?> Stats() => _store is { } store ? await store.Stats() : null;
 
-    /// <summary>Selects one video. Filters are cleared so the list can show it.</summary>
-    public void ShowVideo(long id)
-    {
-        ShowEntireLibrary();
-        SelectOnly(id);
-    }
-
     /// <summary>Asks again while the server is still reading files. A server too old to say leaves the film icon.</summary>
     private async Task LoadSoundOnly()
     {

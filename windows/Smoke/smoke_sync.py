@@ -59,7 +59,7 @@ def use(app, window, stub):
           wait(lambda: said("connects again when the server is back"), 40) is not None and element("Bravo", "Text") is not None)
     shot("7-offline")
     stub.start()
-    check("it connects when the server is back", bool(wait(lambda: stub.asked("GET", "/comments/archived"), 40)))
+    check("it connects when the server is back", bool(wait(lambda: stub.asked("GET", "/group$"), 40)))
     check("the message goes away", bool(wait(lambda: said("connects again when the server is back") is None)))
     time.sleep(2)
 
