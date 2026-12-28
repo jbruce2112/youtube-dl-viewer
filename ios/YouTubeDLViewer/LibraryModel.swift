@@ -35,6 +35,8 @@ enum LibraryPresentation {
     case scanning
     case noMatches
     case filteredEmpty
+    /// The saved list can't answer this one, and the server is away.
+    case serverAway
     case noVideos
     case videos
 }
@@ -50,6 +52,8 @@ final class LibraryModel {
     private(set) var isChoosing = false
     private var chosenIDs: Set<Int64> = []
     var detail: VideoDetail?
+    /// Why the open video's details could not be read.
+    private(set) var detailProblem: String?
     var searchText = ""
     var searchScope: SearchScope
     var watchFilter: WatchFilter
@@ -77,6 +81,8 @@ final class LibraryModel {
     var indexTokenIsSet = false
     var indexReady = false
     var indexConnected = false
+    /// True once the server did not answer, until it does.
+    private(set) var isOffline = false
     var serverKeyConfigured = false
     var collections: [VideoCollection] = []
     var collectionTag: String?
@@ -94,6 +100,7 @@ final class LibraryModel {
     var showLibraryStatus = false
     var playerExpanded = false
     var playingVideoID: Int64?
+    private(set) var playingTitle: String?
     var didStart = false
     private var playGeneration = 0
 
@@ -107,6 +114,11 @@ final class LibraryModel {
     private var reloadWanted = false
     private var reloadTask: Task<Void, Never>?
     private var lastNoted: [Int64: WatchProgress] = [:]
+    /// Videos that were marked by hand while they were in the player. The player leaves the mark alone until the video
+    /// is played again. The value is whether the video was already in its last seconds.
+    private var heldMarks: [Int64: Bool] = [:]
+    /// The whole list as the server last sent it, so the startup snapshot does not have to download it again.
+    private var lastFullList: (revision: IndexRevision, rows: [VideoListRow])?
     private var startupDatabasePath: String?
     private var startupSnapshot: StartupSnapshot?
     private var groupingTask: Task<Void, Never>?
@@ -224,6 +236,7 @@ final class LibraryModel {
     var presentation: LibraryPresentation {
         if !rows.isEmpty { return .videos }
         if isScanning { return .scanning }
+        if collectionTag != nil && isOffline { return .serverAway }
         if !searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return .noMatches }
         if (collectionTag != nil || watchFilter != .all || favoritesOnly || recentOnly) && libraryCount > 0 { return .filteredEmpty }
         return .noVideos
@@ -433,6 +446,7 @@ final class LibraryModel {
         guard let store else { return }
         detailGeneration += 1
         let generation = detailGeneration
+        detailProblem = nil
         do {
             let loaded = try await store.detail(id: id)
             guard generation == detailGeneration else { return }
@@ -441,7 +455,12 @@ final class LibraryModel {
             if loaded == nil, selectedID == id { selectedID = nil }
         } catch {
             guard generation == detailGeneration else { return }
-            errorMessage = error.localizedDescription
+            if detail?.id == id {
+                errorMessage = error.localizedDescription
+            } else {
+                // The video's own screen has nothing else to show.
+                detailProblem = error.localizedDescription
+            }
         }
     }
 
@@ -452,11 +471,15 @@ final class LibraryModel {
     }
 
     private func playNow(id: Int64, fromStart: Bool, generation: Int) async {
-        guard let path = rows.first(where: { $0.id == id })?.path ?? (detail?.id == id ? detail?.path : nil) else { return }
+        let row = rows.first { $0.id == id }
+        let opened = detail?.id == id ? detail : nil
+        guard let path = row?.path ?? opened?.path else { return }
         let resume = resumeTime(for: id, fromStart: fromStart)
         do {
             guard try await stream(id: id, path: path, resume: resume, generation: generation) else { return }
+            heldMarks[id] = nil
             playingVideoID = id
+            playingTitle = row?.title ?? opened?.title
             playerExpanded = false
             noteViewed(id)
         } catch {
@@ -539,6 +562,7 @@ final class LibraryModel {
         playGeneration += 1
         player.stop()
         playingVideoID = nil
+        playingTitle = nil
         playerExpanded = false
     }
 
@@ -603,11 +627,19 @@ final class LibraryModel {
 
     func mark(ids: Set<Int64>, watched: Bool) {
         let progress = watched ? WatchRules.markWatched() : WatchRules.markUnwatched()
+        if let playing = playingVideoID, ids.contains(playing), !player.hasEnded {
+            heldMarks[playing] = player.currentSample()?.1.status == .watched
+        }
         Task {
             await apply(.watch(progress), to: ids) { store in
-                for id in ids {
-                    try await store.setWatch(videoID: id, progress: progress)
-                    self.lastNoted[id] = progress
+                do {
+                    for id in ids {
+                        try await store.setWatch(videoID: id, progress: progress)
+                        self.lastNoted[id] = progress
+                    }
+                } catch {
+                    for id in ids { self.heldMarks[id] = nil }
+                    throw error
                 }
             }
         }
@@ -842,6 +874,7 @@ final class LibraryModel {
             serverKeyConfigured = info.keyConfigured
             statusBanner = nil
             indexConnected = true
+            isOffline = false
             indexReady = true
         } catch {
             guard attempt == libraryToken else { return }
@@ -879,6 +912,7 @@ final class LibraryModel {
     private func showOffline(base: URL, database: String?, error: Error) {
         store = nil
         indexConnected = false
+        isOffline = true
         waitForServer()
         if let database, showSnapshot(base: base, database: database) {
             indexReady = true
@@ -966,12 +1000,17 @@ final class LibraryModel {
         player.tearDown()
         playingVideoID = nil
         playerExpanded = false
+        playingTitle = nil
         lastNoted = [:]
+        heldMarks = [:]
+        lastFullList = nil
+        detailProblem = nil
         detailGeneration += 1
         listedRevision = nil
         shownRevision = nil
         missingVideos = nil
         if !keepingPlace {
+            isOffline = false
             rows = []
             stopChoosing()
             selectedID = nil
@@ -1064,9 +1103,16 @@ final class LibraryModel {
         let recent = recentOnly
         guard let store else {
             rows = []
-            // Filters still work on the saved list while the server is away. Search needs the server.
+            // Filters still work on the saved list while the server is away, and so does a search of what a row shows.
             if let startupSnapshot {
                 applyStartupSnapshot(startupSnapshot)
+                if collection == nil, SearchQuery.matchExpression(for: query, scope: scope) != nil {
+                    rows = (startupSnapshot.displayedRows(
+                        watch: watch, favoritesOnly: favorites, recentOnly: recent, searching: false, collection: nil
+                    ) ?? []).filter { SearchQuery.savedRow($0, matches: query, scope: scope) }
+                    listedRevision = startupSnapshot.revision
+                    applySort()
+                }
                 return
             }
             libraryCount = 0
@@ -1087,6 +1133,10 @@ final class LibraryModel {
                 recentOnly: recent
             )
             guard token == libraryToken else { return }
+            if SearchQuery.matchExpression(for: query, scope: scope) == nil, watch == .all, collection == nil,
+               !favorites, !recent {
+                lastFullList = (info.revision, listed)
+            }
             guard query == searchText, scope == searchScope, watch == watchFilter,
                   collection == collectionTag, favorites == favoritesOnly, recent == recentOnly else {
                 reloadWanted = true
@@ -1142,8 +1192,9 @@ final class LibraryModel {
     }
 
     private func notePlayback(videoID: Int64, progress: WatchProgress) async {
-        guard let store else { return }
-        if let previous = lastNoted[videoID],
+        guard let store, !isHeld(videoID, progress) else { return }
+        let previous = lastNoted[videoID]
+        if let previous,
            previous.status == progress.status,
            abs(previous.position - progress.position) < 5 {
             return
@@ -1153,6 +1204,8 @@ final class LibraryModel {
         } catch {
             return
         }
+        // Marked by hand while this was on its way.
+        guard !isHeld(videoID, progress) else { return }
         lastNoted[videoID] = progress
         patchStartupWatch(videoID: videoID, progress: progress)
         if let index = rows.firstIndex(where: { $0.id == videoID }) {
@@ -1163,7 +1216,8 @@ final class LibraryModel {
             } else {
                 rows.remove(at: index)
             }
-        } else if matchesFilter(progress.status) {
+        } else if matchesFilter(progress.status), !(previous.map { matchesFilter($0.status) } ?? (watchFilter == .all)) {
+            // It belongs in this filter from now on. Otherwise a search or a collection leaves it out, and still would.
             scheduleReload()
         }
         if var current = detail, current.id == videoID {
@@ -1171,6 +1225,12 @@ final class LibraryModel {
             current.watchPosition = progress.position
             detail = current
         }
+    }
+
+    /// Playing on to the end still counts as watched, unless the mark was made in the last seconds.
+    private func isHeld(_ id: Int64, _ progress: WatchProgress) -> Bool {
+        guard let wasEnding = heldMarks[id] else { return false }
+        return wasEnding || progress.status != .watched
     }
 
     private func matchesFilter(_ status: WatchStatus) -> Bool {
@@ -1277,7 +1337,13 @@ final class LibraryModel {
         do {
             // Asked first, so a change that arrives during the read makes this list old, not wrongly current.
             let info = try await store.info()
-            let listed = try await store.list(matching: "", scope: .all)
+            let listed: [VideoListRow]
+            if let full = lastFullList, !info.revision.hasOtherList(than: full.revision),
+               info.revision.newestThumbnailFetch == full.revision.newestThumbnailFetch {
+                listed = full.rows
+            } else {
+                listed = try await store.list(matching: "", scope: .all)
+            }
             guard library == libraryToken else { return }
             let snapshot = StartupSnapshot(
                 revision: info.revision,

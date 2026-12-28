@@ -43,6 +43,9 @@ final class LibraryPlayer {
     private var generation = 0
     private var pendingResume: TimeInterval?
     private var resumeDeadline = Date.distantFuture
+    /// Where the skips so far lead, until the player gets there.
+    private var skipTarget: TimeInterval?
+    private var skipTask: Task<Void, Never>?
     private var markedEnded = false
     private var reportedFailure = false
     /// The last place that was playing. The player's own clock can go back to zero once it stops.
@@ -57,6 +60,7 @@ final class LibraryPlayer {
     private var loop: Task<Void, Never>?
 
     var isActive: Bool { videoID != nil }
+    var hasEnded: Bool { player.didReachEnd }
     var floating: FloatingPicture { stage.floating }
 
     init() {
@@ -67,13 +71,16 @@ final class LibraryPlayer {
     }
 
     /// Where the clock and slider are. A stream that broke off keeps its place, although the player itself reads zero.
-    var shownPosition: TimeInterval { interrupted ? lastPosition : Self.seconds(player.currentTime) }
+    var shownPosition: TimeInterval {
+        interrupted ? lastPosition : skipTarget ?? Self.seconds(player.currentTime)
+    }
     var shownLength: TimeInterval? { interrupted ? lastLength : player.duration.map(Self.seconds) }
 
     func play(videoID: Int64, url: URL, path: String, resume: TimeInterval?) {
         capturePosition()
         loop?.cancel()
         loop = nil
+        forgetSkips()
         generation += 1
         self.videoID = videoID
         self.path = path
@@ -147,6 +154,7 @@ final class LibraryPlayer {
     func tearDown() {
         loop?.cancel()
         loop = nil
+        forgetSkips()
         generation += 1
         floating.stop()
         player.stop()
@@ -195,7 +203,8 @@ final class LibraryPlayer {
     }
 
     func togglePaused() {
-        if interrupted, let videoID {
+        // A video that broke off or did not open needs a new address.
+        if interrupted || reportedFailure, let videoID {
             onContinue?(videoID, lastPosition)
             return
         }
@@ -204,6 +213,7 @@ final class LibraryPlayer {
 
     func seek(to seconds: TimeInterval) {
         guard seconds.isFinite, seconds >= 0 else { return }
+        forgetSkips()
         if interrupted, let videoID {
             onContinue?(videoID, seconds)
             return
@@ -220,14 +230,44 @@ final class LibraryPlayer {
 
     func skip(by seconds: TimeInterval) {
         guard seconds.isFinite, seconds != 0 else { return }
-        let position = interrupted || pendingResume != nil ? lastPosition : Self.seconds(player.currentTime)
-        guard position.isFinite else { return }
-        var target = position + seconds
+        let waiting = interrupted || pendingResume != nil
+        var target = (waiting ? lastPosition : shownPosition) + seconds
         if target < 0 { target = 0 }
         if let length = player.duration.map(Self.seconds), length.isFinite, length > 0 {
             target = min(target, length)
         }
-        seek(to: target)
+        if waiting {
+            seek(to: target)
+            return
+        }
+        skipTarget = target
+        if skipTask == nil { skipTask = Task { [weak self] in await self?.goToSkipTarget() } }
+    }
+
+    /// Sends one seek at a time. The player's clock doesn't show a seek that is still on its way, and the player can drop
+    /// one that waits behind another, so quick skips are added up here instead.
+    private func goToSkipTarget() async {
+        var timeouts = 0
+        while let target = skipTarget, !Task.isCancelled {
+            let outcome = try? await player.requestSeek(to: .seconds(target)).outcome
+            guard !Task.isCancelled else { return }
+            if skipTarget != target {
+                timeouts = 0
+                continue
+            }
+            if outcome == .timedOut, timeouts < 2 {
+                timeouts += 1
+                continue
+            }
+            skipTarget = nil
+        }
+        if !Task.isCancelled { skipTask = nil }
+    }
+
+    private func forgetSkips() {
+        skipTask?.cancel()
+        skipTask = nil
+        skipTarget = nil
     }
 
     private func startLoop() {
@@ -289,7 +329,8 @@ final class LibraryPlayer {
                 if let length = player.duration.map(Self.seconds) { lastLength = length }
             }
         }
-        if player.state == .error, !reportedFailure {
+        // The error state can come and go between two looks. A video that never started keeps its reason.
+        if player.state == .error || (player.failure != nil && !hasPlayed), !reportedFailure {
             if lastPosition >= WatchRules.minimumProgress, lastLength != nil {
                 reportedFailure = true
                 await noteInterruption(videoID)
@@ -324,6 +365,7 @@ final class LibraryPlayer {
     /// Playing it again needs a new address, because a restarted server does not know the old one.
     private func noteInterruption(_ videoID: Int64) async {
         interrupted = true
+        forgetSkips()
         isPreparing = false
         pendingResume = nil
         playbackError = "Playback stopped before the end. Press Play to continue from here."
