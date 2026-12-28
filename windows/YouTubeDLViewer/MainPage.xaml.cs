@@ -873,6 +873,16 @@ public sealed partial class MainPage : Page
 
     private void GridLayout_Click(object sender, RoutedEventArgs e) => ShowLayout(grid: true);
 
+    /// <summary>Cards share the width, and each is high enough for its picture and three lines of text.</summary>
+    private void GridScroller_SizeChanged(object sender, SizeChangedEventArgs e)
+    {
+        var width = GridScroller.ActualWidth - GridScroller.Padding.Left - GridScroller.Padding.Right;
+        var gap = GridLayout.MinColumnSpacing;
+        var columns = Math.Clamp(Math.Floor((width + gap) / (GridLayout.MinItemWidth + gap)), 1, GridLayout.MaximumRowsOrColumns);
+        var picture = (width - gap * (columns - 1)) / columns - 20;
+        GridLayout.MinItemHeight = Math.Ceiling(Math.Max(0, picture) * 9 / 16) + 84;
+    }
+
     private void ShowLayout(bool grid)
     {
         _session.IsGrid = grid;
