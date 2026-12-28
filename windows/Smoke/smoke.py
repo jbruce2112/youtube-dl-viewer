@@ -11,6 +11,7 @@ import sys
 import time
 from pathlib import Path
 
+import win32api
 from PIL import ImageGrab
 from pywinauto import Desktop, keyboard, mouse
 
@@ -163,6 +164,27 @@ def use(app, window, handle, stub):
     saved = wait(lambda: stub.asked("PUT", "/videos/1/watch", started), 40)
     check("another video plays from the start", bool(saved) and json.loads(saved[0]["body"])["position"] < 15)
     shot("4-playing-mp4")
+
+    def player(name):
+        return wait(lambda: next((e for w in Desktop(backend="uia").windows(process=app.pid)
+                                  for e in w.descendants(control_type="Button") if e.window_text() == name), None))
+
+    def area(e):
+        r = e.rectangle()
+        return r.left, r.top, r.right, r.bottom
+
+    place = area(window)
+    slot = area(player("Full screen"))
+    press(player("Full screen"))
+    leave = player("Leave full screen")
+    time.sleep(2)
+    width, height = win32api.GetSystemMetrics(0), win32api.GetSystemMetrics(1)
+    check("a video fills the whole screen", area(window) == (0, 0, width, height) and area(leave)[3] > height - 60, str((area(window), area(leave))))
+    shot("4-full-screen")
+    press(leave)
+    wait(lambda: area(window) == place)
+    time.sleep(1)
+    check("the window comes back as it was", area(window) == place and area(player("Full screen")) == slot, str((area(window), place)))
 
     stub.library.delay = 4
     box = next(e for e in window.descendants(control_type="Edit") if e.is_visible())
