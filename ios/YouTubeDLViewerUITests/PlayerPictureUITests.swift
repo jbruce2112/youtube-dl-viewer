@@ -74,8 +74,7 @@ final class PlayerPictureUITests: XCTestCase {
             expectPicture(.detail, app, "\(title), back from the mini player")
             app.buttons["Full screen"].tap()
             expectPicture(.fullScreen, app, "\(title), full screen")
-            showControls(app)
-            app.buttons["Leave full screen"].tap()
+            app.tapFullScreenControl("Leave full screen", until: app.buttons["Full screen"])
             expectPicture(.detail, app, "\(title), after full screen")
             app.buttons["Close the player"].tap()
             goBack(app)
@@ -99,16 +98,15 @@ final class PlayerPictureUITests: XCTestCase {
             expectPicture(.fullScreen, app, "\(name), without controls")
             attach("fullscreen-\(name)-video-only")
 
-            showControls(app)
+            // A tap brings them back. Paused, they stay until a tap beside them.
+            app.tapFullScreenControl("Pause", until: app.buttons["Play"])
             XCTAssertTrue(slider.exists, name)
+            XCTAssertTrue(app.buttons["Leave full screen"].exists, name)
             attach("fullscreen-\(name)-controls")
-
-            // Paused, they stay until a tap beside them.
-            app.buttons["Pause"].tap()
             XCTAssertFalse(app.buttons["Show controls"].waitForExistence(timeout: 5), "The controls hid while paused, \(name)")
             tapBesideControls(app)
             XCTAssertTrue(app.buttons["Show controls"].waitForExistence(timeout: 3), "A tap did not hide the controls, \(name)")
-            showControls(app)
+            app.buttons["Show controls"].tap()
             app.buttons["Play"].tap()
         }
         XCTAssertTrue(app.buttons["Show controls"].waitForExistence(timeout: 10))
@@ -119,8 +117,7 @@ final class PlayerPictureUITests: XCTestCase {
             let pixels = try XCTUnwrap(Self.pixels(XCUIScreen.main.screenshot().image, area))
             XCTAssertGreaterThan(pixels.filter { $0 > 60 }.count, pixels.count / 5, "The video does not reach the \(edge).")
         }
-        showControls(app)
-        app.buttons["Leave full screen"].tap()
+        app.tapFullScreenControl("Leave full screen", until: app.buttons["Full screen"])
         XCUIDevice.shared.orientation = .portrait
         expectPicture(.detail, app, "after full screen")
     }
@@ -171,15 +168,6 @@ final class PlayerPictureUITests: XCTestCase {
     private func goBack(_ app: XCUIApplication) {
         app.navigationBars.buttons["BackButton"].tap()
         XCTAssertTrue(app.buttons["favorites-filter"].waitForExistence(timeout: 4))
-    }
-
-    /// Waits for the controls to hide first, so that they don't hide between a look at them and a tap.
-    @MainActor
-    private func showControls(_ app: XCUIApplication) {
-        let show = app.buttons["Show controls"]
-        XCTAssertTrue(show.waitForExistence(timeout: 10), app.debugDescription)
-        show.tap()
-        XCTAssertTrue(app.buttons["Leave full screen"].waitForExistence(timeout: 3))
     }
 
     @MainActor

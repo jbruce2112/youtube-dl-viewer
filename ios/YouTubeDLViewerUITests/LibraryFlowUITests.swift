@@ -72,12 +72,10 @@ final class LibraryFlowUITests: XCTestCase {
 
         if app.buttons["Full screen"].waitForExistence(timeout: 2) {
             app.buttons["Full screen"].tap()
-            XCTAssertTrue(app.buttons["Leave full screen"].waitForExistence(timeout: 3))
             attach(app, name: "04-fullscreen")
             // The controls hide by themselves. A tap brings them back.
             XCTAssertTrue(app.buttons["Show controls"].waitForExistence(timeout: 10), app.debugDescription)
-            app.buttons["Show controls"].tap()
-            app.buttons["Leave full screen"].tap()
+            app.tapFullScreenControl("Leave full screen", until: app.buttons["Full screen"])
         }
 
         let back = app.navigationBars.buttons["BackButton"]
