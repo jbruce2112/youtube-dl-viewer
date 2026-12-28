@@ -421,7 +421,9 @@ private struct PlayerResizeHandle: View {
             }
         }
         .gesture(
-            DragGesture(minimumDistance: 2)
+            // The handle moves with the height it sets. Measured against itself, each step
+            // cancels the last one and the video jumps between two heights.
+            DragGesture(minimumDistance: 2, coordinateSpace: .global)
                 .onChanged { value in
                     if dragOrigin == nil {
                         dragOrigin = displayed
