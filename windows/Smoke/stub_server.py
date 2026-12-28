@@ -33,6 +33,7 @@ class Library:
             self.videos[index] = self.video(index, f"Filler {index:03}", "alpha.mp4", now - 1000 * index)
         self.videos[2].update(watchStatus="inProgress", watchPosition=30)
         self.stamps = {"watch": 0, "favorite": 0, "view": 0}
+        self.scan_ends = 0  # When the rescan that is running is done.
         self.missing = 0  # Videos that a rescan finds missing and keeps.
         # Files that hold the same video. The first is the one to keep.
         self.copies = [
@@ -122,8 +123,15 @@ class Library:
         return {"running": False, "summary": summary | {"withheld": kept}, "error": f"{kept} videos are missing."}
 
     def listed(self, query):
-        text = query.get("q", [""])[0].lower()
-        return [v for v in self.videos.values() if text in v["title"].lower()]
+        text, scope, watch = (query.get(name, [""])[0] for name in ("q", "scope", "watch"))
+        fields = {"filename": ("filename",), "metadata": ("title", "channel")}.get(scope, ("filename", "title", "channel"))
+        states = {"unfinished": ("unwatched", "inProgress"), "inProgress": ("inProgress",), "watched": ("watched",)}.get(watch)
+        return [v for v in self.videos.values()
+                if any(text.lower() in v[field].lower() for field in fields)
+                and (states is None or v["watchStatus"] in states)
+                and ("favorites" not in query or v["isFavorite"])
+                and ("recent" not in query or v["viewedSort"] > 0)
+                and ("collection" not in query or v["id"] <= 2)]
 
     def stats(self):
         count = len(self.videos)
@@ -225,6 +233,15 @@ def handler(main, other):
                 paused = library.youtube_paused
                 return self.reply({"running": not paused, "completed": 3, "total": 9, "needsAttention": False, "finished": []}
                                   | ({"pausedUntil": paused} if paused else {}))
+            if path in ("rescan", "rescan/stop") and (path == "rescan/stop" or time.time() < library.scan_ends):
+                if path == "rescan/stop":
+                    library.scan_ends = 0
+                left = max(0, library.scan_ends - time.time())
+                return self.reply({"running": left > 0, "progress": {
+                    "seenEntries": 900, "videosFound": int(300 - left), "updated": 0, "unchanged": 0,
+                    "currentFile": "alpha.mp4", "wroteRows": False}})
+            if path == "rescan" and self.command == "GET":
+                return self.reply(library.rescan({}))
             if path == "rescan" and self.command == "POST":
                 return self.reply(library.rescan(json.loads(body)))
             if path == "duplicates/marks":
@@ -246,7 +263,9 @@ def handler(main, other):
             if not match:
                 return self.reply({"error": "No such request."}, 404)
             video_id, action = int(match[1]), match[2]
-            video = library.videos[video_id]
+            video = library.videos.get(video_id)
+            if video is None:
+                return self.reply({"error": "That video is not in the index."}, 404)
             if action is None:
                 return self.reply(library.detail(video_id))
             if action == "thumbnail" and video["thumbnailPath"] is None:

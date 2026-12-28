@@ -12,6 +12,9 @@ import time
 from pathlib import Path
 
 import win32api
+import win32con
+import win32gui
+import win32process
 from PIL import ImageGrab
 from pywinauto import Desktop, keyboard, mouse
 
@@ -44,6 +47,26 @@ def wait(condition, seconds=20):
             pass
         time.sleep(0.2)
     return None
+
+
+def point(x, y):
+    """Moves the mouse as a hand does. Placing the pointer is not enough for the app to see a drag."""
+    size = win32api.GetSystemMetrics(0), win32api.GetSystemMetrics(1)
+    win32api.mouse_event(win32con.MOUSEEVENTF_MOVE | win32con.MOUSEEVENTF_ABSOLUTE,
+                         *(int((value + 0.5) * 65536 / length) for value, length in zip((x, y), size)))
+    time.sleep(0.05)
+
+
+def player_windows(pid):
+    """The handles of the player's own window, while it shows. It has no other name than this."""
+    found = []
+
+    def look(handle, _):
+        if (win32gui.IsWindowVisible(handle) and win32process.GetWindowThreadProcessId(handle)[1] == pid
+                and win32gui.GetWindowText(handle) == "Picture in Picture"):
+            found.append(handle)
+    win32gui.EnumWindows(look, None)
+    return found
 
 
 def longest_freeze(handle, seconds):
@@ -174,7 +197,7 @@ def use(app, window, handle, stub):
         return r.left, r.top, r.right, r.bottom
 
     def player_area():
-        return next(area(w) for w in Desktop(backend="uia").windows(process=app.pid) if w.window_text() == "Picture in Picture")
+        return win32gui.GetWindowRect(player_windows(app.pid)[0])
 
     place, slot = area(window), player_area()
     width, height = win32api.GetSystemMetrics(0), win32api.GetSystemMetrics(1)
@@ -194,6 +217,9 @@ def use(app, window, handle, stub):
     press(leave)
     wait(lambda: player_area() == slot)
     check("the player comes back to its place", area(window) == place and player_area() == slot, str((player_area(), slot)))
+    # The video is a minute long, and it has to play until the app closes.
+    for _ in range(6):
+        press(player("Back 10 seconds"))
 
     stub.library.delay = 4
     box = next(e for e in window.descendants(control_type="Edit") if e.is_visible())
@@ -388,8 +414,9 @@ def screens(app, window, stub, text, said, press):
     press(next(e for e in window.descendants(control_type="Button") if e.window_text() == "List"))
 
     def library(name, quiet=False):
-        menu = next(e for e in window.descendants() if e.window_text() == "Library" and e.is_visible())
-        press(menu)
+        # The toolbar is on its way back for a moment after a switch.
+        press(wait(lambda: next((e for e in window.descendants(control_type="Button")
+                                 if e.window_text() == "Library" and e.is_visible()), None)))
         item = wait(lambda: next((e for w in Desktop(backend="uia").windows(process=app.pid)
                                   for e in w.descendants(control_type="MenuItem") if e.window_text() == name), None))
         time.sleep(0.3)  # The menu is still sliding open.

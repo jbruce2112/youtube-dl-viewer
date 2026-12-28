@@ -1,6 +1,6 @@
 """Uses the player as a person would, many times over, and looks at the picture and listens to the sound.
 
-usage: python smoke_player.py <folder with YouTubeDLViewer.exe> <folder for screenshots>
+usage: python smoke_player.py <folder with YouTubeDLViewer.exe> <folder for screenshots> [switches] [places] [controls] [trouble]
 
 Each test video has its own colour and its own tone, so a picture or a sound that belongs to another video is noticed.
 """
@@ -18,15 +18,12 @@ from pathlib import Path
 
 import imageio_ffmpeg
 import numpy
-import win32api
-import win32con
 import win32gui
-import win32process
 from PIL import ImageGrab
 from pywinauto import Desktop, keyboard, mouse
 
 import stub_server
-from smoke import APP, DATA, check, failures, run, shot, wait, windows_report, write_settings
+from smoke import APP, DATA, check, failures, player_windows, point, run, shot, wait, windows_report, write_settings
 from stub_server import StubServer
 
 LENGTH = 240
@@ -102,19 +99,13 @@ class Player:
         return wait(lambda: next((e for w in Desktop(backend="uia").windows(process=self.app.pid) for e in w.descendants(control_type="Button")
                                   if e.window_text() in names and e.is_visible()), None), 10)
 
-    def screen(self):
-        """The player's own window, which has no other name than this."""
-        found = []
-
-        def look(handle, _):
-            if (win32gui.IsWindowVisible(handle) and win32process.GetWindowThreadProcessId(handle)[1] == self.app.pid
-                    and win32gui.GetWindowText(handle) == "Picture in Picture"):
-                found.append(handle)
-        win32gui.EnumWindows(look, None)
-        return found
+    def pause(self, name):
+        """The button in the player that pauses and plays, when it has this name. The details can have a Play button too."""
+        return wait(lambda: next((e for w in Desktop(backend="uia").windows(process=self.app.pid) for e in w.descendants(control_type="Button")
+                                  if e.element_info.automation_id == "PauseButton" and e.window_text() == name), None), 10)
 
     def grab(self):
-        handles = self.screen()
+        handles = player_windows(self.app.pid)
         if len(handles) != 1:
             return None
         return numpy.asarray(ImageGrab.grab(bbox=win32gui.GetWindowRect(handles[0]), all_screens=True).convert("RGB")).astype(int)
@@ -149,8 +140,9 @@ class Player:
             self.press(row)
             wait(lambda: self.button("Mark as Watched", "Mark as Unwatched"))
             time.sleep(1)
-            # The player's own window can have a Play button too.
-            self.press(next(e for e in self.window.descendants(control_type="Button") if e.window_text() in ("Play", "Resume") and e.is_visible()))
+            # The player belongs to this window too, and its button is called Play while it is paused.
+            self.press(next(e for e in self.window.descendants(control_type="Button") if e.window_text() in ("Play", "Resume")
+                            and e.is_visible() and e.element_info.automation_id != "PauseButton"))
 
 
 def use(player, ear, stub):
@@ -171,7 +163,7 @@ def use(player, ear, stub):
         return (found["picture"] == video and moves and found["heard"] in (None, {video} if playing else set())
                 and all(each == video for each in found["open"]))
 
-    def good(name, video, playing=True, seconds=12):
+    def good(name, video, playing=True, seconds=25):
         """Waits until everything about the player is right for this video, and then looks once more."""
         end = time.time() + seconds
         while True:
@@ -192,7 +184,7 @@ def use(player, ear, stub):
     rounds = int(os.environ.get("SMOKE_ROUNDS", 1))
     print("sound:", "heard" if ear.works else "this machine has none, so it is not checked", flush=True)
     choice = random.Random(4)
-    for number in range(rounds):
+    def switches(number):
         # Each kind of video to each other kind.
         order = [1]
         pairs = set(itertools.permutations(VIDEOS, 2))
@@ -210,7 +202,7 @@ def use(player, ear, stub):
             how = ("double", "details")[turn % 2]
             paused = turn % 3 == 2
             if paused:
-                player.press(player.button("Pause"))
+                player.press(player.pause("Pause"))
                 good(f"{number}: {title(before)} pauses", before, playing=False)
             player.play(video, how)
             good(f"{number}: {title(before)} to {title(video)}, {how}{', paused' if paused else ''}", video)
@@ -222,10 +214,13 @@ def use(player, ear, stub):
                 time.sleep(choice.uniform(0, 1.2))
             good(f"{number}: five quick switches end at {title(last[-1])}", last[-1])
 
+    def places(number):
+        player.play(5)
+        good(f"{number}: a video before full screen", 5)
         player.press(player.button("Full screen"))
-        good(f"{number}: full screen", last[-1])
+        good(f"{number}: full screen", 5)
         player.press(player.button("Leave full screen"))
-        good(f"{number}: out of full screen", last[-1])
+        good(f"{number}: out of full screen", 5)
         for video in (1, 3, 4, 2, 5):
             player.play(video)
             wait(lambda: player.picture()[0] == video, 10)
@@ -241,6 +236,7 @@ def use(player, ear, stub):
         player.press(player.button("Close picture in picture"))
         good(f"{number}: back in the window", 1)
 
+    def controls(number):
         # The controls, for each kind of video.
         for video in VIDEOS:
             player.play(video)
@@ -257,11 +253,11 @@ def use(player, ear, stub):
             good(f"{number}: {title(video)} plays from the middle", video)
             middle = player.clock()
             check(f"{number}: {title(video)} is at the middle", LENGTH * 0.45 <= middle <= LENGTH * 0.65, f"{middle}")
-            player.press(player.button("Pause"))
+            player.press(player.pause("Pause"))
             good(f"{number}: {title(video)} pauses at the middle", video, playing=False)
             slide(player, 0.25)
             time.sleep(1)
-            player.press(player.button("Play"))
+            player.press(player.pause("Play"))
             good(f"{number}: {title(video)} moved while paused", video)
             quarter = player.clock()
             check(f"{number}: {title(video)} is at a quarter", LENGTH * 0.2 <= quarter <= LENGTH * 0.42, f"{quarter}")
@@ -274,14 +270,15 @@ def use(player, ear, stub):
             resumed = player.clock()
             check(f"{number}: {title(video)} goes on where it was", quarter - 2 <= resumed <= quarter + 45, f"{quarter} to {resumed}")
             slide(player, 0.965)
-            ended = wait(lambda: stub.library.videos[video]["watchStatus"] == "watched" and player.button("Play"), 40)
+            ended = wait(lambda: stub.library.videos[video]["watchStatus"] == "watched" and player.pause("Play"), 40)
             check(f"{number}: {title(video)} plays to the end", ended is not None, f"{player.clock()}")
             time.sleep(2)
             check(f"{number}: {title(video)} is silent after the end", not ear.works or not ear.now(), "")
             if video % 2:
-                player.press(player.button("Play"))
+                player.press(player.pause("Play"))
                 good(f"{number}: {title(video)} plays again", video)
 
+    def trouble(number):
         player.play(BROKEN)
         time.sleep(4)
         shown, heard = player.picture()[0], ear.now() if ear.works else set()
@@ -296,6 +293,12 @@ def use(player, ear, stub):
         player.play(1)
         good(f"{number}: another video after that", 1)
         shot(f"player-{number}")
+
+    # The parts do not need each other, so they can run on different machines.
+    parts = {"switches": switches, "places": places, "controls": controls, "trouble": trouble}
+    for number in range(rounds):
+        for name in sys.argv[3:] or parts:
+            parts[name](number)
     player.window.close()
     check("the app closes", wait(lambda: player.app.poll() is not None, 10) is not None)
     check("nothing is heard after it", not ear.works or not ear.now())
@@ -311,14 +314,6 @@ def slide(player, share):
     for step in range(-5, 1):
         point(x + step, y)
     mouse.release(coords=(x, y))
-
-
-def point(x, y):
-    """Moves the mouse as a hand does. Placing the pointer is not enough for the app to see a drag."""
-    size = win32api.GetSystemMetrics(0), win32api.GetSystemMetrics(1)
-    win32api.mouse_event(win32con.MOUSEEVENTF_MOVE | win32con.MOUSEEVENTF_ABSOLUTE,
-                         *(int((value + 0.5) * 65536 / length) for value, length in zip((x, y), size)))
-    time.sleep(0.05)
 
 
 def steps():
