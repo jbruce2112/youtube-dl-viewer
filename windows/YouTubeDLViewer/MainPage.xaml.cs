@@ -368,6 +368,7 @@ public sealed partial class MainPage : Page
                 ToggleFullScreen();
             }
         };
+        MovePipByDragging(host);
         _playerRoot!.Children.Insert(0, host);
         if (PlayerChrome.Parent is Panel chromeParent)
         {
@@ -1465,8 +1466,6 @@ public sealed partial class MainPage : Page
         presenter.IsMaximizable = false;
         presenter.IsResizable = false;
         presenter.SetBorderAndTitleBar(false, false);
-        presenter.PreferredMinimumWidth = 320;
-        presenter.PreferredMinimumHeight = 180;
         window.AppWindow.SetPresenter(presenter);
         var root = new Grid { Background = new SolidColorBrush(Microsoft.UI.Colors.Black), IsTabStop = true };
         var close = new Button
@@ -1554,8 +1553,11 @@ public sealed partial class MainPage : Page
 
         _borderedPlayer = _inPip;
         _playerPlace = null;
+        _pipPlaced = false;
         presenter.IsAlwaysOnTop = _inPip;
         presenter.IsResizable = _inPip;
+        presenter.PreferredMinimumWidth = _inPip ? (int)Math.Round(320 * DisplayScale) : null;
+        presenter.PreferredMinimumHeight = _inPip ? (int)Math.Round(180 * DisplayScale) : null;
         presenter.SetBorderAndTitleBar(_inPip, false);
         var hwnd = WinRT.Interop.WindowNative.GetWindowHandle(_playerWindow);
         var owner = _inPip || App.Window == null
@@ -1750,21 +1752,55 @@ public sealed partial class MainPage : Page
         }
     }
 
+    private bool _pipPlaced;
+
+    /// <summary>Puts picture in picture in the corner when it opens. From then on it stays where it is moved to.</summary>
     private void PlacePipWindow()
     {
-        if (_playerWindow == null)
+        if (_playerWindow == null || _pipPlaced)
         {
             return;
         }
 
+        _pipPlaced = true;
         var work = WorkArea();
-        var saved = (int)Math.Round(_session.PipWidth);
-        var fitted = FitPip(saved <= 0 ? 480 : saved, work);
-        var x = work.X + work.Width - fitted.Width - 16;
-        var y = work.Y + work.Height - fitted.Height - 16;
+        var scale = DisplayScale;
+        var fitted = FitPip((int)Math.Round(_session.PipWidth * scale), work, scale);
+        var edge = (int)Math.Round(16 * scale);
+        var x = work.X + work.Width - fitted.Width - edge;
+        var y = work.Y + work.Height - fitted.Height - edge;
         _pipSizing = true;
         _playerWindow.AppWindow.MoveAndResize(new RectInt32(x, y, fitted.Width, fitted.Height));
         _pipSizing = false;
+    }
+
+    private double DisplayScale => XamlRoot?.RasterizationScale ?? 1;
+
+    /// <summary>Picture in picture has no title bar, so the picture moves it.</summary>
+    private void MovePipByDragging(UIElement picture)
+    {
+        (PointInt32 Pointer, PointInt32 Window)? start = null;
+        picture.PointerPressed += (_, e) =>
+        {
+            if (_inPip && _playerWindow != null && e.GetCurrentPoint(picture).Properties.IsLeftButtonPressed && GetCursorPos(out var at))
+            {
+                start = (at, _playerWindow.AppWindow.Position);
+                picture.CapturePointer(e.Pointer);
+            }
+        };
+        picture.PointerMoved += (_, _) =>
+        {
+            if (start is { } from && _inPip && _playerWindow != null && GetCursorPos(out var at))
+            {
+                _playerWindow.AppWindow.Move(new PointInt32(from.Window.X + at.X - from.Pointer.X, from.Window.Y + at.Y - from.Pointer.Y));
+            }
+        };
+        picture.PointerReleased += (_, e) =>
+        {
+            start = null;
+            picture.ReleasePointerCapture(e.Pointer);
+        };
+        picture.PointerCaptureLost += (_, _) => start = null;
     }
 
     private void FitPipToAspect()
@@ -1775,7 +1811,8 @@ public sealed partial class MainPage : Page
         }
 
         var work = WorkArea();
-        var fitted = FitPip(_playerWindow.AppWindow.Size.Width, work);
+        var scale = DisplayScale;
+        var fitted = FitPip(_playerWindow.AppWindow.Size.Width, work, scale);
         var size = _playerWindow.AppWindow.Size;
         if (size.Width != fitted.Width || size.Height != fitted.Height)
         {
@@ -1784,7 +1821,7 @@ public sealed partial class MainPage : Page
             _pipSizing = false;
         }
 
-        _session.SavePipWidth(fitted.Width);
+        _session.SavePipWidth(fitted.Width / scale);
     }
 
     private RectInt32 WorkArea()
@@ -1798,26 +1835,27 @@ public sealed partial class MainPage : Page
         return area?.WorkArea ?? new RectInt32(0, 0, 1440, 900);
     }
 
-    private static (int Width, int Height) FitPip(int width, RectInt32 work)
+    private static (int Width, int Height) FitPip(int width, RectInt32 work, double scale)
     {
-        var maxWidth = Math.Max(320, work.Width / 2);
+        int least = (int)Math.Round(320 * scale), lowest = (int)Math.Round(180 * scale);
+        var maxWidth = Math.Max(least, work.Width / 2);
         var maxHeight = (int)Math.Floor(maxWidth * 9.0 / 16.0);
         if (maxHeight > work.Height)
         {
-            maxHeight = Math.Max(180, work.Height);
-            maxWidth = Math.Max(320, (int)Math.Floor(maxHeight * 16.0 / 9.0));
+            maxHeight = Math.Max(lowest, work.Height);
+            maxWidth = Math.Max(least, (int)Math.Floor(maxHeight * 16.0 / 9.0));
         }
 
-        maxHeight = Math.Max(180, maxHeight);
-        width = Math.Clamp(width, 320, maxWidth);
+        maxHeight = Math.Max(lowest, maxHeight);
+        width = Math.Clamp(width, least, maxWidth);
         var height = (int)Math.Floor(width * 9.0 / 16.0);
         if (height > maxHeight)
         {
             height = maxHeight;
-            width = Math.Max(320, (int)Math.Floor(height * 16.0 / 9.0));
+            width = Math.Max(least, (int)Math.Floor(height * 16.0 / 9.0));
         }
 
-        return (width, Math.Max(180, height));
+        return (width, Math.Max(lowest, height));
     }
 
     private const int GwlExStyle = -20;
@@ -1827,6 +1865,9 @@ public sealed partial class MainPage : Page
 
     /// <summary>SWP_FRAMECHANGED, without a change of place, size, order or focus.</summary>
     private const uint SwpFrameChanged = 0x37;
+
+    [DllImport("user32.dll")]
+    private static extern bool GetCursorPos(out PointInt32 point);
 
     [DllImport("user32.dll")]
     private static extern bool ClientToScreen(nint hWnd, ref PointInt32 point);
