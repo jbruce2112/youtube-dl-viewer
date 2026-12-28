@@ -47,6 +47,8 @@ class Library:
         self.dismissed = False
         self.comparing = 2
         self.archive_folder = None
+        self.group_paused = None  # When a pause ends, as the real server says it.
+        self.youtube_paused = None
         self.delay = 0
         self.log = []
 
@@ -206,12 +208,22 @@ def handler(main, other):
                                       "newest": 0, "soundOnly": [3]},
                 "stats": library.stats(), "comments": {"fetched": False, "comments": []},
                 "tags/refresh": {"ok": True},
-                "group": {"running": False, "assigned": 0, "total": 0, "keyConfigured": False},
             }
             if path == "info":
                 return self.reply(library.info())
             if path == "videos":
                 return self.reply({"rows": library.listed(query)})
+            if path in ("group/pause", "group/resume"):
+                library.group_paused = time.time() + 7 * 86400 if path.endswith("pause") else None
+            if path in ("group", "group/pause", "group/resume"):
+                return self.reply({"running": False, "assigned": 0, "total": 0, "keyConfigured": True}
+                                  | ({"pausedUntil": library.group_paused} if library.group_paused else {}))
+            if path in ("youtube/stop", "youtube/start"):
+                library.youtube_paused = time.time() + 7 * 86400 if path.endswith("stop") else None
+            if path in ("youtube", "youtube/stop", "youtube/start", "youtube/first"):
+                paused = library.youtube_paused
+                return self.reply({"running": not paused, "completed": 3, "total": 9, "needsAttention": False, "finished": []}
+                                  | ({"pausedUntil": paused} if paused else {}))
             if path == "rescan" and self.command == "POST":
                 return self.reply(library.rescan(json.loads(body)))
             if path == "duplicates/marks":

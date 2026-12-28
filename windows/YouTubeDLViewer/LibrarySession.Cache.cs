@@ -1,5 +1,3 @@
-using System.Globalization;
-
 namespace YouTubeDLViewer;
 
 public sealed partial class LibrarySession
@@ -131,11 +129,10 @@ public sealed partial class LibrarySession
 
         _lastNoted.Clear();
         _scanGeneration++;
-        _groupGeneration++;
         _videosRevision = null;
         MissingVideos = null;
         IsScanning = false;
-        GroupingRunning = false;
+        ResetJobs();
         _store = remote;
         _indexUnavailable = false;
         _statusBanner = null;
@@ -160,6 +157,7 @@ public sealed partial class LibrarySession
 
         ThumbnailImages.Reset(remote.Thumbnail);
         Attempt(LoadSoundOnly);
+        WatchYouTube(remote);
         LoadDetail();
         if (_snapshot == null)
         {
@@ -343,10 +341,16 @@ public sealed partial class LibrarySession
     {
         var id = youtubeId?.Trim() ?? "";
         var comments = id.Length == 0 ? null : await store.Comments(id);
-        if (generation == _detailGeneration)
+        if (generation != _detailGeneration)
         {
-            ShowComments(comments);
-            Changed?.Invoke();
+            return;
+        }
+
+        ShowComments(comments);
+        Changed?.Invoke();
+        if (comments == null && id.Length > 0)
+        {
+            await FetchFirst(store, id);
         }
     }
 
@@ -355,91 +359,6 @@ public sealed partial class LibrarySession
     {
         DetailComments = comments?.Take(30).ToList() ?? [];
         DetailCommentsFetched = comments != null;
-    }
-
-    /// <summary>Follows grouping on the server, which can already be running. Only a start from here reports a failure.</summary>
-    private void WatchGrouping(RemoteIndex store, bool start)
-    {
-        if (_groupingRunning)
-        {
-            return;
-        }
-
-        var generation = ++_groupGeneration;
-        if (start)
-        {
-            GroupingRunning = true;
-            GroupingNote = "Grouping subjects…";
-            Changed?.Invoke();
-        }
-
-        Attempt(async () =>
-        {
-            try
-            {
-                await FollowGrouping(store, start, generation);
-            }
-            catch (StoreError ex)
-            {
-                if (generation == _groupGeneration && start)
-                {
-                    GroupingNote = ex.Message;
-                }
-            }
-            finally
-            {
-                if (generation == _groupGeneration)
-                {
-                    GroupingRunning = false;
-                    Changed?.Invoke();
-                }
-            }
-        });
-    }
-
-    private async Task FollowGrouping(RemoteIndex store, bool start, int generation)
-    {
-        var status = start ? await store.StartGrouping() : await store.GroupingStatus();
-        var assigned = status.Assigned;
-        var grouped = false;
-        while (generation == _groupGeneration)
-        {
-            GroupingRunning = status.Running;
-            if (status.Running)
-            {
-                GroupingNote = "Grouping subjects · " + status.Assigned.ToString(CultureInfo.InvariantCulture)
-                    + " of " + status.Total.ToString(CultureInfo.InvariantCulture);
-            }
-            else if (!string.IsNullOrEmpty(status.Note))
-            {
-                GroupingNote = status.Note;
-            }
-
-            Changed?.Invoke();
-            if (status.Assigned != assigned || (grouped && !status.Running))
-            {
-                assigned = status.Assigned;
-                await RefreshCollections();
-                if (_collectionTag != null)
-                {
-                    Reload();
-                }
-            }
-
-            if (!status.Running)
-            {
-                break;
-            }
-
-            grouped = true;
-            await Task.Delay(TimeSpan.FromSeconds(1));
-            status = await store.GroupingStatus();
-        }
-
-        if (grouped && generation == _groupGeneration)
-        {
-            await CaptureSnapshot();
-        }
     }
 
     private static double UnixSeconds(DateTime at) => (at.ToUniversalTime() - DateTime.UnixEpoch).TotalSeconds;

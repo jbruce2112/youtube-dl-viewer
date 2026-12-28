@@ -105,9 +105,23 @@ public sealed partial class RemoteIndex
 
     public Task<IndexGroupStatus> StartGrouping() => Send<IndexGroupStatus>(HttpMethod.Post, "group", null);
 
-    public Task<IndexGroupStatus> StopGrouping() => Send<IndexGroupStatus>(HttpMethod.Post, "group/stop", null);
+    /// <summary>Pauses for 7 days. Only the end of the pause or <see cref="ResumeGrouping"/> starts it again.</summary>
+    public Task<IndexGroupStatus> PauseGrouping() => ChangeGroupingPause("group/pause");
+
+    public Task<IndexGroupStatus> ResumeGrouping() => ChangeGroupingPause("group/resume");
 
     public Task<IndexGroupStatus> GroupingStatus() => Get<IndexGroupStatus>("group");
+
+    public Task<YouTubeStatus> YouTubeStatus() => YouTube(HttpMethod.Get, "youtube");
+
+    /// <summary>Also ends a pause early.</summary>
+    public Task<YouTubeStatus> StartYouTube() => YouTube(HttpMethod.Post, "youtube/start");
+
+    /// <summary>Pauses for 7 days. An older server stops until it restarts.</summary>
+    public Task<YouTubeStatus> PauseYouTube() => YouTube(HttpMethod.Post, "youtube/stop");
+
+    /// <summary>Asks YouTube about this video before the others that are waiting.</summary>
+    public Task<YouTubeStatus> FetchFirst(string youtubeId) => YouTube(HttpMethod.Post, "youtube/first", new IndexYouTubeId(youtubeId));
 
     /// <param name="confirmedRemovals">The number of missing videos someone agreed to remove, from <see cref="ScanSummary.Withheld"/>.</param>
     public Task<IndexScanStatus> StartRescan(int? confirmedRemovals = null) =>
@@ -134,6 +148,30 @@ public sealed partial class RemoteIndex
         // The answer also lists the thumbnails made since a moment. This moment leaves that list empty.
         Get<SoundOnlyStatus>("thumbnails/frames?after="
             + (Unix(DateTime.UtcNow) ?? 0).ToString("0", System.Globalization.CultureInfo.InvariantCulture));
+
+    private async Task<IndexGroupStatus> ChangeGroupingPause(string suffix)
+    {
+        try
+        {
+            return await Send<IndexGroupStatus>(HttpMethod.Post, suffix, null).ConfigureAwait(false);
+        }
+        catch (StoreError ex) when (ex.Message == "That index request is not available.")
+        {
+            throw new StoreError("This index server is older than the app. Update it to pause grouping.");
+        }
+    }
+
+    private async Task<YouTubeStatus> YouTube(HttpMethod method, string suffix, object? body = null)
+    {
+        try
+        {
+            return await Send<YouTubeStatus>(method, suffix, body).ConfigureAwait(false);
+        }
+        catch (StoreError ex) when (ex.Message == "That index request is not available.")
+        {
+            throw new StoreError("This index server is older than the app. Update it to fetch tags and comments.");
+        }
+    }
 
     private static string Video(long id) => "videos/" + id.ToString(System.Globalization.CultureInfo.InvariantCulture);
 
@@ -199,11 +237,40 @@ public sealed record IndexGroupStatus(
     int Total,
     string? Note,
     string? Detail,
-    bool KeyConfigured);
+    bool KeyConfigured,
+    double? PausedUntil = null);
 
 public sealed record IndexScanStatus(bool Running, ScanProgress? Progress, ScanSummary? Summary, string? Error);
 
 public sealed record SoundOnlyStatus(bool Running, IReadOnlyList<long>? SoundOnly);
+
+/// <summary>How far the server is with the tags, comments and thumbnails it gets from YouTube.</summary>
+/// <param name="Current">The YouTube id being asked about now.</param>
+/// <param name="PausedUntil">When a pause ends, in seconds since 1970. Null when fetching is not paused.</param>
+/// <param name="Finished">The latest videos, oldest first.</param>
+public sealed record YouTubeStatus(
+    bool Running,
+    int Completed,
+    int Total,
+    string? Current,
+    string? Note,
+    double? PausedUntil,
+    IReadOnlyList<YouTubeFinished>? Finished);
+
+public sealed record YouTubeFinished([property: JsonPropertyName("youtubeID")] string YoutubeId, double At);
+
+/// <summary>The line that takes the place of a job's progress while it is paused, with the day where this PC is.</summary>
+public static class PauseNote
+{
+    public static string Grouping(double until) => "Grouping paused until " + Day(until);
+
+    public static string YouTube(double until) => "YouTube fetch paused until " + Day(until);
+
+    private static string Day(double until) =>
+        DateTime.UnixEpoch.AddSeconds(until).ToLocalTime().ToString("MMM d", System.Globalization.CultureInfo.CurrentCulture);
+}
+
+file sealed record IndexYouTubeId([property: JsonPropertyName("youtubeID")] string YoutubeId);
 
 file sealed record IndexAck(bool Ok);
 

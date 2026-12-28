@@ -26,7 +26,6 @@ public sealed partial class LibrarySession : INotifyPropertyChanged
     /// <summary>Counts connections. An answer for an earlier library is dropped.</summary>
     private int _library;
     private int _scanGeneration;
-    private int _groupGeneration;
     private int _detailGeneration;
     private int _playRequest;
     private bool _reloadWanted;
@@ -52,8 +51,6 @@ public sealed partial class LibrarySession : INotifyPropertyChanged
     private int _recentCount;
     private DateTime? _lastScan;
     private VideoDetail? _detail;
-    private bool _groupingRunning;
-    private string? _groupingNote;
     private StartupSnapshot? _snapshot;
     private string? _databasePath;
     private bool _indexUnavailable;
@@ -220,18 +217,6 @@ public sealed partial class LibrarySession : INotifyPropertyChanged
     public int FavoriteCount => _favoriteCount;
     public int RecentCount => _recentCount;
     public VideoDetail? Detail => _detail;
-    public bool GroupingRunning
-    {
-        get => _groupingRunning;
-        private set => Assign(ref _groupingRunning, value);
-    }
-
-    public string? GroupingNote
-    {
-        get => _groupingNote;
-        private set => Assign(ref _groupingNote, value);
-    }
-
     public bool PlayerActive => _player.IsActive;
     public string? PlaybackError => _player.PlaybackError;
     public bool PlayerPaused => _player.IsPaused;
@@ -566,6 +551,7 @@ public sealed partial class LibrarySession : INotifyPropertyChanged
             _videosRevision = _listedRevision;
             Attempt(LoadSoundOnly);
             WatchGrouping(store, start: false);
+            WatchYouTube(store);
             if (askAboutMissing)
             {
                 // Asked last, because the answer can start another rescan.
@@ -845,32 +831,6 @@ public sealed partial class LibrarySession : INotifyPropertyChanged
         _settings.Save();
     }
 
-    public void GroupNow()
-    {
-        if (_store is not { } store)
-        {
-            ErrorMessage = "Connect to the index server before grouping.";
-            return;
-        }
-
-        if (!_groupingRunning && !_isScanning)
-        {
-            WatchGrouping(store, start: true);
-        }
-    }
-
-    public void StopGrouping()
-    {
-        _groupGeneration++;
-        GroupingRunning = false;
-        GroupingNote = "Grouping stopped. Subjects already saved stay on the index server.";
-        Changed?.Invoke();
-        if (_store is { } store)
-        {
-            Attempt(store.StopGrouping);
-        }
-    }
-
     /// <summary>The app is closing. The last position and the startup list are written before this returns, but it does not wait long.</summary>
     public void Shutdown()
     {
@@ -886,6 +846,7 @@ public sealed partial class LibrarySession : INotifyPropertyChanged
         _library++;
         _scanGeneration++;
         _groupGeneration++;
+        _youTubeGeneration++;
         _store = null;
         SavePlayerHeight();
     }
