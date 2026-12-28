@@ -75,6 +75,15 @@ public static class WatchRules
     public static WatchProgress MarkUnwatched(DateTime? now = null) =>
         new(WatchStatus.Unwatched, 0, now ?? DateTime.UtcNow);
 
+    /// <summary>
+    /// Whether a player that says it reached the end really did. It says the same when the server goes away mid-video.
+    /// The last reading can be a few seconds old, so a short video gets more room than <see cref="Finished"/> gives it.
+    /// </summary>
+    public static bool ReachedEnd(double position, double? duration) =>
+        duration is double length && double.IsFinite(length) && length > 0
+            ? Finished(position, duration) || position >= length - 5
+            : position > 0;
+
     public static bool Finished(double position, double? duration)
     {
         if (duration is not double length || !double.IsFinite(length) || length <= 1 || !double.IsFinite(position))

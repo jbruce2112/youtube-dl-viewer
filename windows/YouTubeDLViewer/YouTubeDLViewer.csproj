@@ -46,11 +46,9 @@
   <PropertyGroup>
     <PublishReadyToRun Condition="'$(Configuration)' == 'Debug'">False</PublishReadyToRun>
     <PublishReadyToRun Condition="'$(Configuration)' != 'Debug'">True</PublishReadyToRun>
-    <PublishTrimmed Condition="'$(Configuration)' == 'Debug'">False</PublishTrimmed>
-    <PublishTrimmed Condition="'$(Configuration)' != 'Debug'">True</PublishTrimmed>
-    <!-- Trimming turns reflection JSON off for this build. Settings, the catalog, and the startup list still use it. -->
-    <JsonSerializerIsReflectionEnabledByDefault>true</JsonSerializerIsReflectionEnabledByDefault>
-    <!-- The player surface uses SharpDX COM. Trimming turns that off, so the picture never starts. -->
+    <!-- Settings, the startup list and the server's answers are read with reflection, which trimming breaks. -->
+    <PublishTrimmed>False</PublishTrimmed>
+    <!-- The player surface uses SharpDX COM. Without this the picture never starts. -->
     <BuiltInComInteropSupport>true</BuiltInComInteropSupport>
   </PropertyGroup>
 </Project>

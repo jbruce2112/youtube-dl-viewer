@@ -9,9 +9,6 @@ public sealed class AppSettings
 {
     public string? VideoFolder { get; set; }
 
-    /// <summary>Empty means the index on this PC, under LocalAppData. The app no longer opens that folder.</summary>
-    public string? AppDataRoot { get; set; }
-
     public string? IndexServerURL { get; set; }
 
     /// <summary>Shared with the index server. It is not written into the catalog.</summary>
@@ -29,8 +26,9 @@ public sealed class AppSettings
 
     /// <summary>Width of the picture-in-picture window. 480 until the user resizes it.</summary>
     public double PipWidth { get; set; } = 480;
+
+    /// <summary>Set by an earlier version. Startup removes the password saved for it, and then this.</summary>
     public string? SmbUser { get; set; }
-    public string? SmbArchive { get; set; }
 
     public static string FilePath =>
         Path.Combine(AppDataStore.DefaultRoot(), "windows-settings.json");
@@ -52,12 +50,19 @@ public sealed class AppSettings
         }
     }
 
+    /// <summary>A choice that could not be written lasts until the app closes.</summary>
     public void Save()
     {
-        Directory.CreateDirectory(AppDataStore.DefaultRoot());
-        var json = JsonSerializer.SerializeToUtf8Bytes(this, new JsonSerializerOptions { WriteIndented = true });
-        var temporary = FilePath + ".tmp";
-        File.WriteAllBytes(temporary, json);
-        File.Move(temporary, FilePath, overwrite: true);
+        try
+        {
+            Directory.CreateDirectory(AppDataStore.DefaultRoot());
+            var json = JsonSerializer.SerializeToUtf8Bytes(this, new JsonSerializerOptions { WriteIndented = true });
+            var temporary = FilePath + ".tmp";
+            File.WriteAllBytes(temporary, json);
+            File.Move(temporary, FilePath, overwrite: true);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+        }
     }
 }

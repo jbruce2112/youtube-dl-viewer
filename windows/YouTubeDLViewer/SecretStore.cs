@@ -2,69 +2,17 @@ using Windows.Security.Credentials;
 
 namespace YouTubeDLViewer;
 
-/// <summary>
-/// The SMB password stays in Credential Manager.
-/// A blank password on save keeps the one already stored. Clear removes the password.
-/// The xAI key stays on the index server.
-/// </summary>
+/// <summary>Earlier versions kept a share password in Credential Manager. Videos now come from the index server.</summary>
 public static class SecretStore
 {
     private const string SmbResource = "YouTubeDLViewer.smb";
 
-    public static string? SmbPassword(string username) => Read(SmbResource, username.Trim());
-
-    /// <summary>Stores a new password. A blank password leaves the saved one in place.</summary>
-    public static void SaveSmbPassword(string username, string? password)
-    {
-        var user = username.Trim();
-        if (user.Length == 0 || string.IsNullOrEmpty(password))
-        {
-            return;
-        }
-
-        Write(SmbResource, user, password);
-    }
-
-    public static void ClearSmb(string? username)
-    {
-        if (!string.IsNullOrWhiteSpace(username))
-        {
-            Delete(SmbResource, username.Trim());
-        }
-    }
-
-    private static void Write(string resource, string user, string secret)
-    {
-        Delete(resource, user);
-        new PasswordVault().Add(new PasswordCredential(resource, user, secret));
-    }
-
-    private static string? Read(string resource, string user)
-    {
-        if (user.Length == 0)
-        {
-            return null;
-        }
-
-        try
-        {
-            var credential = new PasswordVault().Retrieve(resource, user);
-            credential.RetrievePassword();
-            var password = credential.Password?.Trim();
-            return string.IsNullOrEmpty(password) ? null : password;
-        }
-        catch (Exception)
-        {
-            return null;
-        }
-    }
-
-    private static void Delete(string resource, string user)
+    public static void ClearSmb(string username)
     {
         try
         {
             var vault = new PasswordVault();
-            vault.Remove(vault.Retrieve(resource, user));
+            vault.Remove(vault.Retrieve(SmbResource, username.Trim()));
         }
         catch (Exception)
         {
