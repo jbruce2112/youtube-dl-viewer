@@ -319,10 +319,6 @@ struct DetailView: View {
             }
             .buttonStyle(.borderedProminent)
 
-            if detail.resumePosition > 0 {
-                Button("Play from Start") { model.playSelected(fromStart: true) }
-            }
-
             Button {
                 model.revealSelected()
             } label: {
@@ -349,6 +345,10 @@ struct DetailView: View {
             }
             if let raw = detail.webpageURL {
                 Button("Copy Link") { model.copy(raw) }
+            }
+            // Last, because it appears while the video plays and must not move the buttons before it.
+            if detail.resumePosition > 0 {
+                Button("Play from Start") { model.playSelected(fromStart: true) }
             }
         }
     }
