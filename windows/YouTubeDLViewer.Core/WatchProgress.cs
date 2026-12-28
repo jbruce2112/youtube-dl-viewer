@@ -39,6 +39,14 @@ public sealed record WatchProgress(WatchStatus Status, double Position, DateTime
     };
 }
 
+/// <summary>A mark made on the video that is in the player. Its later readings must not undo the mark.</summary>
+/// <param name="AtEnd">The place it was marked at already counts as watched.</param>
+public sealed record HeldMark(long Id, bool AtEnd)
+{
+    /// <summary>Playing on to the end still counts as watching it.</summary>
+    public bool Drops(long id, WatchProgress reading) => id == Id && (AtEnd || reading.Status != WatchStatus.Watched);
+}
+
 public static class WatchRules
 {
     /// <summary>Opening a file and quitting at once stays below this, so a finished video stays finished.</summary>

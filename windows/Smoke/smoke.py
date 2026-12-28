@@ -143,6 +143,22 @@ def use(app, window, handle, stub):
     shot("3-playing-webm")
 
     started = time.time()
+    press(text("Bravo"), button="right")
+    choice = wait(lambda: next((e for w in Desktop(backend="uia").windows(process=app.pid)
+                                for e in w.descendants(control_type="MenuItem") if e.window_text() == "Mark as Unwatched"), None))
+    if check("the playing video can be marked", choice is not None):
+        time.sleep(0.3)  # The menu is still sliding open.
+        press(choice)
+
+        def marks():
+            sent = [json.loads(r["body"])["status"] for r in stub.asked("PUT", "/videos/2/watch", started)]
+            return sent[sent.index("unwatched"):] if "unwatched" in sent else []
+
+        check("the mark is sent", bool(wait(marks)))
+        time.sleep(9)  # Without the mark, a position is saved every 5 seconds.
+        check("playing on keeps the mark", marks() == ["unwatched"], f"{marks()}")
+
+    started = time.time()
     press(text("Alpha"), double=True)
     saved = wait(lambda: stub.asked("PUT", "/videos/1/watch", started), 40)
     check("another video plays from the start", bool(saved) and json.loads(saved[0]["body"])["position"] < 15)
