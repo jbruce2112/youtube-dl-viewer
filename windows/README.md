@@ -19,12 +19,14 @@ The app looks for changes on the server when you switch to it and every 5 minute
 
 Each push that changes `windows/` builds the app on a Windows machine and runs the tests. The run has the app as a zip, `YouTubeDLViewer-windows-x64`. Unpack it and start `YouTubeDLViewer.exe`.
 
-The run also starts the app against a stand-in server and checks that it plays, resumes, searches without freezing, survives a server that goes away, and stays in step with it. Its screenshots are on the same run. To do the same on a Windows PC, publish the app to `app` and run:
+The run also starts the app against a stand-in server and checks that it plays, resumes, searches without freezing, survives a server that goes away, and stays in step with it. It switches between AV1, VP9, H.264 and HEVC videos many times, and checks each time that the new picture shows, the time moves and the sound is the new video's. Its screenshots are on the same run. To do the same on a Windows PC, publish the app to `app` and run:
 
 ```powershell
-pip install pywinauto pillow
+pip install pywinauto pillow numpy soundcard imageio-ffmpeg
 python windows/Smoke/smoke.py app screenshots
 python windows/Smoke/smoke_sync.py app screenshots
+python windows/Smoke/smoke_use.py app screenshots
+python windows/Smoke/smoke_player.py app screenshots
 ```
 
 It replaces the app's settings on that PC, so enter the server address and token again afterwards.
