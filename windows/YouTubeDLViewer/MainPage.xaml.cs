@@ -450,11 +450,6 @@ public sealed partial class MainPage : Page
         var play = MakeButton(detail.ResumePosition > 0 ? "Resume" : "Play", () => _ = PlaySelection([detail.Id], false), "\uE768");
         play.Style = (Style)Application.Current.Resources["AccentButtonStyle"];
         actions.Children.Add(play);
-        if (detail.ResumePosition > 0)
-        {
-            actions.Children.Add(MakeButton("Play from Start", () => _ = PlaySelection([detail.Id], true)));
-        }
-
         // Without a folder on this PC there is no file to show.
         if (_session.VideoFolder != null)
         {
@@ -472,6 +467,12 @@ public sealed partial class MainPage : Page
         if (hasSource)
         {
             actions.Children.Add(MakeButton("Copy Link", () => _session.CopyLink([detail.Id])));
+        }
+
+        // Last, because it appears while the video plays and must not move the buttons before it.
+        if (detail.ResumePosition > 0)
+        {
+            actions.Children.Add(MakeButton("Play from Start", () => _ = PlaySelection([detail.Id], true)));
         }
 
         DetailBody.Children.Add(actions);
