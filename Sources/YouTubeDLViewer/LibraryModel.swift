@@ -68,6 +68,9 @@ final class LibraryModel {
     let viewer = InlineViewer()
     private var playback: PlaybackMonitor?
     private var lastNoted: [String: WatchProgress] = [:]
+    /// Videos that were marked by hand while they were in this window's player. The player leaves the mark alone until the
+    /// video is played again. The value is whether the video was already in its last seconds.
+    private var heldMarks: [String: Bool] = [:]
     private var startupDatabasePath: String?
     private var startupSnapshot: StartupSnapshot?
     /// Set while the list in memory is newer than the one on disk.
@@ -112,7 +115,7 @@ final class LibraryModel {
         indexServerURL = UserDefaults.standard.string(forKey: IndexSettings.urlKey) ?? ""
         indexTokenIsSet = IndexSettings.token() != nil
         viewer.onSample = { path, progress in
-            _ = await self.notePlayback(path: path, progress: progress)
+            _ = await self.notePlayback(path: path, progress: progress, fromThisWindow: true)
         }
         viewer.onContinue = { path, position in
             self.continuePlayback(path: path, from: position)
@@ -508,6 +511,7 @@ final class LibraryModel {
                     return
                 }
                 try viewer.play(url: url, resume: resume, progressPath: progressPath)
+                heldMarks[LibraryPath.normalize(progressPath)] = nil
                 noteViewed([videoID])
             } catch {
                 errorMessage = error.localizedDescription
@@ -592,19 +596,36 @@ final class LibraryModel {
 
     func mark(_ ids: Set<Int64>, watched: Bool) {
         let progress = watched ? WatchRules.markWatched() : WatchRules.markUnwatched()
+        let held = playingPath(in: ids)
+        if let held {
+            heldMarks[held] = viewer.currentSample()?.1.status == .watched
+        }
         Task {
             await apply(.watch(progress), to: ids) { store in
-                for id in ids {
-                    try await store.setWatch(videoID: id, progress: progress)
-                    if let path = self.rows.first(where: { $0.id == id })?.path {
-                        self.lastNoted[LibraryPath.normalize(path)] = progress
+                do {
+                    for id in ids {
+                        try await store.setWatch(videoID: id, progress: progress)
+                        if let path = self.rows.first(where: { $0.id == id })?.path {
+                            self.lastNoted[LibraryPath.normalize(path)] = progress
+                        }
                     }
+                } catch {
+                    if let held { self.heldMarks[held] = nil }
+                    throw error
                 }
             }
             if selection.count == 1, let id = selection.first {
                 await loadDetail(id: id)
             }
         }
+    }
+
+    /// The normalized path of the video in this window's player, if it is one of these and has not ended.
+    private func playingPath(in ids: Set<Int64>) -> String? {
+        guard let path = viewer.path.map(LibraryPath.normalize), !viewer.player.didReachEnd else { return nil }
+        let isListed = rows.contains { ids.contains($0.id) && LibraryPath.normalize($0.path) == path }
+        let isOpen = detail.map { ids.contains($0.id) && LibraryPath.normalize($0.path) == path } ?? false
+        return isListed || isOpen ? path : nil
     }
 
     func setFavorite(_ ids: Set<Int64>, isFavorite: Bool) {
@@ -1535,20 +1556,24 @@ final class LibraryModel {
     }
 
     /// Returns true when the path is in this library, even if the position did not move enough to store again.
-    private func notePlayback(path: String, progress: WatchProgress) async -> Bool {
+    private func notePlayback(path: String, progress: WatchProgress, fromThisWindow: Bool = false) async -> Bool {
         guard let store else { return false }
         let normalized = LibraryPath.normalize(path)
+        let previous = lastNoted[normalized]
         do {
             guard try await store.videoID(forPath: normalized) != nil else { return false }
-            if let previous = lastNoted[normalized],
+            if let previous,
                previous.status == progress.status,
                abs(previous.position - progress.position) < 5 {
                 return true
             }
+            if fromThisWindow, isHeld(normalized, progress) { return true }
             guard try await store.setWatch(path: normalized, progress: progress) else { return false }
         } catch {
             return false
         }
+        // Marked by hand while this was on its way.
+        if fromThisWindow, isHeld(normalized, progress) { return true }
         lastNoted[normalized] = progress
         patchStartupWatch(path: normalized, progress: progress)
         if matchesFilter(progress.status),
@@ -1562,7 +1587,8 @@ final class LibraryModel {
             }
         } else if let index = rows.firstIndex(where: { LibraryPath.normalize($0.path) == normalized }) {
             rows.remove(at: index)
-        } else if matchesFilter(progress.status) {
+        } else if matchesFilter(progress.status), !(previous.map { matchesFilter($0.status) } ?? (watchFilter == .all)) {
+            // It belongs in this filter from now on. Otherwise a search or a collection leaves it out, and still would.
             scheduleReload()
         }
         if var current = detail, LibraryPath.normalize(current.path) == normalized {
@@ -1571,6 +1597,12 @@ final class LibraryModel {
             detail = current
         }
         return true
+    }
+
+    /// Playing on to the end still counts as watched, unless the mark was made in the last seconds.
+    private func isHeld(_ normalized: String, _ progress: WatchProgress) -> Bool {
+        guard let wasEnding = heldMarks[normalized] else { return false }
+        return wasEnding || progress.status != .watched
     }
 
     private func matchesFilter(_ status: WatchStatus) -> Bool {
