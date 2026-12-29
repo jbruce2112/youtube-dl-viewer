@@ -19,6 +19,11 @@ struct HomeScreen: View {
     var body: some View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 56) {
+                if model.isOffline {
+                    Label("The index server isn't answering. This is the list from last time.", systemImage: "wifi.slash")
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                }
                 ForEach(shelves) { shelf in
                     VStack(alignment: .leading, spacing: 24) {
                         Text(shelf.title)
