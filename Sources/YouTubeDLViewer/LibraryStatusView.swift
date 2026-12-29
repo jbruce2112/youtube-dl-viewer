@@ -19,15 +19,29 @@ struct LibraryStatusView: View {
                             Label(problem, systemImage: "exclamationmark.triangle")
                                 .foregroundStyle(.secondary)
                         }
+                        if let warning = stats.backup?.warning {
+                            Label {
+                                Text(warning)
+                            } icon: {
+                                Image(systemName: "exclamationmark.triangle.fill")
+                                    .foregroundStyle(.orange)
+                            }
+                            .textSelection(.enabled)
+                        }
                         StatusOverview(stats: stats)
                         StatusFormats(stats: stats)
                         StatusCoverage(stats: stats)
                         StatusSpace(stats: stats)
                         StatusAdded(stats: stats)
                         StatusCleanup(model: model, stats: stats)
-                        Text(scanLine(stats))
-                            .font(.callout)
-                            .foregroundStyle(.secondary)
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(scanLine(stats))
+                            if let backup = stats.backup {
+                                Text(backup.line)
+                            }
+                        }
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
                     }
                     .padding(20)
                     .frame(maxWidth: .infinity, alignment: .leading)

@@ -118,6 +118,8 @@ The server copies each database once a day, without stopping, and checks that th
 
 The copies hold watch progress, favorites, recently viewed videos, collections, tags and comments. They do not hold the videos, the thumbnails, the token or the xAI key. They are in the same volume as the databases, so they help after a mistake or a damaged database, and not when the volume or its disk is lost.
 
+Library Status in the apps shows when the last daily copy was made, and a warning when one failed or is late.
+
 A copy that fails leaves the older ones in place and is tried again after an hour. The log says so on a line that starts with `[backup]`:
 
 ```bash

@@ -518,6 +518,10 @@ private actor IndexService {
     private var backupTask: Task<Void, Never>?
     /// When each library was last copied by the schedule, or failed to be.
     private var backupAttempts: [String: Date] = [:]
+    /// The last try that went well, and the latest one if it failed. A restart forgets both and then tries at once.
+    private var backupSuccesses: [String: Date] = [:]
+    private var backupFailures: [String: (at: Date, reason: String)] = [:]
+    private var backupsStarted: Date?
     /// Libraries copied before an upgrade since the server started. An upgrade that keeps failing gets one copy.
     private var upgradeCopies: Set<String> = []
     private var groups: [String: GroupJob] = [:]
@@ -631,6 +635,7 @@ private actor IndexService {
 
     func backUpOnSchedule() {
         backupTask?.cancel()
+        backupsStarted = Date()
         backupTask = Task {
             while !Task.isCancelled {
                 await self.backUpDueLibraries()
@@ -647,19 +652,37 @@ private actor IndexService {
             guard LibraryBackup.isDue(
                 copies: backup.dates(.daily), lastAttempt: backupAttempts[entry.database], now: Date()
             ) else { continue }
-            backupAttempts[entry.database] = Date()
+            let started = Date()
+            backupAttempts[entry.database] = started
             do {
                 // Any upgrade happens first, with its own copy.
                 _ = try libraryStore(entry.database)
                 // A large database takes a while, and the apps are answered meanwhile.
                 _ = try await Task.detached(priority: .utility) { try backup.make(.daily) }.value
+                backupSuccesses[entry.database] = Date()
+                backupFailures[entry.database] = nil
             } catch {
+                backupFailures[entry.database] = (started, error.localizedDescription)
                 IndexLog.error(
                     category: "backup",
                     "The daily copy of \(entry.archivePath) failed. Older copies were kept. \(error.localizedDescription)"
                 )
             }
         }
+    }
+
+    private func backupReport(_ database: String, now: Date = Date()) -> LibraryStats.Backup {
+        // A date in the future comes from a clock that was wrong.
+        let lastCopy = LibraryBackup(root: dataRoot, database: database).dates(.daily).first { $0 <= now }
+        let failure = backupFailures[database]
+        return LibraryStats.Backup(
+            lastCopy: lastCopy,
+            failedAt: failure?.at,
+            failure: failure?.reason,
+            overdue: LibraryBackup.isOverdue(
+                lastCopy: lastCopy, lastSuccess: backupSuccesses[database], running: backupsStarted, now: now
+            )
+        )
     }
 
     /// The upgrade goes ahead without a copy when there is no room for one, so a full disk can't stop the library.
@@ -1577,6 +1600,7 @@ private actor IndexService {
             stats.freeBytes = (volume[.systemFreeSize] as? NSNumber)?.int64Value
             stats.volumeBytes = (volume[.systemSize] as? NSNumber)?.int64Value
         }
+        stats.backup = backupReport(database)
         return stats
     }
 

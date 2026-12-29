@@ -375,6 +375,9 @@ def screens(app, window, stub, text, said, press):
     if status:
         check("it shows the figures", wait(lambda: next((e for e in status.descendants(control_type="Text")
                                                          if e.window_text() == "Running time"), None)) is not None)
+        shows = lambda words: next((e for e in status.descendants(control_type="Text") if words in e.window_text()), None)
+        check("a failed backup is a warning", wait(lambda: shows("failed. The disk is full.")) is not None)
+        check("the last backup is shown", shows("Last backup: ") is not None)
         time.sleep(1)
         shot("7-status")
         status.set_focus()

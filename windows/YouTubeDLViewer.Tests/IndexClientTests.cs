@@ -40,6 +40,27 @@ public class IndexClientTests
         }
     }
 
+    [Theory]
+    [InlineData("""{"videos":3}""", null, null)]
+    [InlineData("""{"videos":3,"backup":{"overdue":false}}""", "No backup yet", null)]
+    [InlineData("""{"videos":3,"backup":{"overdue":false,"lastCopy":1800000000}}""", "Last backup: ", null)]
+    [InlineData("""{"videos":3,"backup":{"overdue":true,"lastCopy":1800000000}}""", "Last backup: ", "The daily backup is late.")]
+    [InlineData("""{"videos":3,"backup":{"overdue":false,"lastCopy":1800000000,"failedAt":1800086400,"failure":"The disk is full."}}""",
+        "Last backup: ", "failed. The disk is full. The server will try again.")]
+    public async Task StatusTellsAboutTheBackupsAServerReports(string body, string? line, string? warning)
+    {
+        var (url, _, listener) = Serve(_ => (200, body));
+        using (listener)
+        {
+            var stats = await new RemoteIndex(url, "token", "a.sqlite").Stats();
+            Assert.Equal(3, stats.Videos);
+            Assert.Equal(line == null, stats.Backup == null);
+            Assert.StartsWith(line ?? "", stats.Backup?.Line ?? "");
+            Assert.Equal(warning == null, stats.Backup?.Warning == null);
+            Assert.Contains(warning ?? "", stats.Backup?.Warning ?? "");
+        }
+    }
+
     [Fact]
     public async Task DetailsWithoutADateOrDurationStillLoad()
     {

@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Text.Json.Serialization;
 
 namespace YouTubeDLViewer;
 
@@ -15,6 +16,22 @@ public sealed class LibraryStats
 
     /// <summary>Files that share one YouTube id. <c>ExtraBytes</c> is the size of every copy except the largest.</summary>
     public sealed record Duplicate(string YoutubeID, IReadOnlyList<Item> Copies, long ExtraBytes);
+
+    /// <summary>The server's daily copies of this library's database. The server decides what is late, so the app only shows it.</summary>
+    /// <param name="LastCopy">When the newest daily copy was made. Null before the first one.</param>
+    /// <param name="FailedAt">When the latest try was made, if it failed.</param>
+    /// <param name="Overdue">No copy was made in time, and no failure says why.</param>
+    public sealed record BackupReport(DateTime? LastCopy = null, DateTime? FailedAt = null, string? Failure = null, bool Overdue = false)
+    {
+        [JsonIgnore]
+        public string Line => LastCopy is { } copy ? "Last backup: " + Format.FileTimestamp(copy) : "No backup yet";
+
+        /// <summary>Null when all is well.</summary>
+        [JsonIgnore]
+        public string? Warning => FailedAt is { } failed
+            ? $"The backup on {Format.FileTimestamp(failed)} failed.{(Failure == null ? "" : " " + Failure)} The server will try again."
+            : Overdue ? "The daily backup is late. The server's log may say why." : null;
+    }
 
     public int Videos { get; set; }
     public long Bytes { get; set; }
@@ -65,6 +82,9 @@ public sealed class LibraryStats
     public List<Item> Unreadable { get; set; } = [];
 
     public DateTime? LastScan { get; set; }
+
+    /// <summary>Null from a server that does not report its backups.</summary>
+    public BackupReport? Backup { get; set; }
 
     /// <summary>The last 24 months, oldest first, including empty ones.</summary>
     public List<MonthCount> AddedByMonth { get; set; } = [];

@@ -128,6 +128,77 @@ final class LibraryBackupTests: XCTestCase {
         XCTAssertFalse(due([day, -60]))
     }
 
+    func testABackupIsOverdueOnlyWhenTheScheduleHadTimeForOne() {
+        func overdue(copy: TimeInterval? = nil, success: TimeInterval? = nil, running: TimeInterval? = nil) -> Bool {
+            func date(_ offset: TimeInterval?) -> Date? { offset.map { start.addingTimeInterval($0) } }
+            return LibraryBackup.isOverdue(
+                lastCopy: date(copy), lastSuccess: date(success), running: date(running), now: start
+            )
+        }
+        let hour: TimeInterval = 60 * 60
+        XCTAssertFalse(overdue())
+        XCTAssertFalse(overdue(copy: -day - hour, running: -9 * day))
+        XCTAssertTrue(overdue(copy: -day - hour - 1, running: -9 * day))
+        XCTAssertTrue(overdue(running: -2 * day))
+        // The server was off for a week and has just started.
+        XCTAssertFalse(overdue(copy: -7 * day, running: -5))
+        // An empty library is looked at every hour and leaves no copy.
+        XCTAssertFalse(overdue(success: -hour, running: -9 * day))
+    }
+
+    func testTheAppsAreToldAboutTheLastBackupAndAFailedOne() async throws {
+        await (try LibraryStore(path: backup.database.path)).close()
+        try addVideo("Alpha", to: backup.database.path)
+        // A file where the folder belongs makes every copy fail.
+        let blocked = root.appendingPathComponent(LibraryBackup.folderName)
+        try Data().write(to: blocked)
+
+        func report(until ready: (LibraryStats.Backup) -> Bool) async throws -> LibraryStats.Backup {
+            let server = try IndexServer(options: IndexServerOptions(
+                dataRoot: root, token: "test-token", archives: ["/made-up/archive"]
+            ))
+            server.start()
+            defer { server.stop() }
+            let base = try XCTUnwrap(URL(string: "http://127.0.0.1:\(server.port)"))
+            let client = RemoteIndex(baseURL: base, token: "test-token", database: databaseName)
+            let before = try await client.stats().backup
+            XCTAssertNil(before?.warning)
+            await server.backUpOnSchedule()
+            var latest = LibraryStats.Backup()
+            for _ in 0..<400 {
+                let stats = try await client.stats()
+                latest = try XCTUnwrap(stats.backup)
+                if ready(latest) { break }
+                try await Task.sleep(for: .milliseconds(25))
+            }
+            return latest
+        }
+
+        let failed = try await report { $0.failedAt != nil }
+        XCTAssertNil(failed.lastCopy)
+        XCTAssertFalse(failed.overdue)
+        XCTAssertEqual(failed.line, "No backup yet")
+        XCTAssertFalse(try XCTUnwrap(failed.failure).isEmpty)
+        XCTAssertTrue(try XCTUnwrap(failed.warning).contains("failed. \(failed.failure ?? "?") The server will try again."))
+
+        try FileManager.default.removeItem(at: blocked)
+        let good = try await report { $0.lastCopy != nil }
+        XCTAssertEqual(good.lastCopy, backup.dates(.daily).first)
+        XCTAssertTrue(good.line.hasPrefix("Last backup: "))
+        XCTAssertNil(good.warning)
+    }
+
+    func testABackupReportIsOptionalAndSaysWhatIsWrong() throws {
+        let old = try IndexJSON.value(LibraryStats.self, from: IndexJSON.data(LibraryStats()))
+        XCTAssertNil(old.backup)
+        XCTAssertFalse(String(decoding: try IndexJSON.data(LibraryStats()), as: UTF8.self).contains("backup"))
+        XCTAssertNil(LibraryStats.Backup(lastCopy: start).warning)
+        XCTAssertEqual(
+            LibraryStats.Backup(lastCopy: start, overdue: true).warning,
+            "The daily backup is late. The server's log may say why."
+        )
+    }
+
     func testOnlyAnOlderLibraryNeedsAnUpgrade() async throws {
         let path = backup.database.path
         XCTAssertFalse(try SQLiteConnection.libraryNeedsUpgrade(path: path))

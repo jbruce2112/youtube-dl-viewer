@@ -7,3 +7,4 @@ xcuserdata/
 windows/**/bin/
 windows/**/obj/
 player-media/
+__pycache__/

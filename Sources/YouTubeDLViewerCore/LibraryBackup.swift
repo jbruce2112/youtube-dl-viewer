@@ -54,7 +54,12 @@ struct LibraryBackup: Sendable {
         try Self.check(unfinished)
         let copy = directory.appendingPathComponent(Self.fileName(kind, at: now))
         try FileManager.default.moveItem(at: unfinished, to: copy)
-        try removeOld(kind, sparing: copy)
+        do {
+            try removeOld(kind, sparing: copy)
+        } catch {
+            // The new copy is good, so this is not a failed backup.
+            IndexLog.error(category: "backup", "An older copy could not be removed. \(error.localizedDescription)")
+        }
         return copy
     }
 
@@ -71,6 +76,14 @@ struct LibraryBackup: Sendable {
         }
         if let lastAttempt, isWithin(retryInterval, lastAttempt) { return false }
         return !copies.contains { isWithin(interval, $0) }
+    }
+
+    /// Whether a daily copy should have been made by now. A failed one is tried again within this time.
+    /// `running` is when the schedule started, because no copy could be made before that.
+    /// `lastSuccess` is the last try that went well, which leaves no copy when the library is empty.
+    static func isOverdue(lastCopy: Date?, lastSuccess: Date?, running: Date?, now: Date) -> Bool {
+        guard let latest = [lastCopy, lastSuccess, running].compactMap({ $0 }).max() else { return false }
+        return now.timeIntervalSince(latest) > interval + retryInterval
     }
 
     private static let unfinishedName = "unfinished.sqlite"

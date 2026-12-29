@@ -52,6 +52,38 @@ public struct LibraryStats: Codable, Sendable, Equatable {
         }
     }
 
+    /// The server's daily copies of this library's database. The server decides what is late, so an app only shows it.
+    public struct Backup: Codable, Sendable, Equatable {
+        /// When the newest daily copy was made. Nil before the first one.
+        public var lastCopy: Date?
+        /// When the latest try was made, if it failed.
+        public var failedAt: Date?
+        public var failure: String?
+        /// No copy was made in time, and no failure says why.
+        public var overdue: Bool
+
+        public init(lastCopy: Date? = nil, failedAt: Date? = nil, failure: String? = nil, overdue: Bool = false) {
+            self.lastCopy = lastCopy
+            self.failedAt = failedAt
+            self.failure = failure
+            self.overdue = overdue
+        }
+
+        public var line: String {
+            guard let lastCopy else { return "No backup yet" }
+            return "Last backup: \(Format.fileTimestamp(lastCopy))"
+        }
+
+        /// Nil when all is well.
+        public var warning: String? {
+            if let failedAt {
+                let reason = failure.map { " " + $0 } ?? ""
+                return "The backup on \(Format.fileTimestamp(failedAt)) failed.\(reason) The server will try again."
+            }
+            return overdue ? "The daily backup is late. The server's log may say why." : nil
+        }
+    }
+
     public var videos = 0
     public var bytes: Int64 = 0
     /// Running time of every video whose length is known.
@@ -107,6 +139,8 @@ public struct LibraryStats: Codable, Sendable, Equatable {
     public var unreadable: [Item] = []
 
     public var lastScan: Date?
+    /// Nil from a server that does not report its backups.
+    public var backup: Backup?
     /// The last 24 months, oldest first, including empty ones.
     public var addedByMonth: [Month] = []
 

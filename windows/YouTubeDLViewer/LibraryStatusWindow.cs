@@ -112,13 +112,25 @@ public sealed class LibraryStatusWindow : Window
             return;
         }
 
+        if (stats.Backup?.Warning is { } warning)
+        {
+            _body.Children.Add(new InfoBar { IsOpen = true, IsClosable = false, Severity = InfoBarSeverity.Warning, Message = warning });
+        }
+
         AddOverview(stats);
         AddFormats(stats);
         AddCoverage(stats);
         AddSpace(stats);
         AddMonths(stats);
         AddCleanup(stats);
-        _body.Children.Add(Muted(stats.LastScan is { } scan ? "Last rescan: " + Format.FileTimestamp(scan) : "Not scanned yet"));
+        var latest = new StackPanel { Spacing = 4 };
+        latest.Children.Add(Muted(stats.LastScan is { } scan ? "Last rescan: " + Format.FileTimestamp(scan) : "Not scanned yet"));
+        if (stats.Backup is { } backup)
+        {
+            latest.Children.Add(Muted(backup.Line));
+        }
+
+        _body.Children.Add(latest);
     }
 
     private void AddOverview(LibraryStats stats)

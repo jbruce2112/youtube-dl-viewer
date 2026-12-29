@@ -151,6 +151,7 @@ class Library:
                             "extraBytes": 1000000}],
             "duplicateFiles": 1, "duplicateBytes": 1000000, "gone": [{"id": 7, "title": "Filler 007"}],
             "withYouTubeID": count, "availabilityChecked": 10, "unreadable": [], "lastScan": 1,
+            "backup": {"lastCopy": 1800000000, "failedAt": 1800086400, "failure": "The disk is full.", "overdue": False},
             "addedByMonth": [{"month": f"{2025 + m // 12}-{m % 12 + 1:02}", "videos": m * 2} for m in range(24)],
         }
 
