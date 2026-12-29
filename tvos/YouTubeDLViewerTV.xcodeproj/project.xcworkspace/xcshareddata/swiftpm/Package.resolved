@@ -1,0 +1,15 @@
+{
+  "originHash" : "f74862cb6c4d1d0ba52b7546b08add7b72ddc6f3b70cb350b875d02f62afd4d7",
+  "pins" : [
+    {
+      "identity" : "swiftvlc",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/harflabs/SwiftVLC.git",
+      "state" : {
+        "revision" : "8eb05c615ae35497d72c2285d963ebb8f8e7f3c3",
+        "version" : "1.1.0"
+      }
+    }
+  ],
+  "version" : 3
+}
