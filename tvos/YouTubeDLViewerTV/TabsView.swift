@@ -41,11 +41,15 @@ private struct Stack<Root: View>: View {
         NavigationStack(path: $path) {
             root(open)
                 .navigationDestination(for: Route.self) { route in
-                    switch route {
-                    case .video(let id): VideoScreen(model: model, videoID: id, open: open)
-                    case .collection(let tag, let name):
-                        CollectionScreen(model: model, tag: tag, name: name, open: open)
+                    Group {
+                        switch route {
+                        case .video(let id): VideoScreen(model: model, videoID: id, open: open)
+                        case .collection(let tag, let name):
+                            CollectionScreen(model: model, tag: tag, name: name, open: open)
+                        }
                     }
+                    // Back closes the app while a tab has the focus, instead of leaving this page.
+                    .toolbar(.hidden, for: .tabBar)
                 }
         }
     }
