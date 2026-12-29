@@ -240,11 +240,17 @@ final class LibraryPlayer {
         if let length = player.duration.map(Self.seconds), length.isFinite, length > 0 {
             target = min(target, length)
         }
-        if waiting {
-            seek(to: target)
+        jump(to: target)
+    }
+
+    /// Like `seek(to:)`, but the clock shows the new place at once instead of when the player gets there.
+    func jump(to seconds: TimeInterval) {
+        guard seconds.isFinite, seconds >= 0 else { return }
+        if interrupted || pendingResume != nil {
+            seek(to: seconds)
             return
         }
-        skipTarget = target
+        skipTarget = seconds
         if skipTask == nil { skipTask = Task { [weak self] in await self?.goToSkipTarget() } }
     }
 

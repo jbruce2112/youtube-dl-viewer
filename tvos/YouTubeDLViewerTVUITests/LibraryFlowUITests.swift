@@ -47,6 +47,46 @@ final class LibraryFlowUITests: XCTestCase {
     }
 
     @MainActor
+    func testHoldingAnEdgeGoesOnSkipping() throws {
+        let app = try launch()
+        let lecture = app.buttons["Lecture Notes"]
+        XCTAssertTrue(lecture.waitForExistence(timeout: 20), app.debugDescription)
+        focus(lecture, app: app)
+        let remote = XCUIRemote.shared
+        remote.press(.select)
+        XCTAssertTrue(waitForPosition(app, atLeast: 1), app.debugDescription)
+        // Paused, so that only the skips move the clock.
+        remote.press(.playPause)
+        XCTAssertTrue(app.images["Paused"].waitForExistence(timeout: 5), app.debugDescription)
+        let start = position(app)
+        remote.press(.left, forDuration: 3)
+        XCTAssertTrue(waitForPosition(app, atMost: 0), app.debugDescription)
+        remote.press(.right, forDuration: 2)
+        XCTAssertTrue(waitForPosition(app, atLeast: 40), "It skipped once from \(start)\n\(app.debugDescription)")
+        // It stops with the key.
+        let reached = position(app)
+        RunLoop.current.run(until: Date().addingTimeInterval(1.5))
+        XCTAssertEqual(position(app), reached)
+        remote.press(.menu)
+        XCTAssertTrue(app.buttons["Settings"].waitForExistence(timeout: 5), app.debugDescription)
+    }
+
+    @MainActor
+    func testPlaysVP9AndAV1() throws {
+        let app = try launch()
+        for title in ["VP9 in mkv", "VP9 in mp4", "VP9 10 bit", "AV1 Clip", "AV1 in webm", "AV1 in mp4"] {
+            let card = app.buttons[title]
+            XCTAssertTrue(card.waitForExistence(timeout: 20), app.debugDescription)
+            focus(card, app: app)
+            XCUIRemote.shared.press(.select)
+            XCTAssertTrue(waitForPosition(app, atLeast: 3), "\(title) did not play\n\(app.debugDescription)")
+            attach("08-\(title)")
+            XCUIRemote.shared.press(.menu)
+            XCTAssertTrue(app.buttons["Settings"].waitForExistence(timeout: 5), app.debugDescription)
+        }
+    }
+
+    @MainActor
     func testBrokenFileSaysSo() throws {
         let app = try launch()
         let broken = app.buttons["Broken File"]
@@ -107,6 +147,16 @@ final class LibraryFlowUITests: XCTestCase {
             if position(app) >= seconds { return true }
             // The clock hides after 3 seconds. Up shows it and does nothing else.
             if position(app) < 0 { XCUIRemote.shared.press(.up) }
+            RunLoop.current.run(until: Date().addingTimeInterval(0.25))
+        }
+        return false
+    }
+
+    @MainActor
+    private func waitForPosition(_ app: XCUIApplication, atMost seconds: Int) -> Bool {
+        let deadline = Date().addingTimeInterval(15)
+        while Date() < deadline {
+            if (0...seconds).contains(position(app)) { return true }
             RunLoop.current.run(until: Date().addingTimeInterval(0.25))
         }
         return false
