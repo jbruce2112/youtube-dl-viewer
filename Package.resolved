@@ -1,22 +1,13 @@
 {
-  "originHash" : "1f09499b9431e6b96cbc6c251f6e37adb7efa4b20f5c26c322a28ce7891f6dce",
+  "originHash" : "16664a4a80a817acd57ec5e33f51df4c3001c9863127449d61a637033fd01771",
   "pins" : [
     {
-      "identity" : "swift-asn1",
+      "identity" : "swiftvlc",
       "kind" : "remoteSourceControl",
-      "location" : "https://github.com/apple/swift-asn1.git",
+      "location" : "https://github.com/harflabs/SwiftVLC.git",
       "state" : {
-        "revision" : "298eca20ac3bff311aea140d21ee221f1cc04460",
-        "version" : "1.8.1"
-      }
-    },
-    {
-      "identity" : "swift-crypto",
-      "kind" : "remoteSourceControl",
-      "location" : "https://github.com/apple/swift-crypto.git",
-      "state" : {
-        "revision" : "95ba0316a9b733e92bb6b071255ff46263bbe7dc",
-        "version" : "3.15.1"
+        "revision" : "8eb05c615ae35497d72c2285d963ebb8f8e7f3c3",
+        "version" : "1.1.0"
       }
     }
   ],
