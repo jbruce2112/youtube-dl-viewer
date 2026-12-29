@@ -6,6 +6,12 @@ A small server reads the folder and keeps the library: titles, channels, tags, c
 
 ![The Mac app playing a video beside a grid of thumbnails](docs/images/mac.png)
 
+<p align="center">
+  <img src="docs/images/iphone.jpg" width="300" alt="The library on an iPhone">
+  &nbsp;&nbsp;
+  <img src="docs/images/iphone-video.jpg" width="300" alt="A video's page on an iPhone">
+</p>
+
 ![The Windows app](docs/images/windows.jpg)
 
 *The library in these pictures is made up.*
