@@ -471,7 +471,7 @@ final class LibraryModel {
     }
 
     private func playNow(id: Int64, fromStart: Bool, generation: Int) async {
-        let row = rows.first { $0.id == id }
+        let row = listedRow(id)
         let opened = detail?.id == id ? detail : nil
         guard let path = row?.path ?? opened?.path else { return }
         let resume = resumeTime(for: id, fromStart: fromStart)
@@ -517,8 +517,19 @@ final class LibraryModel {
         return true
     }
 
+    /// Every video in the library, whatever the search and the filters leave in `rows`.
+    var allVideos: [VideoListRow] { startupSnapshot?.rows ?? [] }
+
+    /// Changes whenever `allVideos` does.
+    var allVideosRevision: IndexRevision? { startupSnapshot?.revision }
+
+    /// A video that a filter hides can still be played, such as from another screen.
+    private func listedRow(_ id: Int64) -> VideoListRow? {
+        rows.first { $0.id == id } ?? startupSnapshot?.rows.first { $0.id == id }
+    }
+
     func thumbnailPath(videoID: Int64) -> String? {
-        rows.first { $0.id == videoID }?.thumbnailPath ?? (detail?.id == videoID ? detail?.thumbnailPath : nil)
+        listedRow(videoID)?.thumbnailPath ?? (detail?.id == videoID ? detail?.thumbnailPath : nil)
     }
 
     func thumbnailData(videoID: Int64) async -> Data? {
@@ -738,7 +749,7 @@ final class LibraryModel {
 
     private func resumeTime(for id: Int64, fromStart: Bool) -> TimeInterval? {
         if fromStart { return nil }
-        if let row = rows.first(where: { $0.id == id }), row.resumePosition > 0 {
+        if let row = listedRow(id), row.resumePosition > 0 {
             return row.resumePosition
         }
         if detail?.id == id, let position = detail?.resumePosition, position > 0 {

@@ -1,22 +1,17 @@
 import SwiftUI
 import YouTubeDLViewerCore
 
+/// Every video in a grid, with the same sorting and filters as the iPhone app.
 struct LibraryScreen: View {
-    var model: LibraryModel
-
-    private static let columns = Array(repeating: GridItem(.flexible(), spacing: 48, alignment: .top), count: 4)
+    @Bindable var model: LibraryModel
+    var open: (Route) -> Void
 
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 40) {
                 header
                 if model.presentation == .videos {
-                    LazyVGrid(columns: Self.columns, spacing: 56) {
-                        ForEach(model.rows) { row in
-                            VideoCard(model: model, row: row)
-                        }
-                    }
-                    .focusSection()
+                    VideoGrid(model: model, rows: model.rows, open: open)
                 } else {
                     placeholder
                         .frame(maxWidth: .infinity)
@@ -26,25 +21,70 @@ struct LibraryScreen: View {
         }
         // Cards grow past their edges while they have the focus.
         .scrollClipDisabled()
+        .onChange(of: model.watchFilter) { _, _ in model.watchFilterChanged() }
     }
 
     private var header: some View {
-        HStack(alignment: .firstTextBaseline) {
+        HStack(alignment: .center, spacing: 24) {
             VStack(alignment: .leading, spacing: 4) {
                 Text(model.folderTitle)
-                    .font(.title2.weight(.bold))
+                    .font(.title3.weight(.bold))
+                    .lineLimit(1)
                 Text(model.statusLine)
-                    .font(.callout)
+                    .font(.caption)
                     .foregroundStyle(.secondary)
+                    .lineLimit(1)
             }
-            Spacer()
-            NavigationLink {
-                ServerScreen(model: model)
+            Spacer(minLength: 24)
+            Menu {
+                Picker("Show", selection: $model.watchFilter) {
+                    ForEach(WatchFilter.allCases, id: \.self) { filter in
+                        Text(filter.label).tag(filter)
+                    }
+                }
+                Button {
+                    model.toggleFavorites()
+                } label: {
+                    Label("Favorites Only", systemImage: model.favoritesOnly ? "checkmark" : "heart")
+                }
+                if model.watchFilter != .all || model.favoritesOnly || model.recentOnly {
+                    Button("Show All", systemImage: "xmark") { model.clearFilters() }
+                }
             } label: {
-                Label("Settings", systemImage: "gearshape")
+                Label(filterLabel, systemImage: "line.3.horizontal.decrease")
             }
+            .accessibilityIdentifier("filter")
+            Menu {
+                ForEach(LibrarySort.allCases) { item in
+                    Button {
+                        if model.sort == item {
+                            model.sortAscending.toggle()
+                        } else {
+                            model.sort = item
+                            model.sortAscending = item != .date
+                        }
+                        model.sortChanged()
+                    } label: {
+                        if model.sort == item {
+                            Label(item.label, systemImage: model.sortAscending ? "chevron.up" : "chevron.down")
+                        } else {
+                            Text(item.label)
+                        }
+                    }
+                }
+            } label: {
+                Label(model.sort.label, systemImage: "arrow.up.arrow.down")
+            }
+            .accessibilityIdentifier("sort")
         }
         .focusSection()
+    }
+
+    private var filterLabel: String {
+        if model.favoritesOnly {
+            return model.watchFilter == .all ? "Favorites" : "Favorites, \(model.watchFilter.label.lowercased())"
+        }
+        return model.watchFilter.label
     }
 
     @ViewBuilder
@@ -52,106 +92,18 @@ struct LibraryScreen: View {
         switch model.presentation {
         case .scanning:
             ContentUnavailableView("Scanning Archive", systemImage: "timer", description: Text(model.statusLine))
-        case .serverAway:
-            ContentUnavailableView(
-                "Server Is Away", systemImage: "wifi.slash", description: Text("The index server isn't answering.")
-            )
+        case .filteredEmpty:
+            ContentUnavailableView {
+                Label("Nothing in This Filter", systemImage: "line.3.horizontal.decrease.circle")
+            } actions: {
+                Button("Show All") { model.clearFilters() }
+            }
         default:
             ContentUnavailableView(
                 "No Videos Yet",
                 systemImage: "film",
                 description: Text("Videos show up here once the index server finds them.")
             )
-        }
-    }
-}
-
-private struct VideoCard: View {
-    var model: LibraryModel
-    var row: VideoListRow
-
-    var body: some View {
-        Button {
-            model.play(id: row.id, fromStart: false)
-        } label: {
-            VideoThumbnail(model: model, videoID: row.id, path: row.thumbnailPath, width: 420)
-                .wide()
-                .overlay { marks }
-                .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
-                .hoverEffect(.highlight)
-            Text(row.title)
-                .font(.callout.weight(.semibold))
-                .lineLimit(2)
-                .multilineTextAlignment(.leading)
-                .frame(maxWidth: .infinity, alignment: .leading)
-            Text(subtitle)
-                .font(.caption)
-                .foregroundStyle(.secondary)
-                .lineLimit(1)
-                .frame(maxWidth: .infinity, alignment: .leading)
-        }
-        .buttonStyle(.borderless)
-        .contextMenu { actions }
-        .accessibilityElement(children: .ignore)
-        .accessibilityAddTraits(.isButton)
-        .accessibilityLabel(row.title)
-        .accessibilityHint(subtitle)
-    }
-
-    private var subtitle: String {
-        let channel = row.channel.isEmpty ? row.filename : row.channel
-        return row.dateLabel.isEmpty ? channel : "\(channel) · \(row.dateLabel)"
-    }
-
-    private var marks: some View {
-        VStack {
-            HStack {
-                if row.isFavorite {
-                    Image(systemName: "heart.circle.fill")
-                        .symbolRenderingMode(.palette)
-                        .foregroundStyle(.red, .white)
-                }
-                Spacer()
-                if row.watchStatus == .watched {
-                    Image(systemName: "checkmark.circle.fill")
-                        .symbolRenderingMode(.palette)
-                        .foregroundStyle(.white, .black.opacity(0.55))
-                }
-            }
-            Spacer()
-            HStack(spacing: 12) {
-                if let fraction = row.progressFraction, row.watchStatus == .inProgress {
-                    ProgressView(value: fraction)
-                        .tint(.white)
-                }
-                Spacer(minLength: 0)
-                if row.durationSort > 0 {
-                    Text(row.durationLabel)
-                        .font(.caption2.weight(.semibold))
-                        .monospacedDigit()
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 4)
-                        .background(.black.opacity(0.62), in: Capsule())
-                }
-            }
-        }
-        .padding(14)
-        .foregroundStyle(.white)
-    }
-
-    @ViewBuilder
-    private var actions: some View {
-        Button(row.resumePosition > 0 ? "Resume" : "Play", systemImage: "play.fill") {
-            model.play(id: row.id, fromStart: false)
-        }
-        if row.resumePosition > 0 {
-            Button("Play from Start", systemImage: "gobackward") { model.play(id: row.id, fromStart: true) }
-        }
-        Button(row.watchStatus == .watched ? "Mark as Unwatched" : "Mark as Watched", systemImage: "checkmark") {
-            model.mark(ids: [row.id], watched: row.watchStatus != .watched)
-        }
-        Button(row.isFavorite ? "Unfavorite" : "Favorite", systemImage: row.isFavorite ? "heart.slash" : "heart") {
-            model.setFavorite(ids: [row.id], isFavorite: !row.isFavorite)
         }
     }
 }
