@@ -48,6 +48,8 @@ final class LibraryPlayer {
     private var skipTarget: TimeInterval?
     private var skipTask: Task<Void, Never>?
     private var markedEnded = false
+    /// True once the video played to its end and the server has it as watched.
+    private(set) var hasFinished = false
     private var reportedFailure = false
     /// The last place that was playing. The player's own clock can go back to zero once it stops.
     private var lastPosition: TimeInterval = 0
@@ -90,6 +92,7 @@ final class LibraryPlayer {
         resumeDeadline = .distantFuture
         isPreparing = true
         markedEnded = false
+        hasFinished = false
         reportedFailure = false
         lastPosition = pendingResume ?? 0
         lastLength = nil
@@ -344,6 +347,7 @@ final class LibraryPlayer {
             markedEnded = true
             if WatchRules.reachedEnd(position: lastPosition, duration: lastLength) {
                 await onSample?(videoID, WatchRules.markWatched())
+                if generation == self.generation { hasFinished = true }
             } else {
                 await noteInterruption(videoID)
             }

@@ -1,0 +1,529 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {
+	};
+	objectVersion = 77;
+	objects = {
+
+/* Begin PBXFileReference section */
+		F2A200011111111111111002 /* YouTubeDLViewerTV.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = YouTubeDLViewerTV.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		F2A200011111111111111020 /* libYouTubeDLViewerCore.a */ = {isa = PBXFileReference; explicitFileType = archive.ar; includeInIndex = 0; path = libYouTubeDLViewerCore.a; sourceTree = BUILT_PRODUCTS_DIR; };
+		F2A200011111111111111082 /* YouTubeDLViewerTVUITests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = YouTubeDLViewerTVUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
+		F2A200011111111111110100 /* IndexSettings.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "IndexSettings.swift"; path = "../ios/YouTubeDLViewer/IndexSettings.swift"; sourceTree = SOURCE_ROOT; };
+		F2A200011111111111110101 /* LibraryModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "LibraryModel.swift"; path = "../ios/YouTubeDLViewer/LibraryModel.swift"; sourceTree = SOURCE_ROOT; };
+		F2A200011111111111110102 /* LibraryModel+Screens.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "LibraryModel+Screens.swift"; path = "../ios/YouTubeDLViewer/LibraryModel+Screens.swift"; sourceTree = SOURCE_ROOT; };
+		F2A200011111111111110103 /* LibraryPlayer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "LibraryPlayer.swift"; path = "../ios/YouTubeDLViewer/LibraryPlayer.swift"; sourceTree = SOURCE_ROOT; };
+		F2A200011111111111110104 /* ShareSettings.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "ShareSettings.swift"; path = "../ios/YouTubeDLViewer/ShareSettings.swift"; sourceTree = SOURCE_ROOT; };
+		F2A200011111111111110105 /* Thumb.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "Thumb.swift"; path = "../ios/YouTubeDLViewer/Thumb.swift"; sourceTree = SOURCE_ROOT; };
+		F2A200011111111111110106 /* VideoStage.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "VideoStage.swift"; path = "../ios/YouTubeDLViewer/VideoStage.swift"; sourceTree = SOURCE_ROOT; };
+		F2A200011111111111110150 /* TestServer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "TestServer.swift"; path = "../ios/YouTubeDLViewerUITests/TestServer.swift"; sourceTree = SOURCE_ROOT; };
+/* End PBXFileReference section */
+
+/* Begin PBXFileSystemSynchronizedRootGroup section */
+		F2A200011111111111111001 /* YouTubeDLViewerTV */ = {isa = PBXFileSystemSynchronizedRootGroup; explicitFileTypes = {}; explicitFolders = (); path = YouTubeDLViewerTV; sourceTree = "<group>"; };
+		F2A200011111111111111083 /* YouTubeDLViewerTVUITests */ = {isa = PBXFileSystemSynchronizedRootGroup; explicitFileTypes = {}; explicitFolders = (); path = YouTubeDLViewerTVUITests; sourceTree = "<group>"; };
+		F2A200011111111111111021 /* YouTubeDLViewerCore */ = {isa = PBXFileSystemSynchronizedRootGroup; explicitFileTypes = {}; explicitFolders = (); name = YouTubeDLViewerCore; path = ../Sources/YouTubeDLViewerCore; sourceTree = SOURCE_ROOT; };
+/* End PBXFileSystemSynchronizedRootGroup section */
+
+/* Begin PBXFrameworksBuildPhase section */
+		F2A200011111111111111005 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				F2A200011111111111111006 /* libYouTubeDLViewerCore.a in Frameworks */,
+				F2A200011111111111111007 /* SwiftVLC in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXFrameworksBuildPhase section */
+
+/* Begin PBXGroup section */
+		F2A200011111111111111012 = {
+			isa = PBXGroup;
+			children = (
+				F2A200011111111111111001 /* YouTubeDLViewerTV */,
+				F2A200011111111111111021 /* YouTubeDLViewerCore */,
+				F2A200011111111111111083 /* YouTubeDLViewerTVUITests */,
+				F2A200011111111111111016 /* Shared with the iPhone app */,
+				F2A200011111111111111014 /* Supporting */,
+				F2A200011111111111111013 /* Products */,
+			);
+			sourceTree = "<group>";
+		};
+		F2A200011111111111111013 /* Products */ = {
+			isa = PBXGroup;
+			children = (
+				F2A200011111111111111002 /* YouTubeDLViewerTV.app */,
+				F2A200011111111111111020 /* libYouTubeDLViewerCore.a */,
+				F2A200011111111111111082 /* YouTubeDLViewerTVUITests.xctest */,
+			);
+			name = Products;
+			sourceTree = "<group>";
+		};
+		F2A200011111111111111014 /* Supporting */ = {
+			isa = PBXGroup;
+			children = (
+				F2A200011111111111111015 /* Info.plist */,
+			);
+			path = Supporting;
+			sourceTree = "<group>";
+		};
+		F2A200011111111111111016 /* Shared with the iPhone app */ = {
+			isa = PBXGroup;
+			children = (
+				F2A200011111111111110100 /* IndexSettings.swift */,
+				F2A200011111111111110101 /* LibraryModel.swift */,
+				F2A200011111111111110102 /* LibraryModel+Screens.swift */,
+				F2A200011111111111110103 /* LibraryPlayer.swift */,
+				F2A200011111111111110104 /* ShareSettings.swift */,
+				F2A200011111111111110105 /* Thumb.swift */,
+				F2A200011111111111110106 /* VideoStage.swift */,
+				F2A200011111111111110150 /* TestServer.swift */,
+			);
+			name = "Shared with the iPhone app";
+			sourceTree = "<group>";
+		};
+/* End PBXGroup section */
+
+/* Begin PBXFileReference section */
+		F2A200011111111111111015 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
+/* End PBXFileReference section */
+
+/* Begin PBXNativeTarget section */
+		F2A200011111111111111010 /* YouTubeDLViewerTV */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = F2A200011111111111111040 /* Build configuration list for PBXNativeTarget "YouTubeDLViewerTV" */;
+			buildPhases = (
+				F2A200011111111111111008 /* Sources */,
+				F2A200011111111111111005 /* Frameworks */,
+				F2A200011111111111111009 /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+				F2A200011111111111111023 /* PBXTargetDependency */,
+			);
+			fileSystemSynchronizedGroups = (
+				F2A200011111111111111001 /* YouTubeDLViewerTV */,
+			);
+			name = YouTubeDLViewerTV;
+			packageProductDependencies = (
+				F2A200011111111111111004 /* SwiftVLC */,
+			);
+			productName = YouTubeDLViewerTV;
+			productReference = F2A200011111111111111002 /* YouTubeDLViewerTV.app */;
+			productType = "com.apple.product-type.application";
+		};
+		F2A200011111111111111022 /* YouTubeDLViewerCore */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = F2A200011111111111111027 /* Build configuration list for PBXNativeTarget "YouTubeDLViewerCore" */;
+			buildPhases = (
+				F2A200011111111111111025 /* Sources */,
+				F2A200011111111111111026 /* Frameworks */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			fileSystemSynchronizedGroups = (
+				F2A200011111111111111021 /* YouTubeDLViewerCore */,
+			);
+			name = YouTubeDLViewerCore;
+			productName = YouTubeDLViewerCore;
+			productReference = F2A200011111111111111020 /* libYouTubeDLViewerCore.a */;
+			productType = "com.apple.product-type.library.static";
+		};
+		F2A200011111111111111084 /* YouTubeDLViewerTVUITests */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = F2A200011111111111111088 /* Build configuration list for PBXNativeTarget "YouTubeDLViewerTVUITests" */;
+			buildPhases = (
+				F2A200011111111111111085 /* Sources */,
+				F2A200011111111111111086 /* Frameworks */,
+				F2A200011111111111111087 /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+				F2A200011111111111111081 /* PBXTargetDependency */,
+			);
+			fileSystemSynchronizedGroups = (
+				F2A200011111111111111083 /* YouTubeDLViewerTVUITests */,
+			);
+			name = YouTubeDLViewerTVUITests;
+			productName = YouTubeDLViewerTVUITests;
+			productReference = F2A200011111111111111082 /* YouTubeDLViewerTVUITests.xctest */;
+			productType = "com.apple.product-type.bundle.ui-testing";
+		};
+/* End PBXNativeTarget section */
+
+/* Begin PBXContainerItemProxy section */
+		F2A200011111111111111080 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = F2A200011111111111111011 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = F2A200011111111111111010;
+			remoteInfo = YouTubeDLViewerTV;
+		};
+		F2A200011111111111111024 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = F2A200011111111111111011 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = F2A200011111111111111022;
+			remoteInfo = YouTubeDLViewerCore;
+		};
+/* End PBXContainerItemProxy section */
+
+/* Begin PBXTargetDependency section */
+		F2A200011111111111111081 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = F2A200011111111111111010 /* YouTubeDLViewerTV */;
+			targetProxy = F2A200011111111111111080 /* PBXContainerItemProxy */;
+		};
+		F2A200011111111111111023 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = F2A200011111111111111022 /* YouTubeDLViewerCore */;
+			targetProxy = F2A200011111111111111024 /* PBXContainerItemProxy */;
+		};
+/* End PBXTargetDependency section */
+
+/* Begin PBXSourcesBuildPhase section */
+		F2A200011111111111111085 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				F2A200011111111111110250 /* TestServer.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXSourcesBuildPhase section */
+
+/* Begin PBXFrameworksBuildPhase section */
+		F2A200011111111111111086 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		F2A200011111111111111026 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXFrameworksBuildPhase section */
+
+/* Begin PBXResourcesBuildPhase section */
+		F2A200011111111111111087 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXResourcesBuildPhase section */
+
+/* Begin PBXProject section */
+		F2A200011111111111111011 /* Project object */ = {
+			isa = PBXProject;
+			attributes = {
+				BuildIndependentTargetsInParallel = 1;
+				LastSwiftUpdateCheck = 2730;
+				LastUpgradeCheck = 2730;
+				TargetAttributes = {
+					F2A200011111111111111010 = {
+						CreatedOnToolsVersion = 27.3;
+					};
+					F2A200011111111111111022 = {
+						CreatedOnToolsVersion = 27.3;
+					};
+					F2A200011111111111111084 = {
+						CreatedOnToolsVersion = 27.3;
+						TestTargetID = F2A200011111111111111010;
+					};
+				};
+			};
+			buildConfigurationList = F2A200011111111111111041 /* Build configuration list for PBXProject "YouTubeDLViewerTV" */;
+			developmentRegion = en;
+			hasScannedForEncodings = 0;
+			knownRegions = (
+				en,
+				Base,
+			);
+			mainGroup = F2A200011111111111111012;
+			minimizedProjectReferenceProxies = 1;
+			packageReferences = (
+				F2A200011111111111111031 /* XCRemoteSwiftPackageReference "SwiftVLC" */,
+			);
+			preferredProjectObjectVersion = 77;
+			productRefGroup = F2A200011111111111111013 /* Products */;
+			projectDirPath = "";
+			projectRoot = "";
+			targets = (
+				F2A200011111111111111010 /* YouTubeDLViewerTV */,
+				F2A200011111111111111022 /* YouTubeDLViewerCore */,
+				F2A200011111111111111084 /* YouTubeDLViewerTVUITests */,
+			);
+		};
+/* End PBXProject section */
+
+/* Begin PBXResourcesBuildPhase section */
+		F2A200011111111111111009 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXResourcesBuildPhase section */
+
+/* Begin PBXSourcesBuildPhase section */
+		F2A200011111111111111008 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				F2A200011111111111110200 /* IndexSettings.swift in Sources */,
+				F2A200011111111111110201 /* LibraryModel.swift in Sources */,
+				F2A200011111111111110202 /* LibraryModel+Screens.swift in Sources */,
+				F2A200011111111111110203 /* LibraryPlayer.swift in Sources */,
+				F2A200011111111111110204 /* ShareSettings.swift in Sources */,
+				F2A200011111111111110205 /* Thumb.swift in Sources */,
+				F2A200011111111111110206 /* VideoStage.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		F2A200011111111111111025 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXSourcesBuildPhase section */
+
+/* Begin PBXBuildFile section */
+		F2A200011111111111111006 /* libYouTubeDLViewerCore.a in Frameworks */ = {isa = PBXBuildFile; fileRef = F2A200011111111111111020 /* libYouTubeDLViewerCore.a */; };
+		F2A200011111111111111007 /* SwiftVLC in Frameworks */ = {isa = PBXBuildFile; productRef = F2A200011111111111111004 /* SwiftVLC */; };
+		F2A200011111111111110200 /* IndexSettings.swift in Sources */ = {isa = PBXBuildFile; fileRef = F2A200011111111111110100 /* IndexSettings.swift */; };
+		F2A200011111111111110201 /* LibraryModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = F2A200011111111111110101 /* LibraryModel.swift */; };
+		F2A200011111111111110202 /* LibraryModel+Screens.swift in Sources */ = {isa = PBXBuildFile; fileRef = F2A200011111111111110102 /* LibraryModel+Screens.swift */; };
+		F2A200011111111111110203 /* LibraryPlayer.swift in Sources */ = {isa = PBXBuildFile; fileRef = F2A200011111111111110103 /* LibraryPlayer.swift */; };
+		F2A200011111111111110204 /* ShareSettings.swift in Sources */ = {isa = PBXBuildFile; fileRef = F2A200011111111111110104 /* ShareSettings.swift */; };
+		F2A200011111111111110205 /* Thumb.swift in Sources */ = {isa = PBXBuildFile; fileRef = F2A200011111111111110105 /* Thumb.swift */; };
+		F2A200011111111111110206 /* VideoStage.swift in Sources */ = {isa = PBXBuildFile; fileRef = F2A200011111111111110106 /* VideoStage.swift */; };
+		F2A200011111111111110250 /* TestServer.swift in Sources */ = {isa = PBXBuildFile; fileRef = F2A200011111111111110150 /* TestServer.swift */; };
+/* End PBXBuildFile section */
+
+/* Begin XCBuildConfiguration section */
+		F2A200011111111111111050 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ENABLE_MODULES = YES;
+				COPY_PHASE_STRIP = NO;
+				DEBUG_INFORMATION_FORMAT = dwarf;
+				ENABLE_TESTABILITY = YES;
+				ENABLE_USER_SCRIPT_SANDBOXING = YES;
+				GCC_DYNAMIC_NO_PIC = NO;
+				GCC_OPTIMIZATION_LEVEL = 0;
+				TVOS_DEPLOYMENT_TARGET = 27.0;
+				ONLY_ACTIVE_ARCH = YES;
+				SDKROOT = appletvos;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = DEBUG;
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+				SWIFT_VERSION = 6.0;
+				TARGETED_DEVICE_FAMILY = 3;
+			};
+			name = Debug;
+		};
+		F2A200011111111111111051 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ENABLE_MODULES = YES;
+				COPY_PHASE_STRIP = NO;
+				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
+				ENABLE_NS_ASSERTIONS = NO;
+				ENABLE_USER_SCRIPT_SANDBOXING = YES;
+				TVOS_DEPLOYMENT_TARGET = 27.0;
+				SDKROOT = appletvos;
+				SWIFT_COMPILATION_MODE = wholemodule;
+				SWIFT_OPTIMIZATION_LEVEL = "-O";
+				SWIFT_VERSION = 6.0;
+				TARGETED_DEVICE_FAMILY = 3;
+				VALIDATE_PRODUCT = YES;
+			};
+			name = Release;
+		};
+		F2A200011111111111111052 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGNING_ALLOWED = YES;
+				CODE_SIGNING_REQUIRED = NO;
+				CURRENT_PROJECT_VERSION = 1;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = Supporting/Info.plist;
+				INFOPLIST_KEY_CFBundleDisplayName = "YouTube DL Viewer";
+				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.entertainment";
+				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				MARKETING_VERSION = 1.1.0;
+				OTHER_LDFLAGS = "-lsqlite3";
+				PRODUCT_BUNDLE_IDENTIFIER = local.youtubedl.viewer.tv;
+				PRODUCT_NAME = YouTubeDLViewerTV;
+				SWIFT_EMIT_LOC_STRINGS = YES;
+				SWIFT_STRICT_CONCURRENCY = complete;
+				SWIFT_VERSION = 6.0;
+				TARGETED_DEVICE_FAMILY = 3;
+			};
+			name = Debug;
+		};
+		F2A200011111111111111053 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGNING_ALLOWED = YES;
+				CODE_SIGNING_REQUIRED = NO;
+				CURRENT_PROJECT_VERSION = 1;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = Supporting/Info.plist;
+				INFOPLIST_KEY_CFBundleDisplayName = "YouTube DL Viewer";
+				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.entertainment";
+				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				MARKETING_VERSION = 1.1.0;
+				OTHER_LDFLAGS = "-lsqlite3";
+				PRODUCT_BUNDLE_IDENTIFIER = local.youtubedl.viewer.tv;
+				PRODUCT_NAME = YouTubeDLViewerTV;
+				SWIFT_EMIT_LOC_STRINGS = YES;
+				SWIFT_STRICT_CONCURRENCY = complete;
+				SWIFT_VERSION = 6.0;
+				TARGETED_DEVICE_FAMILY = 3;
+			};
+			name = Release;
+		};
+		F2A200011111111111111089 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGNING_ALLOWED = YES;
+				CODE_SIGNING_REQUIRED = NO;
+				CURRENT_PROJECT_VERSION = 1;
+				GENERATE_INFOPLIST_FILE = YES;
+				TVOS_DEPLOYMENT_TARGET = 27.0;
+				MARKETING_VERSION = 1.1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = local.youtubedl.viewer.tv.uitests;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SWIFT_EMIT_LOC_STRINGS = NO;
+				SWIFT_STRICT_CONCURRENCY = complete;
+				SWIFT_VERSION = 6.0;
+				TARGETED_DEVICE_FAMILY = 3;
+				TEST_TARGET_NAME = YouTubeDLViewerTV;
+			};
+			name = Debug;
+		};
+		F2A200011111111111111090 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGNING_ALLOWED = YES;
+				CODE_SIGNING_REQUIRED = NO;
+				CURRENT_PROJECT_VERSION = 1;
+				GENERATE_INFOPLIST_FILE = YES;
+				TVOS_DEPLOYMENT_TARGET = 27.0;
+				MARKETING_VERSION = 1.1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = local.youtubedl.viewer.tv.uitests;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SWIFT_EMIT_LOC_STRINGS = NO;
+				SWIFT_STRICT_CONCURRENCY = complete;
+				SWIFT_VERSION = 6.0;
+				TARGETED_DEVICE_FAMILY = 3;
+				TEST_TARGET_NAME = YouTubeDLViewerTV;
+			};
+			name = Release;
+		};
+		F2A200011111111111111028 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGNING_ALLOWED = NO;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SKIP_INSTALL = YES;
+			};
+			name = Debug;
+		};
+		F2A200011111111111111029 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGNING_ALLOWED = NO;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SKIP_INSTALL = YES;
+			};
+			name = Release;
+		};
+/* End XCBuildConfiguration section */
+
+/* Begin XCConfigurationList section */
+		F2A200011111111111111040 /* Build configuration list for PBXNativeTarget "YouTubeDLViewerTV" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				F2A200011111111111111052 /* Debug */,
+				F2A200011111111111111053 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		F2A200011111111111111041 /* Build configuration list for PBXProject "YouTubeDLViewerTV" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				F2A200011111111111111050 /* Debug */,
+				F2A200011111111111111051 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		F2A200011111111111111088 /* Build configuration list for PBXNativeTarget "YouTubeDLViewerTVUITests" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				F2A200011111111111111089 /* Debug */,
+				F2A200011111111111111090 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		F2A200011111111111111027 /* Build configuration list for PBXNativeTarget "YouTubeDLViewerCore" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				F2A200011111111111111028 /* Debug */,
+				F2A200011111111111111029 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+/* End XCConfigurationList section */
+
+/* Begin XCRemoteSwiftPackageReference section */
+		F2A200011111111111111031 /* XCRemoteSwiftPackageReference "SwiftVLC" */ = {
+			isa = XCRemoteSwiftPackageReference;
+			repositoryURL = "https://github.com/harflabs/SwiftVLC.git";
+			requirement = {
+				kind = exactVersion;
+				version = 1.1.0;
+			};
+		};
+/* End XCRemoteSwiftPackageReference section */
+
+/* Begin XCSwiftPackageProductDependency section */
+		F2A200011111111111111004 /* SwiftVLC */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = F2A200011111111111111031 /* XCRemoteSwiftPackageReference "SwiftVLC" */;
+			productName = SwiftVLC;
+		};
+/* End XCSwiftPackageProductDependency section */
+	};
+	rootObject = F2A200011111111111111011 /* Project object */;
+}

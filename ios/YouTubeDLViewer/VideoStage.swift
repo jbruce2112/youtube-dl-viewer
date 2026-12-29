@@ -12,9 +12,15 @@ import SwiftVLC
 /// always has a view that is in the window.
 @MainActor
 final class VideoStage {
+    #if os(tvOS)
+    private typealias Picture = VideoView
+    #else
+    private typealias Picture = PiPVideoView
+    #endif
+
     /// SwiftVLC's view can only be made by SwiftUI, which takes it apart when this hosting view changes windows.
     /// So this stays in one place behind the app, and only the view inside moves.
-    private let maker: UIHostingController<PiPVideoView>
+    private let maker: UIHostingController<Picture>
     let floating = FloatingPicture()
     private var picture: UIView?
     private var slots: [WeakSlot] = []
@@ -22,6 +28,9 @@ final class VideoStage {
     var onReady: (() -> Void)?
 
     init(player: Player) {
+        #if os(tvOS)
+        maker = UIHostingController(rootView: VideoView(player))
+        #else
         let floating = self.floating
         // Leaving the app while a video plays starts picture in picture, as other video apps do.
         maker = UIHostingController(rootView: PiPVideoView(
@@ -31,6 +40,7 @@ final class VideoStage {
             // Otherwise SwiftVLC pauses when the phone locks. The sound goes on instead, as it does with a plain VideoView.
             managesAudioSession: false
         ))
+        #endif
         maker.safeAreaRegions = []
         maker.view.frame = CGRect(x: 0, y: 0, width: 320, height: 180)
         maker.view.isUserInteractionEnabled = false
@@ -101,6 +111,16 @@ final class VideoStage {
     }
 }
 
+#if os(tvOS)
+/// SwiftVLC has no picture in picture on the Apple TV, so there is never a small window here.
+@MainActor
+final class FloatingPicture {
+    var onRestore: (() async -> Bool)?
+    var onClose: (() -> Void)?
+
+    func stop() {}
+}
+#else
 /// The iPhone's own picture in picture for the video on the stage. SwiftVLC turns it off in the simulator.
 @MainActor
 @Observable
@@ -155,6 +175,7 @@ final class FloatingPicture {
         }
     }
 }
+#endif
 
 /// A place on a screen that shows the picture.
 struct VideoSlot: UIViewRepresentable {

@@ -106,8 +106,8 @@ sqlite3 -cmd ".timeout 5000" "$WORK/data/libraries/$DATABASE" "
 
 TEST_RUNNER_INDEX_WORK="$WORK" TEST_RUNNER_INDEX_ARCHIVE="$ARCHIVE" \
 TEST_RUNNER_INDEX_URL="http://127.0.0.1:$PORT" TEST_RUNNER_INDEX_TOKEN="$TOKEN" xcodebuild \
-  -project ios/YouTubeDLViewer.xcodeproj \
-  -scheme YouTubeDLViewer \
+  -project "${TEST_PROJECT:-ios/YouTubeDLViewer.xcodeproj}" \
+  -scheme "${TEST_SCHEME:-YouTubeDLViewer}" \
   -destination "${TEST_DESTINATION:-platform=iOS Simulator,name=iPhone 17,OS=27.3}" \
-  -derivedDataPath .derivedData/ios \
+  -derivedDataPath "${TEST_BUILD:-.derivedData/ios}" \
   test "$@"
