@@ -36,6 +36,8 @@ final class LibraryFlowUITests: XCTestCase {
 
         remote.press(.menu)
         XCTAssertTrue(app.buttons["Settings"].waitForExistence(timeout: 5), app.debugDescription)
+        // Lets the player finish fading out.
+        RunLoop.current.run(until: Date().addingTimeInterval(1.5))
         attach("05-back")
         focus(lecture, app: app)
         remote.press(.select)

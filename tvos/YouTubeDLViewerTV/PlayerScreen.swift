@@ -92,14 +92,15 @@ struct PlayerScreen: View {
             if let error = player.playbackError {
                 Text(error)
                     .font(.callout)
-            }
-            HStack(spacing: 24) {
-                Image(systemName: isPlaying ? "play.fill" : "pause.fill")
-                    .accessibilityLabel(isPlaying ? "Playing" : "Paused")
-                ProgressView(value: length > 0 ? min(max(position / length, 0), 1) : 0)
-                    .tint(.white)
-                Text("\(Format.duration(position)) / \(Format.duration(length > 0 ? length : nil))")
-                    .font(.callout.monospacedDigit())
+            } else {
+                HStack(spacing: 24) {
+                    Image(systemName: isPlaying ? "play.fill" : "pause.fill")
+                        .accessibilityLabel(isPlaying ? "Playing" : "Paused")
+                    ProgressView(value: length > 0 ? min(max(position / length, 0), 1) : 0)
+                        .tint(.white)
+                    Text("\(Format.duration(position)) / \(Format.duration(length > 0 ? length : nil))")
+                        .font(.callout.monospacedDigit())
+                }
             }
         }
         .foregroundStyle(.white)

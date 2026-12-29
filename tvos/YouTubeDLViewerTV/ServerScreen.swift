@@ -14,9 +14,12 @@ struct ServerScreen: View {
                     .autocorrectionDisabled()
                     .keyboardType(.URL)
                     .accessibilityIdentifier("server-address")
+                    // The field draws its own shape.
+                    .listRowBackground(Color.clear)
                 SecureField("Access token", text: $token)
                     .textContentType(.password)
                     .accessibilityIdentifier("server-token")
+                    .listRowBackground(Color.clear)
                 Button("Connect") {
                     model.saveIndexServer(url: url, token: token)
                     token = ""
@@ -30,7 +33,8 @@ struct ServerScreen: View {
                      : "Your iPhone can type here: open the keyboard notification that appears on it.")
             }
             Section {
-                if let status = model.statusBanner {
+                // Without an address the status only says to add one, which is what this screen is for.
+                if !model.indexServerURL.isEmpty, let status = model.statusBanner {
                     Text(status)
                         .foregroundStyle(.secondary)
                 }

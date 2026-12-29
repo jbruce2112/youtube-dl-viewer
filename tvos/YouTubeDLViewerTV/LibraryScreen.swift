@@ -81,7 +81,7 @@ private struct VideoCard: View {
                 .hoverEffect(.highlight)
             Text(row.title)
                 .font(.callout.weight(.semibold))
-                .lineLimit(2, reservesSpace: true)
+                .lineLimit(2)
                 .multilineTextAlignment(.leading)
                 .frame(maxWidth: .infinity, alignment: .leading)
             Text(subtitle)

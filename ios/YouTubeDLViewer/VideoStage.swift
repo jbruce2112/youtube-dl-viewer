@@ -68,6 +68,10 @@ final class VideoStage {
         if let next = slots.last?.view {
             show(in: next)
         } else if picture !== maker.view {
+            #if os(tvOS)
+            // The library has a clear background on the Apple TV, so the black picture would show through it.
+            maker.view.alpha = 0
+            #endif
             maker.view.addSubview(picture)
         }
     }
