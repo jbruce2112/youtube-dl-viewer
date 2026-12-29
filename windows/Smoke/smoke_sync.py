@@ -9,7 +9,7 @@ import time
 
 from pywinauto import Desktop, mouse
 
-from smoke import APP, check, describe, run, shot, wait, write_settings
+from smoke import APP, check, describe, main_window, run, shot, wait, write_settings
 from stub_server import StubServer
 
 
@@ -17,7 +17,7 @@ def main():
     stub = StubServer()
     write_settings(f"http://127.0.0.1:{stub.port}")
     app = subprocess.Popen([APP / "YouTubeDLViewer.exe"])
-    window = wait(lambda: next((w for w in Desktop(backend="uia").windows(process=app.pid) if w.is_visible()), None), 60)
+    window = main_window(app.pid)
     try:
         if check("the window opens without a server", window is not None):
             use(app, window, stub)

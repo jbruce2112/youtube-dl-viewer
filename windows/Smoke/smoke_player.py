@@ -23,7 +23,7 @@ from PIL import ImageGrab
 from pywinauto import Desktop, keyboard, mouse
 
 import stub_server
-from smoke import APP, DATA, check, failures, player_windows, point, run, shot, wait, windows_report, write_settings
+from smoke import APP, DATA, check, failures, main_window, player_windows, point, run, shot, wait, windows_report, write_settings
 from stub_server import StubServer
 
 LENGTH = 240
@@ -85,7 +85,7 @@ class Player:
     def __init__(self, stub):
         self.stub = stub
         self.app = subprocess.Popen([APP / "YouTubeDLViewer.exe"])
-        self.window = wait(lambda: next((w for w in Desktop(backend="uia").windows(process=self.app.pid) if w.is_visible()), None), 60)
+        self.window = main_window(self.app.pid)
         wait(lambda: self.text("Bravo"), 40)
 
     def text(self, name):

@@ -57,6 +57,13 @@ def point(x, y):
     time.sleep(0.05)
 
 
+def main_window(pid):
+    """The app's main window. While the app starts, an inner part of it can be listed as a window of its own,
+    and that part can't be closed or minimized."""
+    return wait(lambda: next((w for w in Desktop(backend="uia").windows(process=pid)
+                              if w.is_visible() and w.element_info.class_name == "WinUIDesktopWin32WindowClass"), None), 60)
+
+
 def player_windows(pid):
     """The handles of the player's own window, while it shows. It has no other name than this."""
     found = []
@@ -106,7 +113,7 @@ def main():
     stub.start()
     write_settings(f"http://127.0.0.1:{stub.port}")
     app = subprocess.Popen([APP / "YouTubeDLViewer.exe"])
-    window = wait(lambda: next((w for w in Desktop(backend="uia").windows(process=app.pid) if w.is_visible()), None), 60)
+    window = main_window(app.pid)
     check("the window opens", window is not None)
     if window is None:
         shot("no-window")

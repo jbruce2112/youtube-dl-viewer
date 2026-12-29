@@ -10,7 +10,7 @@ import time
 from PIL import ImageGrab
 from pywinauto import Desktop, keyboard, mouse
 
-from smoke import APP, check, describe, point, run, shot, wait, windows_report, write_settings
+from smoke import APP, check, describe, main_window, point, run, shot, wait, windows_report, write_settings
 from stub_server import StubServer
 
 NAMES = ["Delta 10", "Alpha", "Echo 9", "Bravo", "Charlie"]
@@ -20,7 +20,7 @@ class Window:
     def __init__(self, stub):
         self.stub = stub
         self.app = subprocess.Popen([APP / "YouTubeDLViewer.exe"])
-        self.main = wait(lambda: next((w for w in self.windows() if w.is_visible()), None), 60)
+        self.main = main_window(self.app.pid)
 
     def windows(self):
         return Desktop(backend="uia").windows(process=self.app.pid)
