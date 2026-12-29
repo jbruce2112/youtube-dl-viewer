@@ -250,6 +250,7 @@ struct FileFingerprint: Equatable, Sendable {
     var infoMTime: TimeInterval
     var infoSize: Int64
     var metadataVersion: Int
+    var thumbnailPath: String?
 }
 
 struct IndexedFile: Sendable {

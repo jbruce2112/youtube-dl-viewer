@@ -20,10 +20,12 @@ final class LibraryFlowUITests: XCTestCase {
         remote.press(.playPause)
         XCTAssertTrue(waitForPosition(app, atLeast: 1), app.debugDescription)
         attach("03-playing")
+        // The video can start at a place that another test left.
+        let start = max(position(app), 0)
         for _ in 0..<3 {
             remote.press(.right)
         }
-        XCTAssertTrue(waitForPosition(app, atLeast: 30), app.debugDescription)
+        XCTAssertTrue(waitForPosition(app, atLeast: start + 30), app.debugDescription)
 
         remote.press(.playPause)
         XCTAssertTrue(app.images["Paused"].waitForExistence(timeout: 5), app.debugDescription)
@@ -259,7 +261,10 @@ final class LibraryFlowUITests: XCTestCase {
     @MainActor
     private func position(_ app: XCUIApplication) -> Int {
         let label = app.staticTexts.matching(NSPredicate(format: "label MATCHES %@", "[0-9:]+ / [0-9:]+")).firstMatch
-        guard label.exists, let position = label.label.components(separatedBy: " / ").first else { return -1 }
+        // One look at it, because the clock can hide between two.
+        guard let text = (try? label.snapshot())?.label, let position = text.components(separatedBy: " / ").first else {
+            return -1
+        }
         return position.split(separator: ":").reduce(0) { $0 * 60 + (Int($1) ?? 0) }
     }
 
