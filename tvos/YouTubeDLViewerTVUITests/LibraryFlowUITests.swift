@@ -169,6 +169,27 @@ final class LibraryFlowUITests: XCTestCase {
         attach("15-found")
     }
 
+    @MainActor
+    func testShowsTheSavedListWhileTheServerIsAway() throws {
+        let away = try TestServer.folder("INDEX_WORK").appendingPathComponent("server-away")
+        defer { try? FileManager.default.removeItem(at: away) }
+        let app = try launch()
+        XCTAssertTrue(app.staticTexts["Newest"].waitForExistence(timeout: 20), app.debugDescription)
+        // Time to save the list that shows while the server is away.
+        RunLoop.current.run(until: Date().addingTimeInterval(2))
+        app.terminate()
+        try Data().write(to: away)
+        RunLoop.current.run(until: Date().addingTimeInterval(2))
+
+        app.launch()
+        XCTAssertTrue(app.staticTexts["Newest"].waitForExistence(timeout: 20), app.debugDescription)
+        let note = app.staticTexts["The index server isn't answering. This is the list from last time."]
+        XCTAssertTrue(note.waitForExistence(timeout: 20), app.debugDescription)
+        attach("16-server-away")
+        try FileManager.default.removeItem(at: away)
+        XCTAssertTrue(note.waitForNonExistence(timeout: 60), app.debugDescription)
+    }
+
     /// Moves the focus up to the tabs and along to this one. A tab opens as soon as it has the focus.
     @MainActor
     private func openTab(_ name: String, app: XCUIApplication) {

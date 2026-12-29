@@ -1,6 +1,6 @@
 # YouTube DL Viewer
 
-Browse, search and watch a folder of videos saved with youtube-dl or yt-dlp, on a Mac, an iPhone, an iPad or a Windows PC.
+Browse, search and watch a folder of videos saved with youtube-dl or yt-dlp, on a Mac, an iPhone, an iPad, an Apple TV or a Windows PC.
 
 A small server reads the folder and keeps the library: titles, channels, tags, comments, thumbnails and what you've watched. The apps stream from it, so every device shows the same library and picks up where the last one stopped. Nothing deletes or changes your video files.
 
@@ -29,6 +29,8 @@ A small server reads the folder and keeps the library: titles, channels, tags, c
 - **Read** each video's description and top comments.
 - **Check the library**: its size and formats, what's missing, and, on the Mac and Windows, duplicate copies.
 
+The Apple TV app is for watching. It plays full screen and leaves out picture in picture and the library check.
+
 If the server is out of reach, the apps still show the last list they saved.
 
 ## Get started
@@ -47,6 +49,7 @@ On a Mac, `swift run YouTubeDLIndexServer` works too. The [server guide](docs/in
 | --- | --- | --- |
 | Mac | macOS 27 | `./scripts/build-app.sh release`, then open `dist/YouTube DL Viewer.app` |
 | iPhone and iPad | iOS 27 | Open `ios/YouTubeDLViewer.xcodeproj` in Xcode |
+| Apple TV | tvOS 27 | Open `tvos/YouTubeDLViewerTV.xcodeproj` in Xcode |
 | Windows | .NET 10 SDK | See [windows/README.md](windows/README.md) |
 
 ## Get the most from your downloads
@@ -64,6 +67,7 @@ Keep the video id in the filename. The server uses it to fetch tags, comments an
 ```bash
 swift test                # the server and the shared code
 ./scripts/test-ios.sh     # the iPhone app, in the simulator (needs ffmpeg)
+./scripts/test-tvos.sh    # the Apple TV app, in the simulator (needs ffmpeg)
 ```
 
-The iPhone tests make their own sample library. `./scripts/make-sample-archive.sh` makes a small one to try by hand. The Windows app is built and tested on GitHub when files in `windows/` change.
+The iPhone and Apple TV tests make their own sample library. `./scripts/make-sample-archive.sh` makes a small one to try by hand. The Windows app is built and tested on GitHub when files in `windows/` change.
