@@ -509,10 +509,10 @@
 /* Begin XCRemoteSwiftPackageReference section */
 		F2A200011111111111111031 /* XCRemoteSwiftPackageReference "SwiftVLC" */ = {
 			isa = XCRemoteSwiftPackageReference;
-			repositoryURL = "https://github.com/harflabs/SwiftVLC.git";
+			repositoryURL = "https://github.com/jbruce2112/SwiftVLC.git";
 			requirement = {
-				kind = exactVersion;
-				version = 1.1.0;
+				kind = revision;
+				revision = 2cb151b8f7368c556c7dd144c00a58da385a5617;
 			};
 		};
 /* End XCRemoteSwiftPackageReference section */
