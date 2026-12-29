@@ -249,6 +249,52 @@ final class LibraryFlowUITests: XCTestCase {
     }
 
     @MainActor
+    func testStatusShowsTheLastBackupAndAFailedOne() throws {
+        let work = try TestServer.folder("INDEX_WORK")
+        let away = work.appendingPathComponent("server-away")
+        let backups = work.appendingPathComponent("data/backups")
+        let files = FileManager.default
+        defer { try? files.removeItem(at: away) }
+        func pause(_ seconds: TimeInterval) { RunLoop.current.run(until: Date().addingTimeInterval(seconds)) }
+        // The server tries a backup as soon as it starts.
+        func restart(changing change: () throws -> Void) throws {
+            try Data().write(to: away)
+            pause(2)
+            try change()
+            try files.removeItem(at: away)
+            pause(5)
+        }
+        func status(_ app: XCUIApplication) {
+            let options = app.buttons["Library Options"]
+            XCTAssertTrue(options.waitForExistence(timeout: 20), app.debugDescription)
+            options.tap()
+            app.buttons["Library Status"].tap()
+        }
+        func text(_ app: XCUIApplication, _ words: String) -> XCUIElement {
+            app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", words)).firstMatch
+        }
+
+        // A file where the folder belongs makes every copy fail.
+        try restart {
+            try? files.removeItem(at: backups)
+            try Data().write(to: backups)
+        }
+        let app = try launch()
+        status(app)
+        XCTAssertTrue(text(app, "The server will try again.").waitForExistence(timeout: 15), app.debugDescription)
+        XCTAssertTrue(text(app, "No backup yet.").exists, app.debugDescription)
+        attach(app, name: "20-backup-failed")
+        app.terminate()
+
+        try restart { try files.removeItem(at: backups) }
+        app.launch()
+        status(app)
+        XCTAssertTrue(text(app, "Last backup: ").waitForExistence(timeout: 15), app.debugDescription)
+        XCTAssertFalse(text(app, "The server will try again.").exists, app.debugDescription)
+        attach(app, name: "21-backup-made")
+    }
+
+    @MainActor
     func testMarkStaysWhileTheVideoIsInThePlayer() throws {
         let app = try launch()
         playFromStart("Lecture Notes", app)

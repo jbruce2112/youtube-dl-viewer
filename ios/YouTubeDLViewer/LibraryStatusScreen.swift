@@ -18,6 +18,14 @@ struct LibraryStatusScreen: View {
                             Label(problem, systemImage: "exclamationmark.triangle")
                                 .foregroundStyle(.secondary)
                         }
+                        if let warning = stats.backup?.warning {
+                            Label {
+                                Text(warning)
+                            } icon: {
+                                Image(systemName: "exclamationmark.triangle.fill")
+                                    .foregroundStyle(.orange)
+                            }
+                        }
                         StatusOverview(stats: stats)
                         StatusFormats(stats: stats)
                         StatusCoverage(stats: stats)
@@ -90,7 +98,7 @@ private struct StatusOverview: View {
             }
             .padding(.vertical, 4)
         } footer: {
-            Text(scanLine + "\n" + watchedNote)
+            Text(([scanLine] + backupLine + [watchedNote]).joined(separator: "\n"))
         }
     }
 
@@ -127,6 +135,10 @@ private struct StatusOverview: View {
     private var scanLine: String {
         guard let date = stats.lastScan else { return "Not scanned yet." }
         return "Last rescan: \(Format.fileTimestamp(date))"
+    }
+
+    private var backupLine: [String] {
+        stats.backup.map { [$0.line + ($0.lastCopy == nil ? "." : "")] } ?? []
     }
 
     private var watchedNote: String {
