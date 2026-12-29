@@ -168,14 +168,26 @@ public final class IndexServer: @unchecked Sendable {
     }
 
     public func stop() {
+        guard closeListener() else { return }
+        let service = service
+        Task { await service.shutdown() }
+    }
+
+    /// Like `stop()`, and returns once the work has been told to stop and the databases are closed.
+    public func shutDown() async {
+        guard closeListener() else { return }
+        await service.shutdown()
+    }
+
+    /// False when the server was already stopped.
+    private func closeListener() -> Bool {
         lock.lock()
         let already = stopped
         stopped = true
         lock.unlock()
-        guard !already else { return }
+        guard !already else { return false }
         POSIX.close(listenFD)
-        let service = service
-        Task { await service.shutdown() }
+        return true
     }
 
     private func acceptLoop() {
@@ -530,7 +542,7 @@ private actor IndexService {
     private var tickets: [String: MediaTicket] = [:]
     private var frameTasks: [String: Task<Void, Never>] = [:]
     private var frameRequests: Set<String> = []
-    /// Files ffmpeg could not read. They are tried again when the server restarts.
+    /// Files ffmpeg could not read. They are tried again after a rescan.
     private var frameFailures: [String: Set<Int64>] = [:]
     /// Videos handled in the current run.
     private var frameCompleted: [String: Int] = [:]
@@ -1760,7 +1772,10 @@ private actor IndexService {
         scans[database]?.error = error ?? summary?.withheldMessage
         if let summary {
             // With the drive away, each missing file would count as one ffmpeg can't read.
-            if summary.withheld == nil { beginFrames(database) }
+            if summary.withheld == nil {
+                if !summary.cancelled { frameFailures[database] = nil }
+                beginFrames(database)
+            }
             beginMedia(database)
             beginGrouping(database)
         }

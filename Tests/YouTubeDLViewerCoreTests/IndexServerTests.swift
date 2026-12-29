@@ -564,5 +564,25 @@ final class IndexServerTests: XCTestCase {
         XCTAssertEqual(status.completed, status.total)
         XCTAssertEqual(status.idleCaption, "1 video could not be read.")
         XCTAssertEqual(status.soundOnly, [soundID])
+
+        // The file is readable now, so the next rescan tries it again without a restart.
+        let brokenID = try XCTUnwrap(listed.first { $0.videoID == "ccccccccccc" }?.id)
+        let clip = Process()
+        clip.executableURL = ffmpeg
+        clip.arguments = [
+            "-nostdin", "-v", "error", "-y", "-f", "lavfi", "-i", "testsrc=s=320x180:d=2:r=10",
+            "-c:v", "mpeg4", archive.appendingPathComponent("Broken [ccccccccccc].mp4").path,
+        ]
+        try clip.run()
+        clip.waitUntilExit()
+        XCTAssertEqual(clip.terminationStatus, 0)
+        _ = try await client.startRescan()
+        for _ in 0..<200 {
+            status = try await client.frameSnapshotStatus(after: 0)
+            if status.made == 1 { break }
+            try await Task.sleep(nanoseconds: 100_000_000)
+        }
+        XCTAssertEqual(status.ready.map(\.id), [brokenID])
+        XCTAssertEqual(status.failed, 0)
     }
 }

@@ -4,10 +4,9 @@
     {
       "identity" : "swiftvlc",
       "kind" : "remoteSourceControl",
-      "location" : "https://github.com/harflabs/SwiftVLC.git",
+      "location" : "https://github.com/jbruce2112/SwiftVLC.git",
       "state" : {
-        "revision" : "8eb05c615ae35497d72c2285d963ebb8f8e7f3c3",
-        "version" : "1.1.0"
+        "revision" : "2cb151b8f7368c556c7dd144c00a58da385a5617"
       }
     }
   ],
