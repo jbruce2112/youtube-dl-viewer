@@ -371,6 +371,57 @@ final class RemovalTests: XCTestCase {
         XCTAssertEqual(queue.pending.map(\.videoID), ["ccccccccccc"])
     }
 
+    func testAThumbnailCanComeBackAfterTheImageBesideTheVideoIsDeleted() async throws {
+        let library = try Library()
+        defer { library.destroy() }
+        let video = "Clip [aaaaaaaaaaa].mp4"
+        try library.write(video)
+        try library.write("Clip [aaaaaaaaaaa].jpg")
+        try await library.scan()
+        let first = try await library.detail(video)
+        let id = try XCTUnwrap(first?.id)
+        let image = try XCTUnwrap(first?.thumbnailPath)
+        XCTAssertTrue(image.hasSuffix("/Clip [aaaaaaaaaaa].jpg"))
+        // What the server records when it finds the image itself.
+        try await library.store.assignFetchedThumbnail(videoID: id, path: image)
+
+        try library.remove("Clip [aaaaaaaaaaa].jpg")
+        let summary = try await library.scan()
+        XCTAssertEqual(summary.updated, 1)
+        let without = try await library.detail(video)
+        XCTAssertNil(without?.thumbnailPath)
+        let pending = try await library.store.thumbnailFetchQueue().pending.map(\.id)
+        XCTAssertEqual(pending, [id])
+        let isFirstMiss = try await library.store.recordThumbnailMiss(videoID: id)
+        XCTAssertTrue(isFirstMiss)
+        let frames = try await library.store.frameSnapshotQueue().map(\.id)
+        XCTAssertEqual(frames, [id])
+
+        try library.write("Clip [aaaaaaaaaaa].png")
+        try await library.scan()
+        let replaced = try await library.detail(video)
+        XCTAssertEqual(replaced?.thumbnailPath?.hasSuffix("/Clip [aaaaaaaaaaa].png"), true)
+        let again = try await library.scan()
+        XCTAssertEqual(again.unchanged, 1)
+    }
+
+    func testARescanLeavesADownloadedThumbnailAlone() async throws {
+        let library = try Library()
+        defer { library.destroy() }
+        try library.write("Clip [aaaaaaaaaaa].mp4")
+        try await library.scan()
+        let found = try await library.detail("Clip [aaaaaaaaaaa].mp4")
+        let id = try XCTUnwrap(found?.id)
+        let stored = library.root.appendingPathComponent("thumbnails/\(id).jpg").path
+        try await library.store.assignFetchedThumbnail(videoID: id, path: stored)
+        let summary = try await library.scan()
+        XCTAssertEqual(summary.unchanged, 1)
+        let after = try await library.detail("Clip [aaaaaaaaaaa].mp4")
+        XCTAssertEqual(after?.thumbnailPath, stored)
+        let pending = try await library.store.thumbnailFetchQueue().pending
+        XCTAssertEqual(pending, [])
+    }
+
     func testAnotherCopyKeepsItsOwnTags() async throws {
         let library = try Library()
         defer { library.destroy() }

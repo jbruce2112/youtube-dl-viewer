@@ -21,7 +21,7 @@ public struct FrameSnapshotStatus: Codable, Equatable, Sendable {
     public var total: Int
     /// Videos in the library whose thumbnail is a frame the server took.
     public var made: Int
-    /// Files ffmpeg could not read since the server started.
+    /// Files ffmpeg could not read. They are tried again after a rescan.
     public var failed: Int
     public var note: String?
     /// Frames saved after the moment the client asked about, oldest first.

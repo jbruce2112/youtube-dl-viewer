@@ -78,7 +78,8 @@ class Ear:
         started = time.time() + 0.3
         time.sleep(seconds + 0.3)
         entries = [levels for at, levels in self.heard if at >= started + 0.25]
-        return {video for levels in entries for video, level in levels.items() if level > 0.003}
+        # A video's own tone is about 0.1. A busy machine leaves gaps in the recording, and they spread some of it, up to 0.0035, to other tones.
+        return {video for levels in entries for video, level in levels.items() if level > 0.01}
 
 
 class Player:
