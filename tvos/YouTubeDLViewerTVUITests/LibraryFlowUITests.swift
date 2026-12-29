@@ -147,6 +147,9 @@ final class LibraryFlowUITests: XCTestCase {
         XCTAssertTrue(waitForPosition(app, atLeast: 1), app.debugDescription)
         XCUIRemote.shared.press(.menu)
         XCTAssertTrue(favorite.waitForExistence(timeout: 5), app.debugDescription)
+        // Back has to leave the page from here too, not the app.
+        XCUIRemote.shared.press(.up)
+        XCUIRemote.shared.press(.up)
         XCUIRemote.shared.press(.menu)
         XCTAssertTrue(rick.waitForExistence(timeout: 5), app.debugDescription)
     }
@@ -158,6 +161,8 @@ final class LibraryFlowUITests: XCTestCase {
         let field = app.searchFields.firstMatch
         XCTAssertTrue(field.waitForExistence(timeout: 10), app.debugDescription)
         attach("14-search")
+        // The keyboard only takes letters while it has the focus, and the tab still has it.
+        XCUIRemote.shared.press(.down)
         field.typeText("Reykjavik")
         XCTAssertTrue(app.buttons["Björk — Live in Reykjavik"].waitForExistence(timeout: 10), app.debugDescription)
         XCTAssertFalse(app.buttons["Lecture Notes"].exists)
@@ -206,14 +211,19 @@ final class LibraryFlowUITests: XCTestCase {
     /// Walks the focus to a card, by where it is compared to the card that has the focus now.
     @MainActor
     private func focus(_ target: XCUIElement, app: XCUIApplication) {
-        let focused = app.buttons.matching(NSPredicate(format: "hasFocus == true")).firstMatch
+        // Any kind of element, because a menu that has the focus is not a button.
+        let focused = app.descendants(matching: .any).matching(NSPredicate(format: "hasFocus == true")).firstMatch
+        var last = CGRect.null
         for _ in 0..<30 {
             if target.hasFocus { return }
             guard focused.waitForExistence(timeout: 5) else { break }
             let from = focused.frame, to = target.frame
-            if to.midY > from.maxY {
+            // Up and down do nothing where the next row has no card, such as past the end of the last one.
+            let isStuck = from == last
+            last = from
+            if to.midY > from.maxY, !isStuck {
                 XCUIRemote.shared.press(.down)
-            } else if to.midY < from.minY {
+            } else if to.midY < from.minY, !isStuck {
                 XCUIRemote.shared.press(.up)
             } else {
                 XCUIRemote.shared.press(to.midX > from.midX ? .right : .left)

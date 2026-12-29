@@ -193,6 +193,8 @@ private struct ReadableCard<Content: View>: View {
             .focusable()
             .focused($isFocused)
             .focusEffectDisabled()
+            // The text lines up with its heading, and the highlight goes past it.
+            .padding(.horizontal, -20)
     }
 }
 
