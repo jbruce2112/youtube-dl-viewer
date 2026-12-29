@@ -134,6 +134,7 @@ server.start()
 // Stay on the main thread. A top-level await resumes on another thread, and
 // dispatchMain() then traps in libdispatch on Linux.
 Task {
+    await server.backUpOnSchedule()
     await server.snapshotAll()
     await server.readMediaAll()
     await server.groupAll()

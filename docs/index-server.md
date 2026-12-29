@@ -40,6 +40,7 @@ The container keeps its files in the `index-data` volume:
 
 - Config: `/var/lib/youtube-dl-viewer/index-server.json`
 - Databases: `/var/lib/youtube-dl-viewer/data`
+- Copies of the databases: `/var/lib/youtube-dl-viewer/data/backups`
 - yt-dlp: `/var/lib/youtube-dl-viewer/data/tools/yt-dlp`
 
 The image comes with yt-dlp. The server keeps its own copy in the volume and updates it once a day, because an old yt-dlp stops working when YouTube changes. It does not use or change a yt-dlp installed on the Ubuntu machine.
@@ -84,7 +85,7 @@ docker compose exec index cat /var/lib/youtube-dl-viewer/index-server.json
 
 Copy `token` into each app. Leave `xAIKey` in the file when it has a value.
 
-`docker compose logs index` shows the listen address and the data directory. `docker compose down` stops the container and leaves the `index-data` volume in place. Removing that volume deletes the config and the databases.
+`docker compose logs index` shows the listen address and the data directory. `docker compose down` stops the container and leaves the `index-data` volume in place. Removing that volume deletes the config, the databases and their copies.
 
 ### Updating
 
@@ -106,9 +107,52 @@ To run the server from the source in the repo directory instead, use `docker com
 - Walks the archive once the last rescan is 6 hours old. Rescan in an app asks for one right away.
 - Asks YouTube, with yt-dlp, for missing tags and thumbnails and up to 30 top comments per video. It asks about one video at a time, 10 seconds apart, and waits an hour when YouTube stops answering. About every 3 months it checks that each video is still on YouTube.
 - Sends each title and its tags to the xAI API, which names one to three subjects. A video is sent again only when its title or tags change. A subject becomes a collection once at least three videos share it, unless most of the library does.
+- Copies each database once a day and keeps the last 7 copies. See [Backups](#backups).
 - Pause, in the Mac and Windows apps, stops the fetching or the grouping for 7 days, also across restarts. Resume ends the pause early.
 
 There is one SQLite file per archive, named after the archive's path. Watch progress, favorites and recently viewed videos live in it and survive a rescan. When a rescan drops the last copy of a video, its comments and stored thumbnail go too. The server never deletes a video file.
+
+## Backups
+
+The server copies each database once a day, without stopping, and checks that the copy is intact. The last 7 daily copies stay. Before a newer server changes a database's tables, it makes one more copy, and keeps the latest of those. A library with no videos is not copied.
+
+The copies hold watch progress, favorites, recently viewed videos, collections, tags and comments. They do not hold the videos, the thumbnails, the token or the xAI key. They are in the same volume as the databases, so they help after a mistake or a damaged database, and not when the volume or its disk is lost.
+
+A copy that fails leaves the older ones in place and is tried again after an hour. The log says so on a line that starts with `[backup]`:
+
+```bash
+docker compose logs index | grep backup
+```
+
+### Restoring one
+
+List the copies. The times in the names are UTC:
+
+```bash
+docker compose exec index sh -c 'cd /var/lib/youtube-dl-viewer/data/backups && ls -l */*.sqlite'
+```
+
+Stop the server, put the chosen copy in place, and start it again. Set `copy` to a name from that list:
+
+```bash
+docker compose stop index
+docker compose run --rm -e copy='FOLDER/daily-2026-12-29-030000.sqlite' --entrypoint sh index -c '
+  set -e
+  cd /var/lib/youtube-dl-viewer/data
+  test -f "backups/$copy"
+  live="libraries/$(dirname "$copy").sqlite"
+  rm -f "$live.old" "$live.old-wal" "$live.old-shm"
+  for end in "" -wal -shm; do
+    if [ -e "$live$end" ]; then mv "$live$end" "$live.old$end"; fi
+  done
+  cp "backups/$copy" "$live"
+  echo "Restored $copy"'
+docker compose up -d
+```
+
+The database it replaces stays beside the restored one with `.old` in its name, until the next restore. Move all three files as above. A `-wal` file left from the old database would damage the restored one. Anything watched or marked since the copy was made is gone, and the next rescan adds videos downloaded since then.
+
+On a Mac, quit the server and do the same in `server-data`.
 
 ## In the apps
 

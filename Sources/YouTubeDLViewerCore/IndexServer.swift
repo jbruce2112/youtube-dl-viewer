@@ -162,6 +162,11 @@ public final class IndexServer: @unchecked Sendable {
         await service.rescanOnSchedule(every: interval)
     }
 
+    /// Copies each library's database once the newest copy is a day old. Returns at once.
+    public func backUpOnSchedule() async {
+        await service.backUpOnSchedule()
+    }
+
     public func stop() {
         lock.lock()
         let already = stopped
@@ -510,6 +515,11 @@ private actor IndexService {
     /// When each library's last rescan started, including one that failed or was stopped.
     private var scanStarts: [String: Date] = [:]
     private var scheduleTask: Task<Void, Never>?
+    private var backupTask: Task<Void, Never>?
+    /// When each library was last copied by the schedule, or failed to be.
+    private var backupAttempts: [String: Date] = [:]
+    /// Libraries copied before an upgrade since the server started. An upgrade that keeps failing gets one copy.
+    private var upgradeCopies: Set<String> = []
     private var groups: [String: GroupJob] = [:]
     private var wakes: [String: Task<Void, Never>] = [:]
     private var pauses: [String: WorkPauses] = [:]
@@ -556,6 +566,7 @@ private actor IndexService {
 
     func shutdown() async {
         scheduleTask?.cancel()
+        backupTask?.cancel()
         for job in scans.values {
             job.session.cancel()
         }
@@ -615,6 +626,54 @@ private actor IndexService {
                 await self.rescanDueLibraries(every: interval)
                 try? await Task.sleep(for: .seconds(pause))
             }
+        }
+    }
+
+    func backUpOnSchedule() {
+        backupTask?.cancel()
+        backupTask = Task {
+            while !Task.isCancelled {
+                await self.backUpDueLibraries()
+                try? await Task.sleep(for: .seconds(60))
+            }
+        }
+    }
+
+    private func backUpDueLibraries() async {
+        guard let catalog = try? AppDataStore.loadCatalog(root: dataRoot) else { return }
+        for entry in catalog.libraries {
+            guard !Task.isCancelled else { return }
+            let backup = LibraryBackup(root: dataRoot, database: entry.database)
+            guard LibraryBackup.isDue(
+                copies: backup.dates(.daily), lastAttempt: backupAttempts[entry.database], now: Date()
+            ) else { continue }
+            backupAttempts[entry.database] = Date()
+            do {
+                // Any upgrade happens first, with its own copy.
+                _ = try libraryStore(entry.database)
+                // A large database takes a while, and the apps are answered meanwhile.
+                _ = try await Task.detached(priority: .utility) { try backup.make(.daily) }.value
+            } catch {
+                IndexLog.error(
+                    category: "backup",
+                    "The daily copy of \(entry.archivePath) failed. Older copies were kept. \(error.localizedDescription)"
+                )
+            }
+        }
+    }
+
+    /// The upgrade goes ahead without a copy when there is no room for one, so a full disk can't stop the library.
+    private func backUpBeforeUpgrade(_ database: String, path: String) {
+        guard !upgradeCopies.contains(database) else { return }
+        do {
+            guard try SQLiteConnection.libraryNeedsUpgrade(path: path) else { return }
+            upgradeCopies.insert(database)
+            try LibraryBackup(root: dataRoot, database: database).make(.beforeUpgrade)
+        } catch {
+            IndexLog.error(
+                category: "backup",
+                "The copy before upgrading \(database) failed. Older copies were kept. \(error.localizedDescription)"
+            )
         }
     }
 
@@ -1985,6 +2044,7 @@ private actor IndexService {
         if !create, !known, !FileManager.default.fileExists(atPath: file.path) {
             throw StoreError(message: "That library is not on this server.")
         }
+        backUpBeforeUpgrade(name, path: file.path)
         let store = try LibraryStore(path: file.path)
         stores[name] = store
         return store
