@@ -32,6 +32,7 @@ final class LibraryModel {
     var lastScan: Date?
     var statusBanner: String?
     var errorMessage: String?
+    var folderRequest: VideoFolderRequest?
     /// Videos the last rescan found missing and kept. The window asks whether to remove them.
     var missingVideos: Int?
     var indexServerURL = ""
@@ -711,13 +712,48 @@ final class LibraryModel {
         UserDefaults.standard.set("custom", forKey: Players.preferredKey)
     }
 
+    /// Shows the videos in Finder, through the folder where this Mac sees the server's library.
     func reveal(ids: Set<Int64>) {
-        let present = fileURLs(for: ids).filter { FileManager.default.fileExists(atPath: $0.path) }
-        guard !present.isEmpty else {
-            errorMessage = "That file is on the index server."
-            return
+        guard let library = startupDatabasePath else { return }
+        reveal(videos(for: ids).map(\.path), library: library, picked: nil)
+    }
+
+    private func reveal(_ paths: [String], library: String, picked: String?) {
+        guard !paths.isEmpty else { return }
+        let storedRoot = folderURL?.path
+        let chosen = picked ?? VideoFolderSetting.folder(for: library)
+        Task {
+            // A share that has stopped answering can hold up a file check, so it runs away from the window.
+            let search = await Task.detached {
+                VideoFolder.find(
+                    paths,
+                    storedRoot: storedRoot,
+                    chosen: chosen,
+                    earlier: picked == nil ? Self.savedLibraryURL()?.path : nil
+                )
+            }.value
+            guard library == startupDatabasePath else { return }
+            if case .found(let files) = search {
+                if let picked { VideoFolderSetting.save(picked, for: library) }
+                NSWorkspace.shared.activateFileViewerSelecting(files.map { URL(fileURLWithPath: $0) })
+            } else {
+                folderRequest = VideoFolderRequest(paths: paths, library: library, search: search)
+            }
         }
-        NSWorkspace.shared.activateFileViewerSelecting(present)
+    }
+
+    /// Asks where the library is on this Mac, then shows the videos that `request` was about.
+    func chooseVideoFolder(for request: VideoFolderRequest) {
+        guard request.library == startupDatabasePath else { return }
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = false
+        panel.canChooseDirectories = true
+        panel.allowsMultipleSelection = false
+        panel.directoryURL = URL(fileURLWithPath: "/Volumes", isDirectory: true)
+        panel.prompt = "Choose"
+        panel.message = "Choose the folder that holds the library's videos, as this Mac sees it."
+        guard panel.runModal() == .OK, let folder = panel.url else { return }
+        reveal(request.paths, library: request.library, picked: folder.path)
     }
 
     func revealSelected() {
@@ -1813,7 +1849,7 @@ final class LibraryModel {
         return nil
     }
 
-    private static func savedLibraryURL() -> URL? {
+    private nonisolated static func savedLibraryURL() -> URL? {
         if let data = UserDefaults.standard.data(forKey: "libraryBookmark") {
             var stale = false
             if let url = try? URL(

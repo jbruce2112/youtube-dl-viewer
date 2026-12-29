@@ -84,6 +84,22 @@ struct ContentView: View {
             Text(model.errorMessage ?? "")
         }
         .alert(
+            "Couldn't Show That in Finder",
+            isPresented: Binding(
+                get: { model.folderRequest != nil },
+                set: { if !$0 { model.folderRequest = nil } }
+            ),
+            presenting: model.folderRequest
+        ) { request in
+            Button("Choose Folder…") {
+                // The alert closes first, so the folder panel does not open on top of it.
+                Task { model.chooseVideoFolder(for: request) }
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: { request in
+            Text(request.message)
+        }
+        .alert(
             "\(Format.decimal(Int64(model.missingVideos ?? 0))) Videos Are Missing",
             isPresented: Binding(
                 get: { model.missingVideos != nil },

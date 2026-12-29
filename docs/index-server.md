@@ -158,6 +158,8 @@ On a Mac, quit the server and do the same in `server-data`.
 
 ## In the apps
 
+Reveal in Finder needs the videos to be reachable from the Mac, such as on a network share. The first time, the app may ask for the library's main folder on this Mac. It keeps the answer and only uses it to show files.
+
 Each app saves the server URL and the token in its own settings. On the Mac that is Settings. On the iPhone it is the first screen. On Windows it is the first window. Leave the token blank when a token is already saved. Use the Ubuntu machine's address on the local network, such as `http://192.168.1.20:8765`. The Mac and iPhone apps allow that local HTTP connection.
 
 The Mac opens the library the server already has. When that library is empty, the Mac asks the server to rescan. Rescan walks the archive on the server. The Mac and the iPhone look for changes when you switch to the app and every 5 minutes while it is open, and read the list again when there are any. Play streams the video. The iPhone and the Windows app open a library that already exists.
