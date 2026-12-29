@@ -130,6 +130,15 @@ do {
 } catch {
     fail(error.localizedDescription)
 }
+StopSignal.handle {
+    say("Stopping.")
+    // Docker kills the server 10 seconds after it asks. SQLite recovers from that, so a slow close is not waited out.
+    DispatchQueue.global().asyncAfter(deadline: .now() + 5) { _exit(0) }
+    Task {
+        await server.shutDown()
+        _exit(0)
+    }
+}
 server.start()
 // Stay on the main thread. A top-level await resumes on another thread, and
 // dispatchMain() then traps in libdispatch on Linux.

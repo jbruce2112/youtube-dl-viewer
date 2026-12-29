@@ -322,7 +322,7 @@ public actor LibraryStore {
 
     func fingerprints() throws -> [String: FileFingerprint] {
         let statement = try connection.prepare(
-            "SELECT path, file_size, file_mtime, info_mtime, info_size, metadata_version FROM videos"
+            "SELECT path, file_size, file_mtime, info_mtime, info_size, metadata_version, thumbnail_path FROM videos"
         )
         var result: [String: FileFingerprint] = [:]
         while try statement.step() {
@@ -332,7 +332,8 @@ public actor LibraryStore {
                 fileMTime: statement.columnDouble(2) ?? 0,
                 infoMTime: statement.columnDouble(3) ?? 0,
                 infoSize: statement.columnInt(4) ?? 0,
-                metadataVersion: Int(statement.columnInt(5) ?? 0)
+                metadataVersion: Int(statement.columnInt(5) ?? 0),
+                thumbnailPath: statement.columnString(6)
             )
         }
         return result
@@ -889,6 +890,18 @@ public actor LibraryStore {
         record.bind(2, Date().timeIntervalSince1970)
         try record.stepDone()
         return true
+    }
+
+    /// Forgets that a thumbnail was found for a video that no longer has one, such as when the image beside it was deleted.
+    /// The video then counts as never asked about, so it can get a download or a frame.
+    func forgetLostThumbnails() throws {
+        try connection.exec(
+            """
+            DELETE FROM thumbnail_fetch WHERE found = 1 AND video_id IN (
+                SELECT id FROM videos WHERE trim(COALESCE(thumbnail_path, '')) = ''
+            )
+            """
+        )
     }
 
     /// Videos with no thumbnail whose download found nothing, or that have no page to download from.

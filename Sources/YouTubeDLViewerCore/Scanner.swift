@@ -150,14 +150,22 @@ public enum LibraryScanner {
             let fileSize = Int64(values.fileSize ?? 0)
             let fileMTime = values.contentModificationDate?.timeIntervalSince1970 ?? 0
             let sidecars = sidecarStats(for: url)
+            func indexPath(_ raw: String) -> String? {
+                if storedRoot != nil {
+                    return LibraryPath.indexedPath(localPath: raw, readRoot: readRoot, storedRoot: indexRoot)
+                }
+                return LibraryPath.normalize(raw)
+            }
             let fingerprint = FileFingerprint(
                 fileSize: fileSize,
                 fileMTime: fileMTime,
                 infoMTime: sidecars.infoMTime,
                 infoSize: sidecars.infoSize,
-                metadataVersion: ContainerTags.metadataVersion
+                metadataVersion: ContainerTags.metadataVersion,
+                thumbnailPath: sidecars.thumbnailURL.flatMap { indexPath($0.path) }
             )
-            if let previous = existing[path], same(previous, fingerprint) {
+            if let previous = existing[path], same(previous, fingerprint),
+               !sidecarImageChanged(stored: previous.thumbnailPath, found: fingerprint.thumbnailPath, videoPath: path) {
                 unchanged += 1
                 report()
                 return
@@ -170,12 +178,7 @@ public enum LibraryScanner {
                 fileSize: fileSize,
                 fileMTime: fileMTime,
                 sidecars: sidecars,
-                indexPath: { raw in
-                    if storedRoot != nil {
-                        return LibraryPath.indexedPath(localPath: raw, readRoot: readRoot, storedRoot: indexRoot)
-                    }
-                    return LibraryPath.normalize(raw)
-                }
+                indexPath: indexPath
             )
             pending.append(indexed)
             if pending.count >= 40 {
@@ -225,6 +228,7 @@ public enum LibraryScanner {
         // Keep rows already parsed if the scan was stopped. Prune only after a full pass,
         // so a cancelled or partial read cannot wipe the index.
         try await flush()
+        try await store.forgetLostThumbnails()
         let cancelled = session.isCancelled
         report(force: true)
 
@@ -399,6 +403,13 @@ public enum LibraryScanner {
         }
         if let text = String(data: data, encoding: .utf8) { return text }
         return String(data: data, encoding: .isoLatin1)
+    }
+
+    /// True when the image beside the video was added, deleted, or replaced by one with another extension.
+    /// A thumbnail that the server stored elsewhere stays in use.
+    private static func sidecarImageChanged(stored: String?, found: String?, videoPath: String) -> Bool {
+        guard let stored = nonempty(stored) else { return found != nil }
+        return stored != found && !ThumbnailFile.keepsDownloadedPath(stored, videoPath: videoPath)
     }
 
     private static func same(_ lhs: FileFingerprint, _ rhs: FileFingerprint) -> Bool {
