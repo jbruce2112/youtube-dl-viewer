@@ -9,6 +9,7 @@ final class LibraryFlowUITests: XCTestCase {
     @MainActor
     func testPlaySkipPauseAndResume() throws {
         let app = try launch()
+        openTab("Library", app: app)
         let lecture = app.buttons["Lecture Notes"]
         XCTAssertTrue(lecture.waitForExistence(timeout: 20), app.debugDescription)
         attach("01-library")
@@ -16,7 +17,7 @@ final class LibraryFlowUITests: XCTestCase {
         attach("02-focused")
 
         let remote = XCUIRemote.shared
-        remote.press(.select)
+        remote.press(.playPause)
         XCTAssertTrue(waitForPosition(app, atLeast: 1), app.debugDescription)
         attach("03-playing")
         for _ in 0..<3 {
@@ -35,25 +36,26 @@ final class LibraryFlowUITests: XCTestCase {
         XCTAssertTrue(waitForPosition(app, atLeast: paused + 1), app.debugDescription)
 
         remote.press(.menu)
-        XCTAssertTrue(app.buttons["Settings"].waitForExistence(timeout: 5), app.debugDescription)
+        XCTAssertTrue(lecture.waitForExistence(timeout: 5), app.debugDescription)
         // Lets the player finish fading out.
         RunLoop.current.run(until: Date().addingTimeInterval(1.5))
         attach("05-back")
         focus(lecture, app: app)
-        remote.press(.select)
+        remote.press(.playPause)
         XCTAssertTrue(waitForPosition(app, atLeast: 25), "It did not resume\n\(app.debugDescription)")
         remote.press(.menu)
-        XCTAssertTrue(app.buttons["Settings"].waitForExistence(timeout: 5), app.debugDescription)
+        XCTAssertTrue(lecture.waitForExistence(timeout: 5), app.debugDescription)
     }
 
     @MainActor
     func testHoldingAnEdgeGoesOnSkipping() throws {
         let app = try launch()
+        openTab("Library", app: app)
         let lecture = app.buttons["Lecture Notes"]
         XCTAssertTrue(lecture.waitForExistence(timeout: 20), app.debugDescription)
         focus(lecture, app: app)
         let remote = XCUIRemote.shared
-        remote.press(.select)
+        remote.press(.playPause)
         XCTAssertTrue(waitForPosition(app, atLeast: 1), app.debugDescription)
         // Paused, so that only the skips move the clock.
         remote.press(.playPause)
@@ -68,31 +70,33 @@ final class LibraryFlowUITests: XCTestCase {
         RunLoop.current.run(until: Date().addingTimeInterval(1.5))
         XCTAssertEqual(position(app), reached)
         remote.press(.menu)
-        XCTAssertTrue(app.buttons["Settings"].waitForExistence(timeout: 5), app.debugDescription)
+        XCTAssertTrue(lecture.waitForExistence(timeout: 5), app.debugDescription)
     }
 
     @MainActor
     func testPlaysVP9AndAV1() throws {
         let app = try launch()
+        openTab("Library", app: app)
         for title in ["VP9 in mkv", "VP9 in mp4", "VP9 10 bit", "AV1 Clip", "AV1 in webm", "AV1 in mp4"] {
             let card = app.buttons[title]
             XCTAssertTrue(card.waitForExistence(timeout: 20), app.debugDescription)
             focus(card, app: app)
-            XCUIRemote.shared.press(.select)
+            XCUIRemote.shared.press(.playPause)
             XCTAssertTrue(waitForPosition(app, atLeast: 3), "\(title) did not play\n\(app.debugDescription)")
             attach("08-\(title)")
             XCUIRemote.shared.press(.menu)
-            XCTAssertTrue(app.buttons["Settings"].waitForExistence(timeout: 5), app.debugDescription)
+            XCTAssertTrue(card.waitForExistence(timeout: 5), app.debugDescription)
         }
     }
 
     @MainActor
     func testBrokenFileSaysSo() throws {
         let app = try launch()
+        openTab("Library", app: app)
         let broken = app.buttons["Broken File"]
         XCTAssertTrue(broken.waitForExistence(timeout: 20), app.debugDescription)
         focus(broken, app: app)
-        XCUIRemote.shared.press(.select)
+        XCUIRemote.shared.press(.playPause)
         let message = app.staticTexts["This video couldn't be played."]
         XCTAssertTrue(message.waitForExistence(timeout: 15), app.debugDescription)
         attach("06-broken")
@@ -111,6 +115,69 @@ final class LibraryFlowUITests: XCTestCase {
     }
 
     @MainActor
+    func testVideoPageFromCollection() throws {
+        let app = try launch()
+        XCTAssertTrue(app.staticTexts["Newest"].waitForExistence(timeout: 20), app.debugDescription)
+        attach("10-home")
+        openTab("Collections", app: app)
+        let collection = app.buttons["Test Footage"]
+        XCTAssertTrue(collection.waitForExistence(timeout: 10), app.debugDescription)
+        attach("11-collections")
+        focus(collection, app: app)
+        XCUIRemote.shared.press(.select)
+        let rick = app.buttons["Never Gonna Give You Up"]
+        XCTAssertTrue(rick.waitForExistence(timeout: 10), app.debugDescription)
+        XCTAssertFalse(app.buttons["AV1 Clip"].exists)
+        attach("12-collection")
+        focus(rick, app: app)
+        XCUIRemote.shared.press(.select)
+
+        let favorite = app.buttons["Favorite"], favorited = app.buttons["Favorited"]
+        XCTAssertTrue(favorite.waitForExistence(timeout: 10), app.debugDescription)
+        XCTAssertTrue(app.staticTexts["A made-up comment for the test."].waitForExistence(timeout: 10), app.debugDescription)
+        attach("13-page")
+        focus(favorite, app: app)
+        XCUIRemote.shared.press(.select)
+        XCTAssertTrue(favorited.waitForExistence(timeout: 5), app.debugDescription)
+        XCUIRemote.shared.press(.select)
+        XCTAssertTrue(favorite.waitForExistence(timeout: 5), app.debugDescription)
+        let play = app.buttons["Play"].exists ? app.buttons["Play"] : app.buttons["Resume"]
+        focus(play, app: app)
+        XCUIRemote.shared.press(.select)
+        XCTAssertTrue(waitForPosition(app, atLeast: 1), app.debugDescription)
+        XCUIRemote.shared.press(.menu)
+        XCTAssertTrue(favorite.waitForExistence(timeout: 5), app.debugDescription)
+        // Back has to leave the page from here too, not the app.
+        XCUIRemote.shared.press(.up)
+        XCUIRemote.shared.press(.up)
+        XCUIRemote.shared.press(.menu)
+        XCTAssertTrue(rick.waitForExistence(timeout: 5), app.debugDescription)
+    }
+
+    @MainActor
+    func testSearch() throws {
+        let app = try launch()
+        openTab("Search", app: app)
+        let field = app.searchFields.firstMatch
+        XCTAssertTrue(field.waitForExistence(timeout: 10), app.debugDescription)
+        attach("14-search")
+        // The keyboard only takes letters while it has the focus, and the tab still has it.
+        XCUIRemote.shared.press(.down)
+        field.typeText("Reykjavik")
+        XCTAssertTrue(app.buttons["Björk — Live in Reykjavik"].waitForExistence(timeout: 10), app.debugDescription)
+        XCTAssertFalse(app.buttons["Lecture Notes"].exists)
+        attach("15-found")
+    }
+
+    /// Moves the focus up to the tabs and along to this one. A tab opens as soon as it has the focus.
+    @MainActor
+    private func openTab(_ name: String, app: XCUIApplication) {
+        let tab = app.tabBars.buttons[name]
+        XCTAssertTrue(tab.waitForExistence(timeout: 20), app.debugDescription)
+        focus(tab, app: app)
+    }
+
+    @MainActor
     private func launch() throws -> XCUIApplication {
         let (url, token) = try TestServer.address()
         let app = XCUIApplication()
@@ -123,14 +190,19 @@ final class LibraryFlowUITests: XCTestCase {
     /// Walks the focus to a card, by where it is compared to the card that has the focus now.
     @MainActor
     private func focus(_ target: XCUIElement, app: XCUIApplication) {
-        let focused = app.buttons.matching(NSPredicate(format: "hasFocus == true")).firstMatch
+        // Any kind of element, because a menu that has the focus is not a button.
+        let focused = app.descendants(matching: .any).matching(NSPredicate(format: "hasFocus == true")).firstMatch
+        var last = CGRect.null
         for _ in 0..<30 {
             if target.hasFocus { return }
             guard focused.waitForExistence(timeout: 5) else { break }
             let from = focused.frame, to = target.frame
-            if to.midY > from.maxY {
+            // Up and down do nothing where the next row has no card, such as past the end of the last one.
+            let isStuck = from == last
+            last = from
+            if to.midY > from.maxY, !isStuck {
                 XCUIRemote.shared.press(.down)
-            } else if to.midY < from.minY {
+            } else if to.midY < from.minY, !isStuck {
                 XCUIRemote.shared.press(.up)
             } else {
                 XCUIRemote.shared.press(to.midX > from.midX ? .right : .left)

@@ -16,9 +16,7 @@ struct RootView: View {
                     ServerScreen(model: model)
                 }
             } else {
-                NavigationStack {
-                    LibraryScreen(model: model)
-                }
+                TabsView(model: model)
             }
         }
         .fullScreenCover(isPresented: isPlaying) {

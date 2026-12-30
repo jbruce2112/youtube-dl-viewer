@@ -11,6 +11,18 @@ extension LibraryModel {
         selectCollection(tag)
     }
 
+    /// Looks for videos without touching the list, its search, or its filters. Without the server, this only looks at
+    /// what the saved list shows.
+    func findVideos(matching text: String = "", collection: String? = nil) async throws -> [VideoListRow] {
+        guard let store else {
+            guard collection == nil else {
+                throw StoreError(message: "The index server isn't answering, and collections need it.")
+            }
+            return allVideos.filter { SearchQuery.savedRow($0, matches: text, scope: .all) }
+        }
+        return try await store.list(matching: text, scope: .all, collection: collection)
+    }
+
     /// Nil when the comments have not been fetched yet.
     func savedComments(youtubeID: String) async throws -> [SavedComment]? {
         try await openStore().comments(for: youtubeID)
