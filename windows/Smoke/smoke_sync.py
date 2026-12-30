@@ -81,8 +81,16 @@ def use(app, window, stub):
     check("no change downloads no list", not lists(started), f"{len(lists(started))} times")
     stub.library.videos[1000] = stub.library.video(1000, "Newcomer", "alpha.mp4", time.time())
     come_back()
+    started = time.time() - 1
     check("a new video shows up", wait(lambda: element("Newcomer", "Text")) is not None)
     time.sleep(2)
+    check("a change downloads the list once", len(lists(started)) == 1, f"{lists(started)}")
+    # Nothing on screen has changed now, so the count starts again after this.
+    stub.library.watched_elsewhere(1000, 30)
+    started = time.time()
+    come_back()
+    time.sleep(3)
+    check("progress from another device downloads the list once", len(lists(started)) == 1, f"{lists(started)}")
     shot("9-new-video")
 
     stub.library.missing = 12

@@ -1,3 +1,4 @@
+using System.Runtime.InteropServices;
 using LibVLCSharp.Shared;
 using Microsoft.UI.Dispatching;
 using Microsoft.UI.Xaml.Controls;
@@ -25,6 +26,13 @@ public sealed class InlinePlayer
     private bool _ended;
     private bool _interrupted;
     private DateTime _lastRecord = DateTime.MinValue;
+
+    /// <summary>Windows is asked to keep the screen on, because libVLC does not do that for a picture that the app draws.</summary>
+    private bool _screenHeld;
+
+    private const uint Continuous = 0x80000000;
+    private const uint SystemRequired = 1;
+    private const uint DisplayRequired = 2;
 
     public InlinePlayer(DispatcherQueue queue)
     {
@@ -60,7 +68,7 @@ public sealed class InlinePlayer
         if (Host is not { } host)
         {
             PlaybackError = Failure;
-            Changed?.Invoke();
+            Tell();
             return;
         }
 
@@ -80,7 +88,7 @@ public sealed class InlinePlayer
         var engine = new PlayerEngine(host);
         _engine = engine;
         engine.Start(url, start, player => Hook(engine, player), () => Report(engine, OnError));
-        Changed?.Invoke();
+        Tell();
     }
 
     public void TogglePause()
@@ -111,7 +119,7 @@ public sealed class InlinePlayer
             Capture();
         }
 
-        Changed?.Invoke();
+        Tell();
     }
 
     public void Seek(double seconds)
@@ -162,7 +170,7 @@ public sealed class InlinePlayer
         IsActive = false;
         PlaybackError = null;
         EndCurrent();
-        Changed?.Invoke();
+        Tell();
     }
 
     /// <summary>Stops the video and ends libVLC. The app is closing, so this waits, but not for long.</summary>
@@ -171,6 +179,19 @@ public sealed class InlinePlayer
         Stop();
         Host = null;
         Task.WaitAll([.. _ending], limit);
+    }
+
+    private void Tell()
+    {
+        var showing = IsActive && !IsPaused && PlaybackError == null;
+        if (showing != _screenHeld)
+        {
+            _screenHeld = showing;
+            // Windows counts this for the thread, and this is always the window's.
+            SetThreadExecutionState(showing ? Continuous | DisplayRequired | SystemRequired : Continuous);
+        }
+
+        Changed?.Invoke();
     }
 
     private void EndCurrent()
@@ -197,12 +218,12 @@ public sealed class InlinePlayer
         {
             _playing = true;
             _paused = false;
-            Changed?.Invoke();
+            Tell();
         });
         player.Paused += (_, _) => Report(engine, () =>
         {
             _paused = true;
-            Changed?.Invoke();
+            Tell();
         });
         player.EndReached += (_, _) => Report(engine, OnEnded);
         player.Stopped += (_, _) => Report(engine, () =>
@@ -260,7 +281,7 @@ public sealed class InlinePlayer
 
         _ended = true;
         Sampled?.Invoke(_id, WatchRules.MarkWatched());
-        Changed?.Invoke();
+        Tell();
     }
 
     private void OnError()
@@ -277,7 +298,7 @@ public sealed class InlinePlayer
         }
 
         PlaybackError = Failure;
-        Changed?.Invoke();
+        Tell();
     }
 
     private void Interrupt()
@@ -285,7 +306,7 @@ public sealed class InlinePlayer
         Capture();
         _interrupted = true;
         PlaybackError = "Playback stopped before the end. Press Play to continue from here.";
-        Changed?.Invoke();
+        Tell();
     }
 
     private void Capture()
@@ -299,4 +320,7 @@ public sealed class InlinePlayer
         _lastRecord = DateTime.UtcNow;
         Sampled?.Invoke(_id, progress);
     }
+
+    [DllImport("kernel32.dll")]
+    private static extern uint SetThreadExecutionState(uint state);
 }

@@ -112,6 +112,11 @@ class Library:
             "scan": {"rootPath": "/archive", "finishedAt": 1},
         }
 
+    def watched_elsewhere(self, video_id, position):
+        """Another device played this video."""
+        self.videos[video_id].update(watchStatus="inProgress", watchPosition=position)
+        self.stamps["watch"] = time.time()
+
     def rescan(self, body):
         """Finished at once. Like the real server, it removes many missing videos only when their number is confirmed."""
         kept = 0 if body.get("confirmedRemovals") == self.missing else self.missing
@@ -275,6 +280,7 @@ def handler(main, other):
             if action == "ticket":
                 return self.reply({"ticket": str(video_id)})
             value = json.loads(body)
+            before = library.stamps["watch"]
             if action == "watch":
                 video.update(watchStatus=value["status"], watchPosition=value["position"])
                 library.stamps["watch"] = max(library.stamps["watch"], value["updatedAt"])
@@ -284,7 +290,7 @@ def handler(main, other):
             elif action == "view":
                 video["viewedSort"] = value["viewedAt"]
                 library.stamps["view"] = max(library.stamps["view"], value["viewedAt"])
-            self.reply({"ok": True})
+            self.reply({"ok": True} | ({"watch": {"before": before, "after": library.stamps["watch"]}} if action == "watch" else {}))
 
         def media(self, video_id):
             file = MEDIA / library.videos[video_id]["filename"]

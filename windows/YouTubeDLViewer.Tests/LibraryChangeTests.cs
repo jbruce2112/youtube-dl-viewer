@@ -31,6 +31,28 @@ public class LibraryChangeTests
     }
 
     [Fact]
+    public void OwnProgressDoesNotHideAChangeFromAnotherDevice()
+    {
+        // Nothing else changed, so this app is up to date.
+        Assert.Equal(200, Start.Noting(new StoredWatch(100, 200), At(200)).NewestWatchUpdate);
+        // Another device stored progress at 150.
+        var behind = Start.Noting(new StoredWatch(150, 200), At(200));
+        Assert.True((Start with { NewestWatchUpdate = 200 }).HasOtherList(behind));
+        Assert.True((Start with { NewestWatchUpdate = 300 }).HasOtherList(behind.Noting(new StoredWatch(200, 300), At(300))));
+        // An older server does not say what was there before.
+        Assert.Equal(200, Start.Noting(null, At(200)).NewestWatchUpdate);
+        Assert.Equal(100, Start.Noting(null, At(50)).NewestWatchUpdate);
+    }
+
+    [Fact]
+    public void AWholeListIsKeptWhileItsRowsAreTheSame()
+    {
+        Assert.True((Start with { NewestCommentFetch = 50, NewestTagFetch = 60, NewestAssignment = 70 }).HasSameRows(Start));
+        Assert.False((Start with { NewestThumbnailFetch = 70 }).HasSameRows(Start));
+        Assert.False((Start with { NewestWatchUpdate = 101 }).HasSameRows(Start));
+    }
+
+    [Fact]
     public void AWatchMarkChangesItsOwnRows()
     {
         var change = new LibraryChange.Watch(new WatchProgress(WatchStatus.Watched, 0, At(200)));

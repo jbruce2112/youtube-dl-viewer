@@ -287,12 +287,42 @@ def use(player, ear, stub):
         shot(f"player-broken-{number}")
         player.play(4)
         good(f"{number}: a video plays after it", 4)
+        check(f"{number}: the screen stays on while it plays", keeps_screen_on())
+        player.press(player.pause("Pause"))
+        good(f"{number}: it pauses", 4, playing=False)
+        check(f"{number}: the screen may turn off while it is paused", not keeps_screen_on())
+        player.press(player.pause("Play"))
+        good(f"{number}: it plays again", 4)
+        check(f"{number}: the screen stays on again", keeps_screen_on())
         player.window.minimize()
         time.sleep(2)
         player.window.restore()
         good(f"{number}: plays on after the window was minimized", 4)
         player.play(1)
         good(f"{number}: another video after that", 1)
+        # Another device plays Charlie further than the list here says.
+        stub.library.watched_elsewhere(3, 150)
+        player.play(3)
+        good(f"{number}: a video that another device played", 3)
+        clock = player.clock()
+        check(f"{number}: it goes on where the other device was", 148 <= clock <= 195, f"{clock}")
+        # The progress that this app stores now must not hide what the other device changed.
+        stub.library.watched_elsewhere(2, 77)
+        wait(lambda: stub.library.videos[3]["watchPosition"] > clock + 6, 20)
+        started = time.time()
+        player.window.minimize()
+        time.sleep(1)
+        player.window.restore()
+        check(f"{number}: other progress is noticed while a video plays",
+              bool(wait(lambda: stub.asked("GET", r"/videos\?", started), 10)))
+        time.sleep(12)
+        started = time.time()
+        player.window.minimize()
+        time.sleep(1)
+        player.window.restore()
+        check(f"{number}: the app asks again", bool(wait(lambda: stub.asked("GET", "/info", started), 10)))
+        time.sleep(3)
+        check(f"{number}: its own progress downloads no list", not stub.asked("GET", r"/videos\?", started))
         shot(f"player-{number}")
 
     # The parts do not need each other, so they can run on different machines.
@@ -302,7 +332,18 @@ def use(player, ear, stub):
             parts[name](number)
     player.window.close()
     check("the app closes", wait(lambda: player.app.poll() is not None, 10) is not None)
+    check("the screen may turn off after it", not keeps_screen_on())
     check("nothing is heard after it", not ear.works or not ear.now())
+
+
+def keeps_screen_on():
+    """Whether Windows lists this app among the programs that keep the display on."""
+    time.sleep(1)
+    said = subprocess.run(["powercfg", "/requests"], capture_output=True, text=True, check=True).stdout
+    if "DISPLAY:" not in said:
+        raise RuntimeError(f"powercfg said: {said}")
+    print("powercfg:", " | ".join(said.split()), flush=True)
+    return "YouTubeDLViewer.exe" in said.split("DISPLAY:")[1].split("SYSTEM:")[0]
 
 
 def slide(player, share):

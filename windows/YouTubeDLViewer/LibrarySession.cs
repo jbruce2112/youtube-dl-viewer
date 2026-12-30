@@ -680,7 +680,7 @@ public sealed partial class LibrarySession : INotifyPropertyChanged
             return;
         }
 
-        if (await Stream(video.Id, fromStart ? 0 : video.ResumePosition))
+        if (await Stream(video.Id, fromStart ? 0 : null))
         {
             NoteViewed([video.Id]);
         }
@@ -707,7 +707,19 @@ public sealed partial class LibrarySession : INotifyPropertyChanged
 
     private void ContinuePlayback(long id, double position) => Attempt(() => Stream(id, position));
 
-    private async Task<bool> Stream(long id, double position)
+    /// <summary>
+    /// Where to go on with a video. Another device may have played it since the list was read, so the server says.
+    /// </summary>
+    private async Task<double> CurrentPosition(RemoteIndex store, long id)
+    {
+        // Otherwise the server would answer with an older position than the one that was just reached here.
+        await SaveWaitingWatches();
+        var stored = await store.Detail(id);
+        return _unsavedWatch.TryGetValue(id, out var waiting) ? waiting.ResumePosition : stored?.ResumePosition ?? 0;
+    }
+
+    /// <param name="position">Null to go on where the video was left.</param>
+    private async Task<bool> Stream(long id, double? position)
     {
         if (_store is not { } store)
         {
@@ -719,6 +731,7 @@ public sealed partial class LibrarySession : INotifyPropertyChanged
         var request = ++_playRequest;
         try
         {
+            var start = position ?? await CurrentPosition(store, id);
             var url = await store.PlaybackUrl(id);
             if (request != _playRequest || _closed)
             {
@@ -726,7 +739,7 @@ public sealed partial class LibrarySession : INotifyPropertyChanged
             }
 
             // This first sends the last reading of the video before it.
-            _player.Play(id, url, position);
+            _player.Play(id, url, start);
             _heldMark = null;
             return true;
         }
@@ -1062,6 +1075,11 @@ public sealed partial class LibrarySession : INotifyPropertyChanged
 
         ShowCounts(info.Revision, info.Scan);
         _listedRevision = info.Revision;
+        if (!Searching && _watchFilter == WatchFilter.All && _collectionTag == null && !_favoritesOnly && !_recentOnly)
+        {
+            _wholeList = (info.Revision, listed);
+        }
+
         ShowRowsOf(listed);
         Announce();
     }
@@ -1351,7 +1369,12 @@ public sealed partial class LibrarySession : INotifyPropertyChanged
                 var (id, progress) = _unsavedWatch.First();
                 var request = store.SetWatch(id, progress);
                 _watchRequest = request;
-                await request;
+                var stored = await request;
+                if (library == _library)
+                {
+                    NoteStored(stored, progress.UpdatedAt);
+                }
+
                 if (library == _library && _unsavedWatch.TryGetValue(id, out var newest) && newest == progress)
                 {
                     _unsavedWatch.Remove(id);
