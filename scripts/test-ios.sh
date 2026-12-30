@@ -99,7 +99,8 @@ api PUT "/$DATABASE/comments" -d '{
   ]}' >/dev/null
 
 # Only the xAI job writes subjects, and this server has no key. This is the throwaway database.
-sqlite3 -cmd ".timeout 5000" "$WORK/data/libraries/$DATABASE" "
+# The one from macOS, because the one in the Android SDK has no fts5, which the search index needs.
+/usr/bin/sqlite3 -cmd ".timeout 5000" "$WORK/data/libraries/$DATABASE" "
   INSERT INTO video_tag (video_id, tag, display, source)
   SELECT id, 'test footage', 'Test Footage', 'model' FROM videos
   WHERE filename LIKE 'Never Gonna%' OR filename LIKE 'Lecture%' OR filename LIKE 'Live in%';"
