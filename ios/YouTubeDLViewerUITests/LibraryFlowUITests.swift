@@ -146,6 +146,22 @@ final class LibraryFlowUITests: XCTestCase {
         attach(app, name: "08-resumed")
     }
 
+    /// The list here still has the older place.
+    @MainActor
+    func testResumeGoesOnWhereAnotherDeviceStopped() async throws {
+        try await TestServer.watchElsewhere("Lecture Notes", position: 20)
+        let app = try launch()
+        let lecture = app.buttons["Lecture Notes"]
+        XCTAssertTrue(lecture.waitForExistence(timeout: 20), app.debugDescription)
+        lecture.tap()
+        let resume = app.buttons["Resume"]
+        XCTAssertTrue(resume.waitForExistence(timeout: 10), app.debugDescription)
+        try await TestServer.watchElsewhere("Lecture Notes", position: 80)
+        resume.tap()
+        XCTAssertTrue(waitForPosition(app, atLeast: 78), app.debugDescription)
+        XCTAssertLessThan(position(app), 100)
+    }
+
     /// The server finds a new video by itself. The app shows it when someone comes back to it.
     @MainActor
     func testNewVideoArrivesWhenTheAppComesBack() async throws {

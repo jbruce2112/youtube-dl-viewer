@@ -49,6 +49,25 @@ final class LibraryFlowUITests: XCTestCase {
         XCTAssertTrue(lecture.waitForExistence(timeout: 5), app.debugDescription)
     }
 
+    /// The list here still has the older place.
+    @MainActor
+    func testResumeGoesOnWhereAnotherDeviceStopped() async throws {
+        try await TestServer.watchElsewhere("Lecture Notes", position: 20)
+        let app = try launch()
+        openTab("Library", app: app)
+        let lecture = app.buttons["Lecture Notes"]
+        XCTAssertTrue(lecture.waitForExistence(timeout: 20), app.debugDescription)
+        focus(lecture, app: app)
+        try await TestServer.watchElsewhere("Lecture Notes", position: 80)
+        XCUIRemote.shared.press(.playPause)
+        XCTAssertTrue(waitForPosition(app, atLeast: 78), app.debugDescription)
+        XCTAssertLessThan(position(app), 100)
+        // Leaves the other tests an earlier place.
+        XCUIRemote.shared.press(.menu)
+        XCTAssertTrue(lecture.waitForExistence(timeout: 5), app.debugDescription)
+        try await TestServer.watchElsewhere("Lecture Notes", position: 5)
+    }
+
     @MainActor
     func testHoldingAnEdgeGoesOnSkipping() throws {
         let app = try launch()
