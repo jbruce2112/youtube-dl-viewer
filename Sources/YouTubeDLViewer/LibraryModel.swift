@@ -69,6 +69,8 @@ final class LibraryModel {
     let viewer = InlineViewer()
     private var playback: PlaybackMonitor?
     private var lastNoted: [String: WatchProgress] = [:]
+    /// Progress that is on its way to the server.
+    private var savingWatch: [String: WatchProgress] = [:]
     /// Videos that were marked by hand while they were in this window's player. The player leaves the mark alone until the
     /// video is played again. The value is whether the video was already in its last seconds.
     private var heldMarks: [String: Bool] = [:]
@@ -203,6 +205,9 @@ final class LibraryModel {
         if folderURL != nil { return "Not scanned yet" }
         return "Set the index server in Settings"
     }
+
+    /// Showing the saved list, because the server doesn't answer.
+    var isOffline: Bool { folderURL != nil && store == nil }
 
     var listPresentation: ListPresentation {
         if !rows.isEmpty { return .videos }
@@ -499,13 +504,13 @@ final class LibraryModel {
     /// Plays one video in this window by asking the server for the bytes. A multi-selection starts with the first video.
     func playInline(ids: Set<Int64>, fromStart: Bool = false) {
         guard let (videoID, progressPath) = videos(for: ids).first else { return }
-        let resume = resumeSeconds(for: [videoID], fromStart: fromStart)
         Task {
             do {
                 guard let store else {
                     errorMessage = "Add the index server in Settings."
                     return
                 }
+                let resume = fromStart ? nil : try await currentPosition(of: videoID, path: progressPath, on: store)
                 let ticket = try await store.playbackTicket(videoID: videoID)
                 guard let url = Self.mediaURL(ticket: ticket) else {
                     errorMessage = "Couldn't play that video."
@@ -571,17 +576,19 @@ final class LibraryModel {
             return
         }
         noteViewed(videos(for: ids).map(\.id))
-        let resume = resumeSeconds(for: ids, fromStart: fromStart)
-        if playerID == "system" {
-            openWithDefaultApp(present, resumeSeconds: resume)
-            return
+        Task {
+            let resume = await resumeInOtherApp(for: ids, fromStart: fromStart)
+            if playerID == "system" {
+                openWithDefaultApp(present, resumeSeconds: resume)
+                return
+            }
+            guard let appURL = Players.applicationURL(for: playerID) else {
+                errorMessage = "That player isn't available. Opening with the default app."
+                openWithDefaultApp(present, resumeSeconds: resume)
+                return
+            }
+            open(urls: present, appURL: appURL, resumeSeconds: resume)
         }
-        guard let appURL = Players.applicationURL(for: playerID) else {
-            errorMessage = "That player isn't available. Opening with the default app."
-            openWithDefaultApp(present, resumeSeconds: resume)
-            return
-        }
-        open(urls: present, appURL: appURL, resumeSeconds: resume)
     }
 
     func chooseAppAndOpen(ids: Set<Int64>) {
@@ -592,7 +599,7 @@ final class LibraryModel {
             return
         }
         noteViewed(videos(for: ids).map(\.id))
-        open(urls: present, appURL: appURL, resumeSeconds: resumeSeconds(for: ids, fromStart: false))
+        Task { open(urls: present, appURL: appURL, resumeSeconds: await resumeInOtherApp(for: ids, fromStart: false)) }
     }
 
     func mark(_ ids: Set<Int64>, watched: Bool) {
@@ -1428,6 +1435,19 @@ final class LibraryModel {
         let recent = recentOnly
         guard let store else {
             rows = []
+            // Filters still work on the saved list while the server is away, and so does a search of what a row shows.
+            if let startupSnapshot {
+                applyStartupSnapshot(startupSnapshot)
+                if collection == nil, SearchQuery.matchExpression(for: query, scope: scope) != nil {
+                    rows = (startupSnapshot.displayedRows(
+                        watch: watch, favoritesOnly: favorites, recentOnly: recent, searching: false, collection: nil
+                    ) ?? []).filter { SearchQuery.savedRow($0, matches: query, scope: scope) }
+                    listedRevision = startupSnapshot.revision
+                    applySort()
+                }
+                pruneSelectionIfBrowsing()
+                return
+            }
             libraryCount = 0
             favoriteCount = 0
             recentCount = 0
@@ -1559,12 +1579,34 @@ final class LibraryModel {
         }
     }
 
-    private func resumeSeconds(for ids: Set<Int64>, fromStart: Bool) -> TimeInterval? {
-        guard !fromStart, ids.count == 1, let id = ids.first else { return nil }
-        let position = rows.first(where: { $0.id == id })?.resumePosition
-            ?? (detail?.id == id ? detail?.resumePosition : nil)
-        guard let seconds = position, seconds > 0 else { return nil }
-        return seconds
+    /// Another device may have played this video since the list was read, so the server says where to go on.
+    private func currentPosition(of id: Int64, path: String, on store: RemoteIndex) async throws -> TimeInterval? {
+        let key = LibraryPath.normalize(path)
+        let saving = savingWatch[key]
+        let stored = try await store.detail(id: id)
+        // What this Mac is still saving is newer than what the server just said.
+        let position = (savingWatch[key] ?? saving)?.resumePosition ?? stored?.resumePosition ?? 0
+        return position > 0 ? position : nil
+    }
+
+    /// Another app can play the file without the server, so this doesn't wait long for it.
+    private func resumeInOtherApp(for ids: Set<Int64>, fromStart: Bool) async -> TimeInterval? {
+        guard !fromStart, ids.count == 1, let (id, path) = videos(for: ids).first else { return nil }
+        let listed = rows.first(where: { $0.id == id })?.resumePosition
+            ?? (detail?.id == id ? detail?.resumePosition : nil) ?? 0
+        let known = listed > 0 ? listed : nil
+        guard let store else { return known }
+        let asking = Task { try await currentPosition(of: id, path: path, on: store) }
+        let limit = Task {
+            try await Task.sleep(for: .seconds(2))
+            asking.cancel()
+        }
+        defer { limit.cancel() }
+        do {
+            return try await asking.value
+        } catch {
+            return known
+        }
     }
 
     private func beginVLCTracking(_ urls: [URL], appURL: URL?, resumeSeconds: TimeInterval?) {
@@ -1611,6 +1653,7 @@ final class LibraryModel {
         guard let store else { return false }
         let normalized = LibraryPath.normalize(path)
         let previous = lastNoted[normalized]
+        let stored: StoredWatch?
         do {
             guard try await store.videoID(forPath: normalized) != nil else { return false }
             if let previous,
@@ -1619,14 +1662,18 @@ final class LibraryModel {
                 return true
             }
             if fromThisWindow, isHeld(normalized, progress) { return true }
-            guard try await store.setWatch(path: normalized, progress: progress) else { return false }
+            savingWatch[normalized] = progress
+            defer { if savingWatch[normalized] == progress { savingWatch[normalized] = nil } }
+            let answer = try await store.setWatch(path: normalized, progress: progress)
+            guard answer.updated else { return false }
+            stored = answer.watch
         } catch {
             return false
         }
         // Marked by hand while this was on its way.
         if fromThisWindow, isHeld(normalized, progress) { return true }
         lastNoted[normalized] = progress
-        patchStartupWatch(path: normalized, progress: progress)
+        patchStartupWatch(path: normalized, progress: progress, stored: stored)
         if matchesFilter(progress.status),
            let index = rows.firstIndex(where: { LibraryPath.normalize($0.path) == normalized }) {
             rows[index].watchStatus = progress.status
@@ -1751,17 +1798,13 @@ final class LibraryModel {
         }
     }
 
-    private func patchStartupWatch(path: String, progress: WatchProgress) {
-        if let updated = progress.updatedAt?.timeIntervalSince1970, let listed = listedRevision {
-            listedRevision?.newestWatchUpdate = max(listed.newestWatchUpdate, updated)
-        }
+    private func patchStartupWatch(path: String, progress: WatchProgress, stored: StoredWatch?) {
+        listedRevision?.note(stored, at: progress.updatedAt)
         guard var snapshot = startupSnapshot else { return }
         guard let index = snapshot.rows.firstIndex(where: { LibraryPath.normalize($0.path) == path }) else { return }
         snapshot.rows[index].watchStatus = progress.status
         snapshot.rows[index].watchPosition = progress.position
-        if let updated = progress.updatedAt?.timeIntervalSince1970 {
-            snapshot.revision.newestWatchUpdate = max(snapshot.revision.newestWatchUpdate, updated)
-        }
+        snapshot.revision.note(stored, at: progress.updatedAt)
         snapshot.databaseSize = snapshot.revision.stamp
         startupSnapshot = snapshot
         scheduleStartupSave()

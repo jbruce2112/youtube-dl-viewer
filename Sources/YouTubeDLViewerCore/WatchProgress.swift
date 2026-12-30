@@ -50,6 +50,17 @@ public struct WatchProgress: Sendable, Equatable, Codable {
     }
 }
 
+/// The newest change of anyone's progress, just before a change was stored and with it.
+public struct StoredWatch: Codable, Equatable, Sendable {
+    public var before: Double
+    public var after: Double
+
+    public init(before: Double, after: Double) {
+        self.before = before
+        self.after = after
+    }
+}
+
 public enum WatchRules {
     /// Opening a file and quitting at once stays below this, so a finished video stays finished.
     public static let minimumProgress: TimeInterval = 8

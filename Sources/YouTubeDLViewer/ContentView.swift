@@ -263,7 +263,9 @@ struct ContentView: View {
             ContentUnavailableView {
                 Label(name, systemImage: "rectangle.stack")
             } description: {
-                Text("Nothing in this collection matches the current search and watch filter. \(Format.decimal(Int64(model.libraryCount))) videos are indexed.")
+                Text(model.isOffline
+                    ? "The index server isn't available. This collection shows its videos when the server is back."
+                    : "Nothing in this collection matches the current search and watch filter. \(Format.decimal(Int64(model.libraryCount))) videos are indexed.")
             } actions: {
                 Button("Show All Videos") { model.showEntireLibrary() }
             }

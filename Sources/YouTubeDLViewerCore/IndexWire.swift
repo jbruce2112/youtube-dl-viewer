@@ -28,6 +28,8 @@ enum IndexJSON {
 
 struct IndexAck: Codable, Sendable {
     var ok: Bool
+    /// Only after a change of watch progress. Older servers leave it out.
+    var watch: StoredWatch?
 }
 
 struct IndexErrorBody: Codable, Sendable {
@@ -40,6 +42,7 @@ struct IndexCount: Codable, Sendable {
 
 struct IndexUpdated: Codable, Sendable {
     var updated: Bool
+    var watch: StoredWatch?
 }
 
 struct IndexExists: Codable, Sendable {

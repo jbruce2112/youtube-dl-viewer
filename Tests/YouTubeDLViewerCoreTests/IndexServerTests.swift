@@ -269,6 +269,16 @@ final class IndexServerTests: XCTestCase {
             XCTAssertTrue(error.localizedDescription.contains("no longer valid"))
         }
 
+        let half = WatchProgress(status: .inProgress, position: 30, updatedAt: Date())
+        let watch = try await client.setWatch(videoID: id, progress: half)
+        let byPath = try await client.setWatch(path: stored, progress: half)
+        XCTAssertTrue(byPath.updated)
+        XCTAssertEqual(byPath.watch?.before, watch?.after)
+        let unknown = try await client.setWatch(path: "/nowhere.mkv", progress: half)
+        XCTAssertFalse(unknown.updated)
+        let newest = try await client.indexRevision().newestWatchUpdate
+        XCTAssertEqual(newest, byPath.watch?.after)
+
         try await client.setFavorite(videoID: id, isFavorite: true)
         try await client.recordView(videoID: id, at: Date(timeIntervalSince1970: 1_700_000_000))
         let favorites = try await client.list(matching: "", scope: .all, favoritesOnly: true)

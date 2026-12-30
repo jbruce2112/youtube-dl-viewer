@@ -309,6 +309,12 @@ final class SQLiteConnection: @unchecked Sendable {
         return try Statement(handle: handle, sql: sql, transient: transient)
     }
 
+    func queryDouble(_ sql: String) throws -> Double {
+        let statement = try prepare(sql)
+        guard try statement.step() else { return 0 }
+        return statement.columnDouble(0) ?? 0
+    }
+
     func queryInt64(_ sql: String) throws -> Int64 {
         let statement = try prepare(sql)
         guard try statement.step() else { throw StoreError(message: "Expected a row from the index") }
