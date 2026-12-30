@@ -33,6 +33,15 @@ public enum SearchQuery {
         return "\(terms) OR video_id : \(quotedExact(trimmed))"
     }
 
+    /// One expression per word, for finding words that are spread over a video's own text and the tags from YouTube, which
+    /// have an index of their own. Nil for a search that those tags have no part in.
+    static func words(in raw: String, scope: SearchScope) -> [(video: String, tags: String)]? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard scope != .filename, youtubeID(in: trimmed) == nil || trimmed.contains(where: \.isWhitespace) else { return nil }
+        let tokens = tokenize(trimmed)
+        return tokens.isEmpty ? nil : tokens.map { (scoped($0, scope: scope), render($0)) }
+    }
+
     /// Whether a row saved on this device matches, for when the server can't be asked. It knows the title, channel,
     /// filename, and video id, but not the description or tags.
     public static func savedRow(_ row: VideoListRow, matches raw: String, scope: SearchScope) -> Bool {
