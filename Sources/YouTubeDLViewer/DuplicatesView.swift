@@ -38,7 +38,7 @@ struct DuplicatesView: View {
             }
         }
         .frame(minWidth: 860, maxWidth: .infinity, minHeight: 520, maxHeight: .infinity)
-        .task(id: Source(folder: model.folderURL, scan: model.lastScan)) {
+        .task(id: Source(connection: model.connectionID, scan: model.lastScan)) {
             await refresh()
             await followReading()
             await followComparing()
@@ -50,7 +50,7 @@ struct DuplicatesView: View {
 
     /// The list is asked for again when another library opens or a rescan ends.
     private struct Source: Equatable {
-        var folder: URL?
+        var connection: ObjectIdentifier?
         var scan: Date?
     }
 
@@ -212,7 +212,7 @@ struct DuplicatesView: View {
             groups = report?.groups
             dismissed = report?.dismissed
             comparing = report?.comparing ?? 0
-            problem = report == nil ? "Set the index server in Settings." : nil
+            problem = report == nil ? model.noServerNote : nil
             // The next one takes the place of a group that left the list.
             if !shown.contains(where: { $0.id == selection }) {
                 selection = shown.indices.contains(place) ? shown[place].id : shown.last?.id
@@ -574,7 +574,7 @@ private struct DuplicateFilesSheet: View {
             let loaded = try await request()
             list = loaded
             folder = loaded?.archiveFolder ?? ""
-            problem = loaded == nil ? "Set the index server in Settings." : nil
+            problem = loaded == nil ? model.noServerNote : nil
             copied = nil
         } catch {
             problem = error.localizedDescription

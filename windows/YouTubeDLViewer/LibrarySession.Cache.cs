@@ -161,7 +161,7 @@ public sealed partial class LibrarySession
         }
 
         ThumbnailImages.Reset(remote.Thumbnail);
-        Attempt(LoadSoundOnly);
+        WatchFrames(remote);
         WatchYouTube(remote);
         LoadDetail();
         if (_snapshot == null)

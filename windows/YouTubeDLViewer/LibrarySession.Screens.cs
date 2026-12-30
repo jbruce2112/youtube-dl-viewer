@@ -8,6 +8,11 @@ public sealed partial class LibrarySession
 {
     private HashSet<long> _soundOnly = [];
     private FrameStatus? _frames;
+    private int _framesGeneration;
+
+    /// <summary>The generation that is being followed. Zero when none is.</summary>
+    private int _framesFollowed;
+    private bool _framesWanted;
 
     /// <summary>Every library on the server. The menu shows when there is more than one.</summary>
     public IReadOnlyList<AppDataCatalog.Entry> ServerLibraries { get; private set; } = [];
@@ -54,39 +59,106 @@ public sealed partial class LibrarySession
     /// <summary>Null when no library is open.</summary>
     public async Task<LibraryStats?> Stats() => _store is { } store ? await store.Stats() : null;
 
-    /// <summary>Asks again while the server is still reading files. A server too old to say leaves the film icon.</summary>
-    private async Task LoadSoundOnly()
+    /// <summary>
+    /// Asks the server once about the thumbnails it makes and the sound-only files, and goes on for as long as it is making
+    /// some. A server too old to say leaves the film icon.
+    /// </summary>
+    private void WatchFrames(RemoteIndex store)
     {
-        if (_store is not { } store)
+        _framesWanted = true;
+        if (_framesFollowed == _framesGeneration && _framesFollowed != 0)
         {
             return;
         }
 
-        var library = _library;
-        try
+        var generation = ++_framesGeneration;
+        _framesFollowed = generation;
+        Attempt(async () =>
         {
-            while (library == _library && !_closed)
+            try
             {
-                var status = await store.Frames();
-                if (library != _library)
+                await FollowFrames(store, generation);
+            }
+            catch (StoreError)
+            {
+                // The next look at the server asks again.
+            }
+            finally
+            {
+                if (generation == _framesGeneration)
                 {
-                    return;
+                    _framesFollowed = 0;
                 }
+            }
+        });
+    }
 
-                _frames = status;
-                JobsChanged?.Invoke();
-                _soundOnly = [.. status.SoundOnly ?? []];
-                MarkSelection();
-                if (!status.Running)
-                {
-                    return;
-                }
+    private async Task FollowFrames(RemoteIndex store, int generation)
+    {
+        while (!_closed && (_framesWanted || _frames?.Running == true))
+        {
+            _framesWanted = false;
+            var status = await store.Frames(_frames?.Newest ?? 0);
+            if (generation != _framesGeneration)
+            {
+                return;
+            }
 
+            _frames = status;
+            JobsChanged?.Invoke();
+            _soundOnly = [.. status.SoundOnly ?? []];
+            MarkSelection();
+            ShowThumbnails(status.Ready ?? []);
+            if (status.Running)
+            {
                 await Task.Delay(TimeSpan.FromSeconds(5));
             }
+
+            if (generation != _framesGeneration)
+            {
+                return;
+            }
         }
-        catch (StoreError)
+    }
+
+    /// <summary>Puts thumbnails that the server just got into the list, without reading the list again.</summary>
+    private void ShowThumbnails(IEnumerable<ThumbnailReady> ready)
+    {
+        var paths = new Dictionary<long, string>();
+        foreach (var thumbnail in ready)
         {
+            paths[thumbnail.Id] = thumbnail.ThumbnailPath;
+        }
+
+        if (paths.Count == 0)
+        {
+            return;
+        }
+
+        foreach (var item in Rows)
+        {
+            if (paths.TryGetValue(item.Id, out var path) && item.Row.ThumbnailPath != path)
+            {
+                item.ApplyThumbnail(path);
+            }
+        }
+
+        if (_snapshot is { } snapshot)
+        {
+            for (var i = 0; i < snapshot.Rows.Count; i++)
+            {
+                if (paths.TryGetValue(snapshot.Rows[i].Id, out var path) && snapshot.Rows[i].ThumbnailPath != path)
+                {
+                    snapshot.Rows[i] = snapshot.Rows[i] with { ThumbnailPath = path };
+                    SaveSnapshotLater();
+                }
+            }
+        }
+
+        if (_detail is { } detail && Selection.Count == 1 && Selection[0] == detail.Id
+            && paths.TryGetValue(detail.Id, out var shown) && detail.ThumbnailPath != shown)
+        {
+            LoadDetail();
         }
     }
 

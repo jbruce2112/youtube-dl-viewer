@@ -93,6 +93,13 @@ def use(app, window, stub):
     check("progress from another device downloads the list once", len(lists(started)) == 1, f"{lists(started)}")
     shot("9-new-video")
 
+    # The newcomer is at the top of the list, so its picture is on screen.
+    started = time.time()
+    stub.library.thumbnail_arrives(1000, "bravo.jpg")
+    check("a late thumbnail shows by itself", bool(wait(lambda: stub.asked("GET", "/videos/1000/thumbnail", started))))
+    check("a late thumbnail does not download the list", not lists(started), f"{lists(started)}")
+    shot("9-late-thumbnail")
+
     stub.library.missing = 12
     check("a rescan includes subfolders", rescan() == {"includeSubfolders": True})
     check("it asks about missing videos", wait(lambda: element("12 Videos Are Missing", "Text")) is not None)

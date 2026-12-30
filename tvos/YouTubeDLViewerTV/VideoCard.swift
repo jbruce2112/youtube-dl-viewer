@@ -106,12 +106,35 @@ struct VideoGrid: View {
     var rows: [VideoListRow]
     var open: (Route) -> Void
 
-    private static let columns = Array(repeating: GridItem(.flexible(), spacing: 48, alignment: .top), count: 4)
+    private static let across = 4
+    private static let spacing: CGFloat = 48
+    private static let columns = Array(repeating: GridItem(.flexible(), spacing: spacing, alignment: .top), count: across)
 
     var body: some View {
-        LazyVGrid(columns: Self.columns, spacing: 56) {
-            ForEach(rows) { row in
-                VideoCard(model: model, row: row, open: open)
+        // The focus only moves straight down, so it would stay above the empty end of a short last row. As a section of
+        // its own, that row takes the focus from anywhere above it.
+        let short = rows.suffix(rows.count % Self.across)
+        VStack(spacing: 56) {
+            if rows.count >= Self.across {
+                LazyVGrid(columns: Self.columns, spacing: 56) {
+                    ForEach(rows.dropLast(short.count)) { row in
+                        VideoCard(model: model, row: row, open: open)
+                    }
+                }
+                .focusSection()
+            }
+            if !short.isEmpty {
+                HStack(alignment: .top, spacing: Self.spacing) {
+                    ForEach(short) { row in
+                        VideoCard(model: model, row: row, open: open)
+                            .frame(maxWidth: .infinity)
+                    }
+                    ForEach(short.count..<Self.across, id: \.self) { _ in
+                        Color.clear
+                            .frame(maxWidth: .infinity, maxHeight: 0)
+                    }
+                }
+                .focusSection()
             }
         }
         .focusSection()

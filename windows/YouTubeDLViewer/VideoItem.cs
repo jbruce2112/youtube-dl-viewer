@@ -42,7 +42,7 @@ public sealed class VideoItem : INotifyPropertyChanged
     public string SizeLabel { get; }
     public long SizeSort { get; }
     public string? WebpageUrl { get; }
-    public string? Thumbnail { get; }
+    public string? Thumbnail { get; private set; }
     public double ViewedAt { get; }
 
     /// <summary>What a screen reader calls the row.</summary>
@@ -137,6 +137,14 @@ public sealed class VideoItem : INotifyPropertyChanged
         Raise(nameof(ProgressSort));
         Raise(nameof(ProgressFraction));
         Raise(nameof(ResumePosition));
+    }
+
+    /// <summary>The server has another thumbnail for this video now.</summary>
+    public void ApplyThumbnail(string path)
+    {
+        Row = Row with { ThumbnailPath = path };
+        Thumbnail = ThumbnailImages.Key(Id, path);
+        Raise(nameof(Thumbnail));
     }
 
     public void SetSelected(bool selected)

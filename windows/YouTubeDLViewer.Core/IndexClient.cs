@@ -75,7 +75,12 @@ public sealed partial class RemoteIndex
         var answer = await Send<IndexAck>(
             HttpMethod.Put,
             Video(videoId) + "/watch",
-            new IndexWatchBody(progress.StatusToken, progress.Position, Unix(progress.UpdatedAt))).ConfigureAwait(false);
+            new IndexWatchBody(
+                progress.StatusToken,
+                progress.Position,
+                Unix(progress.UpdatedAt),
+                // It can arrive long after the video was there. The server then keeps what another device stored since.
+                progress.UpdatedAt is { } at ? Math.Max(0, (DateTime.UtcNow - at.ToUniversalTime()).TotalSeconds) : null)).ConfigureAwait(false);
         return answer.Watch;
     }
 
@@ -145,11 +150,10 @@ public sealed partial class RemoteIndex
         }
     }
 
-    /// <summary>How far the server is with the thumbnails it makes itself.</summary>
-    public Task<FrameStatus> Frames() =>
-        // The answer also lists the thumbnails made since a moment. This moment leaves that list empty.
-        Get<FrameStatus>("thumbnails/frames?after="
-            + (Unix(DateTime.UtcNow) ?? 0).ToString("0", System.Globalization.CultureInfo.InvariantCulture));
+    /// <summary>How far the server is with the thumbnails it makes itself, and the ones it made after a moment.</summary>
+    /// <param name="after">The <see cref="FrameStatus.Newest"/> of the last answer, or zero for all of them.</param>
+    public Task<FrameStatus> Frames(double after) =>
+        Get<FrameStatus>("thumbnails/frames?after=" + after.ToString("R", System.Globalization.CultureInfo.InvariantCulture));
 
     private async Task<IndexGroupStatus> ChangeGroupingPause(string suffix)
     {
@@ -250,7 +254,18 @@ public sealed record IndexScanStatus(bool Running, ScanProgress? Progress, ScanS
 
 /// <summary>The thumbnails that the server makes from video files, and the files it found with sound and no picture.</summary>
 /// <param name="Failed">Files that could not be read since the server started.</param>
-public sealed record FrameStatus(bool Running, int Completed, int Total, int Made, int Failed, string? Note, IReadOnlyList<long>? SoundOnly)
+/// <param name="Ready">The thumbnails made since the moment that was asked about.</param>
+/// <param name="Newest">When the newest thumbnail was made.</param>
+public sealed record FrameStatus(
+    bool Running,
+    int Completed,
+    int Total,
+    int Made,
+    int Failed,
+    string? Note,
+    IReadOnlyList<long>? SoundOnly,
+    IReadOnlyList<ThumbnailReady>? Ready = null,
+    double Newest = 0)
 {
     public bool HasProblem => Note != null || Failed > 0;
 
@@ -285,7 +300,13 @@ public sealed record YouTubeStatus(
     double? PausedUntil,
     IReadOnlyList<YouTubeFinished>? Finished);
 
-public sealed record YouTubeFinished([property: JsonPropertyName("youtubeID")] string YoutubeId, double At);
+public sealed record YouTubeFinished(
+    [property: JsonPropertyName("youtubeID")] string YoutubeId,
+    double At,
+    IReadOnlyList<ThumbnailReady>? Thumbnails = null);
+
+/// <summary>A video that has a thumbnail now.</summary>
+public sealed record ThumbnailReady(long Id, string ThumbnailPath);
 
 /// <summary>The line that takes the place of a job's progress while it is paused, with the day where this PC is.</summary>
 public static class PauseNote
@@ -310,7 +331,8 @@ file sealed record IndexFavoriteBody(bool IsFavorite);
 
 file sealed record IndexViewBody(double ViewedAt);
 
-file sealed record IndexWatchBody(string Status, double Position, double? UpdatedAt);
+/// <param name="Age">How many seconds ago the video was there, because the clocks of this PC and the server can differ.</param>
+file sealed record IndexWatchBody(string Status, double Position, double? UpdatedAt, double? Age);
 
 /// <summary>A rescan always includes subfolders. Older servers refuse a request that does not say so.</summary>
 file sealed record IndexRescanBody(

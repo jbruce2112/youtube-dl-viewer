@@ -79,6 +79,8 @@ public sealed partial class LibrarySession
     {
         _groupGeneration++;
         _youTubeGeneration++;
+        _framesGeneration++;
+        _framesWanted = false;
         _youTubeWanted = false;
         _youTubeNewest = 0;
         _grouping = null;
@@ -309,7 +311,7 @@ public sealed partial class LibrarySession
         }
     }
 
-    /// <summary>Shows the comments that have arrived for the open video.</summary>
+    /// <summary>Shows the thumbnails that have arrived, and the comments for the open video.</summary>
     private async Task ShowFinished(RemoteIndex store, IReadOnlyList<YouTubeFinished> videos)
     {
         var arrived = videos.Where(video => video.At > _youTubeNewest).ToList();
@@ -319,8 +321,10 @@ public sealed partial class LibrarySession
         }
 
         _youTubeNewest = arrived.Max(video => video.At);
-        // New tags give the server videos to group.
+        ShowThumbnails(arrived.SelectMany(video => video.Thumbnails ?? []));
+        // New tags give the server videos to group, and a download that found nothing gives it a thumbnail to make.
         WatchGrouping(store, start: false);
+        WatchFrames(store);
         var generation = _detailGeneration;
         if (DetailCommentsFetched || _detail?.VideoId?.Trim() is not { Length: > 0 } open || arrived.All(video => video.YoutubeId != open))
         {

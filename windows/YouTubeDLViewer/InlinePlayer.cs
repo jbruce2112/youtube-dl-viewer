@@ -20,6 +20,9 @@ public sealed class InlinePlayer
     private int _seeks;
     private long _id;
     private double _position;
+
+    /// <summary>When the video was last at a new place. A paused video was there a while ago, and another device can have gone on since.</summary>
+    private DateTime _reachedAt;
     private double? _length;
     private bool _playing;
     private bool _paused;
@@ -78,6 +81,7 @@ public sealed class InlinePlayer
         IsActive = true;
         _id = videoId;
         _position = start;
+        _reachedAt = DateTime.UtcNow;
         _length = null;
         _playing = false;
         _paused = false;
@@ -142,6 +146,7 @@ public sealed class InlinePlayer
         }
 
         _position = seconds;
+        _reachedAt = DateTime.UtcNow;
         var seek = ++_seeks;
         engine.Run(player =>
         {
@@ -256,6 +261,11 @@ public sealed class InlinePlayer
             return;
         }
 
+        if (position != _position)
+        {
+            _reachedAt = DateTime.UtcNow;
+        }
+
         _position = position;
         if (DateTime.UtcNow - _lastRecord >= TimeSpan.FromSeconds(2))
         {
@@ -312,7 +322,7 @@ public sealed class InlinePlayer
     private void Capture()
     {
         // A finished video is already stored as watched, and an interrupted one at the place where it stopped.
-        if (!IsActive || !_playing || _ended || _interrupted || WatchRules.Record(_position, _length) is not { } progress)
+        if (!IsActive || !_playing || _ended || _interrupted || WatchRules.Record(_position, _length, _reachedAt) is not { } progress)
         {
             return;
         }

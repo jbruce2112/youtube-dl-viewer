@@ -64,7 +64,11 @@ struct HomeScreen: View {
 
     private static func shelves(_ videos: [VideoListRow]) -> [Shelf] {
         func first(_ rows: [VideoListRow], by key: (VideoListRow) -> Double) -> [VideoListRow] {
-            Array(rows.sorted { key($0) == key($1) ? $0.id < $1.id : key($0) > key($1) }.prefix(length))
+            // This runs every few seconds while a video plays, so it moves small keys around instead of whole rows.
+            rows.indices.map { (key: key(rows[$0]), id: rows[$0].id, index: $0) }
+                .sorted { $0.key == $1.key ? $0.id < $1.id : $0.key > $1.key }
+                .prefix(length)
+                .map { rows[$0.index] }
         }
         return [
             Shelf(

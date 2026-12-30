@@ -32,7 +32,7 @@ class Library:
         for index in range(3, 303):
             self.videos[index] = self.video(index, f"Filler {index:03}", "alpha.mp4", now - 1000 * index)
         self.videos[2].update(watchStatus="inProgress", watchPosition=30)
-        self.stamps = {"watch": 0, "favorite": 0, "view": 0}
+        self.stamps = {"watch": 0, "favorite": 0, "view": 0, "thumbnail": 0}
         self.scan_ends = 0  # When the rescan that is running is done.
         self.missing = 0  # Videos that a rescan finds missing and keeps.
         # Files that hold the same video. The first is the one to keep.
@@ -48,6 +48,7 @@ class Library:
         self.dismissed = False
         self.comparing = 2
         self.archive_folder = None
+        self.finished = []  # Videos that YouTube was just asked about, with their new thumbnails.
         self.group_paused = None  # When a pause ends, as the real server says it.
         self.youtube_paused = None
         self.delay = 0
@@ -107,10 +108,16 @@ class Library:
                 "newestWatchUpdate": self.stamps["watch"], "newestFavoriteUpdate": self.stamps["favorite"],
                 "newestRecentView": self.stamps["view"],
                 "newestAssignment": 0, "newestTagFetch": 0, "newestCommentFetch": 0, "commentCount": 0,
-                "newestThumbnailFetch": 0,
+                "newestThumbnailFetch": self.stamps["thumbnail"],
             },
             "scan": {"rootPath": "/archive", "finishedAt": 1},
         }
+
+    def thumbnail_arrives(self, video_id, file):
+        """The server got a thumbnail from YouTube. Like on the real server, only the newest thumbnail date tells."""
+        path = self.videos[video_id]["thumbnailPath"] = f"/archive/late/{file}"
+        self.stamps["thumbnail"] = time.time()
+        self.finished = [{"youtubeID": "late", "at": time.time(), "thumbnails": [{"id": video_id, "thumbnailPath": path}]}]
 
     def watched_elsewhere(self, video_id, position):
         """Another device played this video."""
@@ -236,7 +243,8 @@ def handler(main, other):
                 library.youtube_paused = time.time() + 7 * 86400 if path.endswith("stop") else None
             if path in ("youtube", "youtube/stop", "youtube/start", "youtube/first"):
                 paused = library.youtube_paused
-                return self.reply({"running": not paused, "completed": 3, "total": 9, "needsAttention": False, "finished": []}
+                return self.reply({"running": not paused, "completed": 3, "total": 9, "needsAttention": False,
+                                   "finished": library.finished}
                                   | ({"pausedUntil": paused} if paused else {}))
             if path in ("rescan", "rescan/stop") and (path == "rescan/stop" or time.time() < library.scan_ends):
                 if path == "rescan/stop":

@@ -116,6 +116,8 @@ final class LibraryModel {
     private var lastNoted: [Int64: WatchProgress] = [:]
     /// Progress that is on its way to the server.
     private var savingWatch: [Int64: WatchProgress] = [:]
+    /// Nil until a library is open.
+    private var unsaved: UnsavedWatches?
     /// Videos that were marked by hand while they were in the player. The player leaves the mark alone until the video
     /// is played again. The value is whether the video was already in its last seconds.
     private var heldMarks: [Int64: Bool] = [:]
@@ -281,6 +283,8 @@ final class LibraryModel {
     private func performChangeCheck() async {
         guard let store else { return }
         let library = libraryToken
+        // Otherwise the list would come back with an older place than the one that was reached here.
+        await saveWaitingWatches()
         // An unreachable server is asked again next time.
         guard let info = try? await store.info() else { return }
         guard library == libraryToken, !isScanning, let shownRevision else { return }
@@ -648,6 +652,8 @@ final class LibraryModel {
                 do {
                     for id in ids {
                         try await store.setWatch(videoID: id, progress: progress)
+                        // A place that is still waiting to be saved is older than this.
+                        self.unsaved?.forget(String(id))
                         self.lastNoted[id] = progress
                     }
                 } catch {
@@ -752,10 +758,11 @@ final class LibraryModel {
     /// Another device may have played this video since the list was read, so the server says where to go on.
     private func resumeTime(for id: Int64) async throws -> TimeInterval? {
         guard let store else { return nil }
+        await saveWaitingWatches()
         let saving = savingWatch[id]
         let stored = try await store.detail(id: id)
         // What this device is still saving is newer than what the server just said.
-        let position = (savingWatch[id] ?? saving)?.resumePosition ?? stored?.resumePosition ?? 0
+        let position = (savingWatch[id] ?? unsaved?.waiting[String(id)] ?? saving)?.resumePosition ?? stored?.resumePosition ?? 0
         return position > 0 ? position : nil
     }
 
@@ -880,6 +887,7 @@ final class LibraryModel {
             let info = try await remote.info()
             guard attempt == libraryToken else { return }
             store = remote
+            unsaved = UnsavedWatches(library: IndexSettings.snapshotKey(base: base, database: entry.database))
             // Cards that showed before the app connected had no server to ask for their pictures.
             forgetThumbnails()
             sharedArchivePath = info.archivePath
@@ -893,6 +901,8 @@ final class LibraryModel {
             showOffline(base: base, database: entry.database, error: error)
             return
         }
+        await saveWaitingWatches()
+        guard attempt == libraryToken else { return }
         // A video opened while the server was away has no details yet.
         if let selectedID { await loadDetail(id: selectedID) }
         if await !startupSnapshotIsCurrent() {
@@ -1008,6 +1018,7 @@ final class LibraryModel {
         if let sample = player.currentSample() {
             await notePlayback(videoID: sample.0, progress: sample.1)
         }
+        unsaved = nil
         playGeneration += 1
         player.tearDown()
         playingVideoID = nil
@@ -1210,23 +1221,64 @@ final class LibraryModel {
            abs(previous.position - progress.position) < 5 {
             return
         }
+        let library = libraryToken
         let stored: StoredWatch?
+        // Kept until the server has it. The app can be closed before the server answers.
+        let progress = unsaved?.keep(progress, for: String(videoID)) ?? progress
         savingWatch[videoID] = progress
         defer { if savingWatch[videoID] == progress { savingWatch[videoID] = nil } }
         do {
             stored = try await store.setWatch(videoID: videoID, progress: progress)
         } catch {
+            forgetIfRefused(progress, videoID: videoID, error: error, library: library)
             return
         }
+        guard library == libraryToken else { return }
+        unsaved?.forget(progress, for: String(videoID))
         // Marked by hand while this was on its way.
         guard !isHeld(videoID, progress) else { return }
         lastNoted[videoID] = progress
+        showWatch(videoID: videoID, progress: progress, previous: previous, stored: stored)
+    }
+
+    /// Sends the places that the server did not get, now that it may be back.
+    private func saveWaitingWatches() async {
+        guard let store, let waiting = unsaved?.waiting, !waiting.isEmpty else { return }
+        let library = libraryToken
+        for (key, progress) in waiting {
+            guard let videoID = Int64(key), savingWatch[videoID] == nil, unsaved?.waiting[key] == progress else { continue }
+            let stored: StoredWatch?
+            do {
+                stored = try await store.setWatch(videoID: videoID, progress: progress)
+            } catch {
+                forgetIfRefused(progress, videoID: videoID, error: error, library: library)
+                if (error as? StoreError)?.isServerUnavailable == true { return }
+                continue
+            }
+            guard library == libraryToken else { return }
+            // A newer place was saved in the meantime, or another device went on with this video.
+            guard unsaved?.forget(progress, for: key) == true, stored?.isChange != false else { continue }
+            showWatch(videoID: videoID, progress: progress, previous: lastNoted[videoID], stored: stored)
+            lastNoted[videoID] = progress
+        }
+    }
+
+    /// Without a server the place is kept. A refusal would only be repeated.
+    private func forgetIfRefused(_ progress: WatchProgress, videoID: Int64, error: Error, library: Int) {
+        guard library == libraryToken, (error as? StoreError)?.isServerUnavailable != true else { return }
+        unsaved?.forget(progress, for: String(videoID))
+    }
+
+    private func showWatch(videoID: Int64, progress: WatchProgress, previous: WatchProgress?, stored: StoredWatch?) {
         patchStartupWatch(videoID: videoID, progress: progress, stored: stored)
         if let index = rows.firstIndex(where: { $0.id == videoID }) {
             if matchesFilter(progress.status) {
-                rows[index].watchStatus = progress.status
-                rows[index].watchPosition = progress.position
-                applySort()
+                var row = rows[index]
+                row.watchStatus = progress.status
+                row.watchPosition = progress.position
+                rows[index] = row
+                // The other orders do not change while a video plays.
+                if sort == .progress, !recentOnly { applySort() }
             } else {
                 rows.remove(at: index)
             }
@@ -1377,13 +1429,8 @@ final class LibraryModel {
 
     private func patchStartupWatch(videoID: Int64, progress: WatchProgress, stored: StoredWatch?) {
         listedRevision?.note(stored, at: progress.updatedAt)
-        guard var snapshot = startupSnapshot,
-              let index = snapshot.rows.firstIndex(where: { $0.id == videoID }) else { return }
-        snapshot.rows[index].watchStatus = progress.status
-        snapshot.rows[index].watchPosition = progress.position
-        snapshot.revision.note(stored, at: progress.updatedAt)
-        snapshot.databaseSize = snapshot.revision.stamp
-        startupSnapshot = snapshot
+        guard let index = startupSnapshot?.rows.firstIndex(where: { $0.id == videoID }) else { return }
+        startupSnapshot?.note(progress, row: index, stored: stored)
         scheduleStartupSave()
     }
 

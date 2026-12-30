@@ -125,7 +125,7 @@ struct SettingsView: View {
     }
 
     private var serverHelp: String {
-        var text = "This Mac asks the index server for the catalog, the video, watch progress, and subjects. Tags and comments are still downloaded here and sent to the server. The token stays in this app's settings."
+        var text = "The index server has the list, the videos, watch progress, subjects, tags, and comments. This Mac asks it for them. The token stays in this app's settings."
         if model.indexTokenIsSet {
             text += " A token is already saved. Leave the token field blank to keep it."
         }

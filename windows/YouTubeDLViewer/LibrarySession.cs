@@ -561,7 +561,7 @@ public sealed partial class LibrarySession : INotifyPropertyChanged
             }
 
             _videosRevision = _listedRevision;
-            Attempt(LoadSoundOnly);
+            WatchFrames(store);
             WatchGrouping(store, start: false);
             WatchYouTube(store);
             if (askAboutMissing)

@@ -94,9 +94,11 @@ public class IndexClientTests
             var progress = new WatchProgress(WatchStatus.InProgress, 42.5, DateTime.UnixEpoch.AddSeconds(100));
             Assert.Equal(new StoredWatch(50.5, 100), await index.SetWatch(7, progress));
             Assert.Equal("POST /v1/libraries/a.sqlite/videos/7/ticket", asked[0]);
-            Assert.Equal(
-                """PUT /v1/libraries/a.sqlite/videos/7/watch {"status":"inProgress","position":42.5,"updatedAt":100}""",
+            Assert.StartsWith(
+                """PUT /v1/libraries/a.sqlite/videos/7/watch {"status":"inProgress","position":42.5,"updatedAt":100,"age":""",
                 asked[1]);
+            // 1970 is a long time ago.
+            Assert.True(double.Parse(asked[1].Split("\"age\":")[1].TrimEnd('}'), System.Globalization.CultureInfo.InvariantCulture) > 1e9);
             // An older server.
             answer = """{"ok":true}""";
             Assert.Null(await index.SetWatch(7, progress));
@@ -126,7 +128,7 @@ public class IndexClientTests
     {
         const string youTube = """
             {"running":false,"completed":3,"total":9,"note":"x","needsAttention":true,"pausedUntil":1798977600.5,
-             "finished":[{"youtubeID":"abc","at":5.5,"thumbnails":[{"videoID":1,"path":"a.jpg"}]}]}
+             "finished":[{"youtubeID":"abc","at":5.5,"thumbnails":[{"id":1,"thumbnailPath":"a.jpg"}]}]}
             """;
         const string group = """{"running":false,"assigned":1,"total":2,"keyConfigured":true,"pausedUntil":1798977600}""";
         var (url, asked, listener) = Serve(request => (200, request.Contains("youtube") ? youTube : group));
@@ -138,7 +140,9 @@ public class IndexClientTests
             var status = await index.PauseYouTube();
             Assert.Equal(1798977600.5, status.PausedUntil);
             Assert.Null(status.Current);
-            Assert.Equal(new YouTubeFinished("abc", 5.5), Assert.Single(status.Finished!));
+            var finished = Assert.Single(status.Finished!);
+            Assert.Equal(("abc", 5.5), (finished.YoutubeId, finished.At));
+            Assert.Equal(new ThumbnailReady(1, "a.jpg"), Assert.Single(finished.Thumbnails!));
             await index.StartYouTube();
             await index.FetchFirst("abc");
             Assert.Equal(

@@ -69,6 +69,9 @@ struct IndexWatchBody: Codable, Sendable {
     var status: String
     var position: Double
     var updatedAt: Date?
+    /// How many seconds ago the video was there, because the clocks of the device and the server can differ.
+    /// Older apps leave it out.
+    var age: Double?
 }
 
 struct IndexPathWatchBody: Codable, Sendable {
@@ -76,6 +79,9 @@ struct IndexPathWatchBody: Codable, Sendable {
     var status: String
     var position: Double
     var updatedAt: Date?
+    /// How many seconds ago the video was there, because the clocks of the device and the server can differ.
+    /// Older apps leave it out.
+    var age: Double?
 }
 
 struct IndexCommentPage: Codable, Sendable {

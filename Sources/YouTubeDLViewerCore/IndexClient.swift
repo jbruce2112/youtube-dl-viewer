@@ -51,13 +51,19 @@ public actor RemoteIndex {
         }
     }
 
+    /// A place can reach the server long after the video was there. The server then keeps what another device stored since.
+    private static func age(of progress: WatchProgress) -> Double? {
+        progress.updatedAt.map { max(0, Date().timeIntervalSince($0)) }
+    }
+
     /// Nil from an older server.
     @discardableResult
     public func setWatch(videoID: Int64, progress: WatchProgress) async throws -> StoredWatch? {
         let body = IndexWatchBody(
             status: progress.status.rawValue,
             position: progress.position,
-            updatedAt: progress.updatedAt
+            updatedAt: progress.updatedAt,
+            age: Self.age(of: progress)
         )
         let ack: IndexAck = try await send("PUT", library("videos/\(videoID)/watch"), body: try IndexJSON.data(body))
         return ack.watch
@@ -69,7 +75,8 @@ public actor RemoteIndex {
             path: path,
             status: progress.status.rawValue,
             position: progress.position,
-            updatedAt: progress.updatedAt
+            updatedAt: progress.updatedAt,
+            age: Self.age(of: progress)
         )
         let updated: IndexUpdated = try await send("PUT", library("watch"), body: try IndexJSON.data(body))
         return (updated.updated, updated.watch)

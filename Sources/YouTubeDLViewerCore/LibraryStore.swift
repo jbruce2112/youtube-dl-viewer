@@ -180,10 +180,16 @@ public actor LibraryStore {
         )
     }
 
-    /// Returns the newest change of any video's progress on either side of this one.
+    /// Returns the newest change of any video's progress on either side of this one. `age` is how many seconds ago the
+    /// video was there. When it changed after that, it stays as it is, and both sides are the same.
     @discardableResult
-    public func setWatch(videoID: Int64, progress: WatchProgress, now: Date = Date()) throws -> StoredWatch {
+    public func setWatch(
+        videoID: Int64, progress: WatchProgress, age: Double? = nil, now: Date = Date()
+    ) throws -> StoredWatch {
         let before = try connection.queryDouble("SELECT COALESCE(MAX(updated_at), 0) FROM watch")
+        if let age, age.isFinite, try watchDate(videoID) > now.timeIntervalSince1970 - age + Self.clockLeeway {
+            return StoredWatch(before: before, after: before)
+        }
         let stamp = Self.stamp(progress.updatedAt, after: before, now: now)
         let statement = try connection.prepare(
             """
@@ -203,20 +209,29 @@ public actor LibraryStore {
         return StoredWatch(before: before, after: stamp)
     }
 
+    private func watchDate(_ videoID: Int64) throws -> Double {
+        let statement = try connection.prepare("SELECT updated_at FROM watch WHERE video_id = ?")
+        statement.bind(1, videoID)
+        return try statement.step() ? statement.columnDouble(0) ?? 0 : 0
+    }
+
+    /// A stored date can be this many seconds ahead of the server's clock.
+    private static let clockLeeway = 5.0
+
     /// The time that is stored for a change. The apps notice changes by the newest time, so it never goes back,
     /// whatever the clock says on the device that sent it.
     private static func stamp(_ sent: Date?, after newest: Double, now: Date) -> Double {
         let now = now.timeIntervalSince1970
         let sent = sent?.timeIntervalSince1970 ?? now
         // A clock that is a little fast does no harm. One that is further ahead would put this before later changes.
-        let time = sent > now + 5 ? now : sent
+        let time = sent > now + clockLeeway ? now : sent
         return time >= newest ? time : max(now, newest + 0.01)
     }
 
     /// Stores progress for a library path. Returns nil when that file is not in the index.
-    public func setWatch(path: String, progress: WatchProgress) throws -> StoredWatch? {
+    public func setWatch(path: String, progress: WatchProgress, age: Double? = nil) throws -> StoredWatch? {
         guard let videoID = try videoID(forPath: LibraryPath.normalize(path)) else { return nil }
-        return try setWatch(videoID: videoID, progress: progress)
+        return try setWatch(videoID: videoID, progress: progress, age: age)
     }
 
     public func setFavorite(videoID: Int64, isFavorite: Bool) throws {

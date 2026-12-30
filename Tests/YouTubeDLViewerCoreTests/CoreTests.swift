@@ -2094,3 +2094,72 @@ final class ReviewFixTests: XCTestCase {
         XCTAssertEqual(olderServer.newestWatchUpdate, 110)
     }
 }
+
+final class LatePlaceTests: XCTestCase {
+    func testALatePlaceDoesNotReplaceWhatAnotherDeviceStoredSince() async throws {
+        let harness = try TestHarness()
+        defer { harness.destroy() }
+        try harness.write("A.mp4", "a")
+        try harness.write("B.mp4", "b")
+        _ = try await harness.scan()
+        let ids = try await harness.rows(matching: "", scope: .all).map(\.id)
+        let now = Date()
+        func save(_ id: Int64, _ position: Double, age: Double?, clock: Double = 0) async throws -> StoredWatch {
+            let made = now.addingTimeInterval(clock - (age ?? 0))
+            return try await harness.store.setWatch(
+                videoID: id, progress: WatchProgress(status: .inProgress, position: position, updatedAt: made),
+                age: age, now: now
+            )
+        }
+        func position(_ id: Int64) async throws -> Double? { try await harness.store.detail(id: id)?.watchPosition }
+
+        // The TV went on 10 minutes ago. The phone stopped an hour ago and only now reaches the server.
+        _ = try await harness.store.setWatch(
+            videoID: ids[0],
+            progress: WatchProgress(status: .inProgress, position: 900, updatedAt: now.addingTimeInterval(-600)),
+            now: now.addingTimeInterval(-600)
+        )
+        let late = try await save(ids[0], 300, age: 3_600)
+        XCTAssertFalse(late.isChange)
+        let kept = try await position(ids[0])
+        XCTAssertEqual(kept, 900)
+        // The age counts, so a clock that is an hour fast makes no difference.
+        let fast = try await save(ids[0], 300, age: 3_600, clock: 3_600)
+        XCTAssertFalse(fast.isChange)
+
+        // Another video of the same library changed since, but not this one.
+        let other = try await save(ids[1], 300, age: 3_600)
+        XCTAssertTrue(other.isChange)
+        let stored = try await position(ids[1])
+        XCTAssertEqual(stored, 300)
+        // The place that was reached last wins, and a place without an age does as before.
+        let newer = try await save(ids[0], 1_000, age: 60)
+        XCTAssertTrue(newer.isChange)
+        let older = try await save(ids[0], 10, age: nil)
+        XCTAssertTrue(older.isChange)
+        await harness.store.close()
+    }
+
+    func testUnsavedPlacesOutliveTheApp() throws {
+        let suite = "unsaved-watch-test-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let first = WatchProgress(status: .inProgress, position: 40, updatedAt: Date(timeIntervalSince1970: 1_000.25))
+        let second = WatchProgress(status: .inProgress, position: 50, updatedAt: Date(timeIntervalSince1970: 1_010))
+
+        var unsaved = UnsavedWatches(library: "a", defaults: defaults)
+        unsaved.keep(first, for: "7")
+        XCTAssertEqual(UnsavedWatches(library: "a", defaults: defaults).waiting, ["7": first])
+        XCTAssertTrue(UnsavedWatches(library: "b", defaults: defaults).waiting.isEmpty)
+
+        // Still paused there, an hour later.
+        let again = WatchProgress(status: .inProgress, position: 40.1, updatedAt: Date(timeIntervalSince1970: 4_600))
+        XCTAssertEqual(unsaved.keep(again, for: "7"), first)
+        // The answer for the first place comes after the video went on.
+        unsaved.keep(second, for: "7")
+        XCTAssertFalse(unsaved.forget(first, for: "7"))
+        XCTAssertEqual(unsaved.waiting, ["7": second])
+        XCTAssertTrue(unsaved.forget(second, for: "7"))
+        XCTAssertTrue(UnsavedWatches(library: "a", defaults: defaults).waiting.isEmpty)
+    }
+}

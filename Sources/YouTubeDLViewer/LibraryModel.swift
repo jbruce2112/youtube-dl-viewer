@@ -71,6 +71,12 @@ final class LibraryModel {
     private var lastNoted: [String: WatchProgress] = [:]
     /// Progress that is on its way to the server.
     private var savingWatch: [String: WatchProgress] = [:]
+    /// By normalized path. Nil until a library is open.
+    private var unsaved: UnsavedWatches?
+    /// Normalized paths that the server has in this library.
+    private var knownPaths: Set<String> = []
+    /// Goes up with each video that is asked for, so a late answer for an earlier one does not replace it.
+    private var playGeneration = 0
     /// Videos that were marked by hand while they were in this window's player. The player leaves the mark alone until the
     /// video is played again. The value is whether the video was already in its last seconds.
     private var heldMarks: [String: Bool] = [:]
@@ -206,8 +212,16 @@ final class LibraryModel {
         return "Set the index server in Settings"
     }
 
-    /// Showing the saved list, because the server doesn't answer.
+    /// Showing the saved list, because the server doesn't answer or has not answered yet.
     var isOffline: Bool { folderURL != nil && store == nil }
+
+    /// Changes when a different library or server connection is open. Nil without one.
+    var connectionID: ObjectIdentifier? { store.map { ObjectIdentifier($0) } }
+
+    /// What the other windows say while no server is connected.
+    var noServerNote: String {
+        folderURL == nil ? "Set the index server in Settings." : "The index server isn't available."
+    }
 
     var listPresentation: ListPresentation {
         if !rows.isEmpty { return .videos }
@@ -342,6 +356,8 @@ final class LibraryModel {
     private func performChangeCheck() async {
         guard let store else { return }
         let library = libraryToken
+        // Otherwise the list would come back with an older place than the one that was reached here.
+        await saveWaitingWatches()
         // An unreachable server is asked again next time.
         guard let info = try? await store.info() else { return }
         guard library == libraryToken, !isScanning, let fetchedRevision else { return }
@@ -504,14 +520,19 @@ final class LibraryModel {
     /// Plays one video in this window by asking the server for the bytes. A multi-selection starts with the first video.
     func playInline(ids: Set<Int64>, fromStart: Bool = false) {
         guard let (videoID, progressPath) = videos(for: ids).first else { return }
+        playGeneration += 1
+        let generation = playGeneration
         Task {
             do {
                 guard let store else {
-                    errorMessage = "Add the index server in Settings."
+                    errorMessage = folderURL == nil
+                        ? "Add the index server in Settings."
+                        : "The index server isn't available, so this video can't be played."
                     return
                 }
                 let resume = fromStart ? nil : try await currentPosition(of: videoID, path: progressPath, on: store)
                 let ticket = try await store.playbackTicket(videoID: videoID)
+                guard generation == playGeneration else { return }
                 guard let url = Self.mediaURL(ticket: ticket) else {
                     errorMessage = "Couldn't play that video."
                     return
@@ -520,19 +541,24 @@ final class LibraryModel {
                 heldMarks[LibraryPath.normalize(progressPath)] = nil
                 noteViewed([videoID])
             } catch {
+                guard generation == playGeneration else { return }
                 errorMessage = error.localizedDescription
             }
         }
     }
 
     private func continuePlayback(path: String, from position: TimeInterval) {
+        playGeneration += 1
+        let generation = playGeneration
         Task {
             do {
                 guard let store, let videoID = try await store.videoID(forPath: path) else { return }
                 let ticket = try await store.playbackTicket(videoID: videoID)
-                guard viewer.path == path, let url = Self.mediaURL(ticket: ticket) else { return }
+                guard generation == playGeneration, viewer.path == path,
+                      let url = Self.mediaURL(ticket: ticket) else { return }
                 try viewer.play(url: url, resume: position, progressPath: path)
             } catch {
+                guard generation == playGeneration else { return }
                 errorMessage = error.localizedDescription
             }
         }
@@ -614,7 +640,10 @@ final class LibraryModel {
                     for id in ids {
                         try await store.setWatch(videoID: id, progress: progress)
                         if let path = self.videos(for: [id]).first?.path {
-                            self.lastNoted[LibraryPath.normalize(path)] = progress
+                            let normalized = LibraryPath.normalize(path)
+                            self.lastNoted[normalized] = progress
+                            // A place that is still waiting to be saved is older than this.
+                            self.unsaved?.forget(normalized)
                         }
                     }
                 } catch {
@@ -1234,27 +1263,23 @@ final class LibraryModel {
         scanGeneration += 1
         scanSession?.cancel()
         playback?.stop()
+        playGeneration += 1
+        if let (path, progress) = viewer.currentSample() {
+            // Sent when this library is open again.
+            let normalized = LibraryPath.normalize(path)
+            if !isHeld(normalized, progress) { unsaved?.keep(progress, for: normalized) }
+        }
+        unsaved = nil
+        knownPaths = []
         viewer.stop()
         lastNoted = [:]
         isScanning = false
         scanProgress = nil
         statusBanner = nil
-        rows = []
-        selection = []
-        detail = nil
-        thumbnail = nil
-        detailGeneration += 1
-        libraryCount = 0
-        favoriteCount = 0
-        recentCount = 0
-        lastScan = nil
-        folderURL = nil
         store = nil
         lastFullList = nil
-        listedRevision = nil
         fetchedRevision = nil
-        startupSnapshot = nil
-        startupDatabasePath = nil
+        clearShownLibrary()
         serverLibraries = []
         let attempt = libraryToken
 
@@ -1266,6 +1291,11 @@ final class LibraryModel {
 
         let preferredPath = preferredArchive.map { LibraryPath.normalize($0.path) }
         let savedDatabase = UserDefaults.standard.string(forKey: IndexSettings.databaseKey)
+        // The last list shows at once. The server can take a minute or more to fail.
+        if let expected = database ?? savedDatabase,
+           showSavedLibrary(IndexSettings.snapshotKey(base: base, database: expected)) {
+            statusBanner = "Connecting…"
+        }
         do {
             let catalog = try await IndexDirectory.catalog(baseURL: base, token: token)
             guard attempt == libraryToken else { return }
@@ -1285,18 +1315,22 @@ final class LibraryModel {
             } else if catalog.libraries.count == 1, let only = catalog.libraries.first {
                 entry = only
             } else if catalog.libraries.isEmpty {
+                clearShownLibrary()
                 statusBanner = "The index server has no library yet. Add the archive folder on the server."
                 return
             } else {
+                clearShownLibrary()
                 statusBanner = "This server has more than one library."
                 return
             }
 
             UserDefaults.standard.set(entry.database, forKey: IndexSettings.databaseKey)
             let snapshotKey = IndexSettings.snapshotKey(base: base, database: entry.database)
-            startupDatabasePath = snapshotKey
-            if let snapshot = StartupCache.load(databasePath: snapshotKey) {
-                applyStartupSnapshot(snapshot)
+            if startupDatabasePath != snapshotKey {
+                // The list that showed while connecting, if any, is another library's.
+                clearShownLibrary()
+                _ = showSavedLibrary(snapshotKey)
+                startupDatabasePath = snapshotKey
             }
             let remote = RemoteIndex(baseURL: base, token: token, database: entry.database)
             store = remote
@@ -1304,43 +1338,63 @@ final class LibraryModel {
             guard attempt == libraryToken else { return }
             folderURL = URL(fileURLWithPath: info.archivePath, isDirectory: true)
             serverKeyConfigured = info.keyConfigured
+            statusBanner = nil
+            unsaved = UnsavedWatches(library: snapshotKey)
+            // Cards that showed before the app connected had no server to ask for their pictures.
+            forgetThumbnails()
         } catch {
             guard attempt == libraryToken else { return }
             store = nil
             waitForServer(preferredArchive: preferredArchive, database: database)
-            if let savedDatabase {
-                let key = IndexSettings.snapshotKey(base: base, database: savedDatabase)
-                if let snapshot = StartupCache.load(databasePath: key) {
-                    startupDatabasePath = key
-                    applyStartupSnapshot(snapshot)
-                    if let root = snapshot.scan.rootPath, !root.isEmpty {
-                        folderURL = URL(fileURLWithPath: root, isDirectory: true)
-                    }
-                    statusBanner = "The index server isn't available. Showing the library from the last time it opened. This app connects again when the server is back."
-                    refreshAvailabilityInBackground()
-                    return
-                }
+            if startupSnapshot != nil {
+                statusBanner = "The index server isn't available. Showing the library from the last time it opened. This app connects again when the server is back."
+                return
             }
-            rows = []
-            collections = []
-            libraryCount = 0
-            favoriteCount = 0
-            recentCount = 0
-            startupSnapshot = nil
+            clearShownLibrary()
             errorMessage = error.localizedDescription
             statusBanner = error.localizedDescription
             return
         }
-        if await startupSnapshotIsCurrent() {
-            startJobs()
-            refreshAvailabilityInBackground()
-            return
+        await saveWaitingWatches()
+        guard attempt == libraryToken else { return }
+        // A video picked while the app was connecting has no details yet.
+        if selection.count == 1, let id = selection.first { await loadDetail(id: id) }
+        if await !startupSnapshotIsCurrent() {
+            await reloadAndWait()
+            await refreshCollections()
+            await captureStartupSnapshot()
         }
-        await reloadAndWait()
-        await refreshCollections()
-        await captureStartupSnapshot()
+        guard attempt == libraryToken else { return }
         startJobs()
         refreshAvailabilityInBackground()
+    }
+
+    /// Shows the list from the last time this library was open. False when there is none.
+    private func showSavedLibrary(_ key: String) -> Bool {
+        guard let snapshot = StartupCache.load(databasePath: key) else { return false }
+        startupDatabasePath = key
+        applyStartupSnapshot(snapshot)
+        if let root = snapshot.scan.rootPath, !root.isEmpty {
+            folderURL = URL(fileURLWithPath: root, isDirectory: true)
+        }
+        return true
+    }
+
+    private func clearShownLibrary() {
+        rows = []
+        selection = []
+        detail = nil
+        thumbnail = nil
+        detailGeneration += 1
+        collections = []
+        libraryCount = 0
+        favoriteCount = 0
+        recentCount = 0
+        lastScan = nil
+        folderURL = nil
+        listedRevision = nil
+        startupSnapshot = nil
+        startupDatabasePath = nil
     }
 
     private func performScan(generation: Int, started: Date, confirmedRemovals: Int?) async {
@@ -1582,10 +1636,11 @@ final class LibraryModel {
     /// Another device may have played this video since the list was read, so the server says where to go on.
     private func currentPosition(of id: Int64, path: String, on store: RemoteIndex) async throws -> TimeInterval? {
         let key = LibraryPath.normalize(path)
+        await saveWaitingWatches()
         let saving = savingWatch[key]
         let stored = try await store.detail(id: id)
         // What this Mac is still saving is newer than what the server just said.
-        let position = (savingWatch[key] ?? saving)?.resumePosition ?? stored?.resumePosition ?? 0
+        let position = (savingWatch[key] ?? unsaved?.waiting[key] ?? saving)?.resumePosition ?? stored?.resumePosition ?? 0
         return position > 0 ? position : nil
     }
 
@@ -1652,38 +1707,87 @@ final class LibraryModel {
     private func notePlayback(path: String, progress: WatchProgress, fromThisWindow: Bool = false) async -> Bool {
         guard let store else { return false }
         let normalized = LibraryPath.normalize(path)
+        let library = libraryToken
+        // Another app can play any file. This window only plays the library's.
+        if !fromThisWindow, !knownPaths.contains(normalized) {
+            guard (try? await store.videoID(forPath: normalized)) != nil, library == libraryToken else { return false }
+            knownPaths.insert(normalized)
+        }
         let previous = lastNoted[normalized]
-        let stored: StoredWatch?
+        if let previous,
+           previous.status == progress.status,
+           abs(previous.position - progress.position) < 5 {
+            return true
+        }
+        if fromThisWindow, isHeld(normalized, progress) { return true }
+        // Kept until the server has it. The app can be closed before the server answers.
+        let progress = unsaved?.keep(progress, for: normalized) ?? progress
+        savingWatch[normalized] = progress
+        defer { if savingWatch[normalized] == progress { savingWatch[normalized] = nil } }
+        let answer: (updated: Bool, watch: StoredWatch?)
         do {
-            guard try await store.videoID(forPath: normalized) != nil else { return false }
-            if let previous,
-               previous.status == progress.status,
-               abs(previous.position - progress.position) < 5 {
-                return true
-            }
-            if fromThisWindow, isHeld(normalized, progress) { return true }
-            savingWatch[normalized] = progress
-            defer { if savingWatch[normalized] == progress { savingWatch[normalized] = nil } }
-            let answer = try await store.setWatch(path: normalized, progress: progress)
-            guard answer.updated else { return false }
-            stored = answer.watch
+            answer = try await store.setWatch(path: normalized, progress: progress)
         } catch {
+            forgetIfRefused(progress, path: normalized, error: error, library: library)
+            return true
+        }
+        guard library == libraryToken else { return false }
+        unsaved?.forget(progress, for: normalized)
+        guard answer.updated else {
+            knownPaths.remove(normalized)
             return false
         }
         // Marked by hand while this was on its way.
         if fromThisWindow, isHeld(normalized, progress) { return true }
         lastNoted[normalized] = progress
+        showWatch(path: normalized, progress: progress, previous: previous, stored: answer.watch)
+        return true
+    }
+
+    /// Sends the places that the server did not get, now that it may be back.
+    private func saveWaitingWatches() async {
+        guard let store, let waiting = unsaved?.waiting, !waiting.isEmpty else { return }
+        let library = libraryToken
+        for (path, progress) in waiting {
+            guard savingWatch[path] == nil, unsaved?.waiting[path] == progress else { continue }
+            let answer: (updated: Bool, watch: StoredWatch?)
+            do {
+                answer = try await store.setWatch(path: path, progress: progress)
+            } catch {
+                forgetIfRefused(progress, path: path, error: error, library: library)
+                if (error as? StoreError)?.isServerUnavailable == true { return }
+                continue
+            }
+            guard library == libraryToken else { return }
+            // A newer place was saved in the meantime, or another device went on with this video.
+            guard unsaved?.forget(progress, for: path) == true, answer.updated, answer.watch?.isChange != false else { continue }
+            showWatch(path: path, progress: progress, previous: lastNoted[path], stored: answer.watch)
+            lastNoted[path] = progress
+        }
+    }
+
+    /// Without a server the place is kept. A refusal would only be repeated.
+    private func forgetIfRefused(_ progress: WatchProgress, path: String, error: Error, library: Int) {
+        guard library == libraryToken, (error as? StoreError)?.isServerUnavailable != true else { return }
+        unsaved?.forget(progress, for: path)
+    }
+
+    /// The paths in the list come from the index, which has them normalized. Normalizing each one again here would take
+    /// longer than everything else, every few seconds while a video plays.
+    private func showWatch(path normalized: String, progress: WatchProgress, previous: WatchProgress?, stored: StoredWatch?) {
         patchStartupWatch(path: normalized, progress: progress, stored: stored)
-        if matchesFilter(progress.status),
-           let index = rows.firstIndex(where: { LibraryPath.normalize($0.path) == normalized }) {
-            rows[index].watchStatus = progress.status
-            rows[index].watchPosition = progress.position
+        let listed = rows.firstIndex { $0.path == normalized }
+        if matchesFilter(progress.status), let index = listed {
+            var row = rows[index]
+            row.watchStatus = progress.status
+            row.watchPosition = progress.position
+            rows[index] = row
             // Date, title, and size stay put. Sorting here rewrites every row
             // while a video is playing, and the list then rebuilds on resize.
-            if sortOrder.contains(where: { $0.keyPath == \VideoListRow.progressSort }) {
+            if !recentOnly, sortOrder.contains(where: { $0.keyPath == \VideoListRow.progressSort }) {
                 applySort()
             }
-        } else if let index = rows.firstIndex(where: { LibraryPath.normalize($0.path) == normalized }) {
+        } else if let index = listed {
             rows.remove(at: index)
         } else if matchesFilter(progress.status), !(previous.map { matchesFilter($0.status) } ?? (watchFilter == .all)) {
             // It belongs in this filter from now on. Otherwise a search or a collection leaves it out, and still would.
@@ -1694,7 +1798,6 @@ final class LibraryModel {
             current.watchPosition = progress.position
             detail = current
         }
-        return true
     }
 
     /// Playing on to the end still counts as watched, unless the mark was made in the last seconds.
@@ -1800,13 +1903,8 @@ final class LibraryModel {
 
     private func patchStartupWatch(path: String, progress: WatchProgress, stored: StoredWatch?) {
         listedRevision?.note(stored, at: progress.updatedAt)
-        guard var snapshot = startupSnapshot else { return }
-        guard let index = snapshot.rows.firstIndex(where: { LibraryPath.normalize($0.path) == path }) else { return }
-        snapshot.rows[index].watchStatus = progress.status
-        snapshot.rows[index].watchPosition = progress.position
-        snapshot.revision.note(stored, at: progress.updatedAt)
-        snapshot.databaseSize = snapshot.revision.stamp
-        startupSnapshot = snapshot
+        guard let index = startupSnapshot?.rows.firstIndex(where: { $0.path == path }) else { return }
+        startupSnapshot?.note(progress, row: index, stored: stored)
         scheduleStartupSave()
     }
 

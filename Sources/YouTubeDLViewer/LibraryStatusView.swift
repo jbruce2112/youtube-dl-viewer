@@ -57,7 +57,7 @@ struct LibraryStatusView: View {
             }
         }
         .frame(minWidth: 620, maxWidth: .infinity, minHeight: 480, maxHeight: .infinity)
-        .task(id: model.folderURL) {
+        .task(id: model.connectionID) {
             stats = nil
             problem = nil
             while !Task.isCancelled {
@@ -73,7 +73,7 @@ struct LibraryStatusView: View {
             let loaded = try await model.libraryStats()
             guard !Task.isCancelled else { return }
             stats = loaded
-            problem = loaded == nil ? "Set the index server in Settings." : nil
+            problem = loaded == nil ? model.noServerNote : nil
         } catch {
             guard !Task.isCancelled else { return }
             problem = error.localizedDescription

@@ -59,6 +59,9 @@ public struct StoredWatch: Codable, Equatable, Sendable {
         self.before = before
         self.after = after
     }
+
+    /// False when the server kept what another device stored later.
+    public var isChange: Bool { after != before }
 }
 
 public enum WatchRules {

@@ -110,6 +110,32 @@ final class LibraryFlowUITests: XCTestCase {
         }
     }
 
+    /// The sample library has 11 videos, so the third row is one short.
+    @MainActor
+    func testDownReachesAShortLastRow() throws {
+        let app = try launch()
+        openTab("Library", app: app)
+        XCTAssertTrue(app.buttons["Broken File"].waitForExistence(timeout: 20), app.debugDescription)
+        let titles = ["Never Gonna Give You Up", "Björk — Live in Reykjavik", "Lecture Notes", "AV1 Clip", "AV1 in webm",
+                      "AV1 in mp4", "VP9 in mkv", "VP9 in mp4", "VP9 10 bit", "Radio Hour", "Broken File"]
+        func rows() -> [[XCUIElement]] {
+            Dictionary(grouping: titles.map { app.buttons[$0] }) { ($0.frame.minY / 100).rounded() }
+                .sorted { $0.key < $1.key }
+                .map { $0.value.sorted { $0.frame.minX < $1.frame.minX } }
+        }
+        let found = rows()
+        XCTAssertEqual(found.map(\.count), [4, 4, 3], app.debugDescription)
+        let above = found[1][3].label
+        focus(app.buttons[above], app: app)
+        XCUIRemote.shared.press(.down)
+        RunLoop.current.run(until: Date().addingTimeInterval(1))
+        XCTAssertTrue(found[2].map(\.label).contains { app.buttons[$0].hasFocus }, app.debugDescription)
+        attach("09-short-row")
+        XCUIRemote.shared.press(.up)
+        RunLoop.current.run(until: Date().addingTimeInterval(1))
+        XCTAssertTrue(found[1].map(\.label).contains { app.buttons[$0].hasFocus }, app.debugDescription)
+    }
+
     @MainActor
     func testBrokenFileSaysSo() throws {
         let app = try launch()

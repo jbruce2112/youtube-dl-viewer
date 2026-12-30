@@ -104,8 +104,13 @@ public sealed partial class LibrarySession
         }
 
         _lastScan = info.Scan.FinishedAt;
+        // Thumbnails that arrived while nobody was following them. While the server is still fetching or making some, each
+        // one shows by itself.
+        var newThumbnails = _youTube?.Running != true && _frames?.Running != true
+            && _listedRevision?.NewestThumbnailFetch is { } fetched && fetched != info.Revision.NewestThumbnailFetch;
         // The server may have started on new videos since the last look.
         WatchYouTube(store);
+        WatchFrames(store);
         if (_grouping?.PausedUntil != null)
         {
             // The pause may be over, or another device may have ended it.
@@ -113,7 +118,7 @@ public sealed partial class LibrarySession
         }
 
         var newVideos = info.Revision.HasOtherVideos(videos);
-        if (!newVideos && _listedRevision is { } listed && !info.Revision.HasOtherList(listed))
+        if (!newVideos && !newThumbnails && _listedRevision is { } listed && !info.Revision.HasOtherList(listed))
         {
             Raise(nameof(StatusLine));
             Changed?.Invoke();
@@ -140,7 +145,6 @@ public sealed partial class LibrarySession
             }
 
             _videosRevision = info.Revision;
-            Attempt(LoadSoundOnly);
             WatchGrouping(store, start: false);
         }
 

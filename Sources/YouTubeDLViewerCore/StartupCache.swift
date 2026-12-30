@@ -183,6 +183,15 @@ public struct StartupSnapshot: Equatable, Sendable {
         self.scan = scan
     }
 
+    /// This device stored progress for one row. Changes that row in place, because the list can be long and this happens
+    /// every few seconds while a video plays.
+    public mutating func note(_ progress: WatchProgress, row index: Int, stored: StoredWatch?) {
+        rows[index].watchStatus = progress.status
+        rows[index].watchPosition = progress.position
+        revision.note(stored, at: progress.updatedAt)
+        databaseSize = revision.stamp
+    }
+
     public func matches(revision: IndexRevision, databaseSize: Int64) -> Bool {
         self.revision == revision && self.databaseSize == databaseSize
     }

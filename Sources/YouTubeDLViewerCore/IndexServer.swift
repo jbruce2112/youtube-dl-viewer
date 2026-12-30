@@ -944,7 +944,8 @@ private actor IndexService {
         let store = try libraryStore(database)
         let stored = try await store.setWatch(
             videoID: id,
-            progress: WatchProgress(status: status, position: request.position, updatedAt: request.updatedAt)
+            progress: WatchProgress(status: status, position: request.position, updatedAt: request.updatedAt),
+            age: request.age
         )
         return IndexAck(ok: true, watch: stored)
     }
@@ -973,7 +974,8 @@ private actor IndexService {
         let store = try libraryStore(database)
         let stored = try await store.setWatch(
             path: request.path,
-            progress: WatchProgress(status: status, position: request.position, updatedAt: request.updatedAt)
+            progress: WatchProgress(status: status, position: request.position, updatedAt: request.updatedAt),
+            age: request.age
         )
         return IndexUpdated(updated: stored != nil, watch: stored)
     }

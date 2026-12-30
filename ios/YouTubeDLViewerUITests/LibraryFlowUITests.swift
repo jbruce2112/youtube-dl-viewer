@@ -162,6 +162,42 @@ final class LibraryFlowUITests: XCTestCase {
         XCTAssertLessThan(position(app), 100)
     }
 
+    /// The server goes away while a video plays, so the last place can't be saved. The app sends it later, even after it
+    /// was closed in between.
+    @MainActor
+    func testLastPlaceIsSavedOnceTheServerIsBack() async throws {
+        let away = try TestServer.folder("INDEX_WORK").appendingPathComponent("server-away")
+        defer { try? FileManager.default.removeItem(at: away) }
+        let app = try launch()
+        playFromStart("Lecture Notes", app)
+        XCTAssertTrue(waitForPosition(app, atLeast: 9), app.debugDescription)
+        try Data().write(to: away)
+        RunLoop.current.run(until: Date().addingTimeInterval(1))
+        // The player goes on for a while with what it has read already, and then says that it stopped.
+        let stopped = app.staticTexts["Playback stopped before the end. Press Play to continue from here."]
+        XCTAssertTrue(stopped.waitForExistence(timeout: 130), app.debugDescription)
+        let last = position(app)
+        app.buttons["Close the player"].tap()
+        RunLoop.current.run(until: Date().addingTimeInterval(1))
+        app.terminate()
+
+        try FileManager.default.removeItem(at: away)
+        RunLoop.current.run(until: Date().addingTimeInterval(2))
+        let before = try await storedPosition("Lecture Notes")
+        XCTAssertLessThan(before, Double(last) - 5, "The server was meant to miss the last place.")
+        app.launch()
+        XCTAssertTrue(app.buttons["Lecture Notes"].waitForExistence(timeout: 20), app.debugDescription)
+        RunLoop.current.run(until: Date().addingTimeInterval(3))
+        let after = try await storedPosition("Lecture Notes")
+        XCTAssertEqual(after, Double(last), accuracy: 5)
+    }
+
+    @MainActor
+    private func storedPosition(_ title: String) async throws -> Double {
+        let rows = try await request("GET", "videos")["rows"] as? [[String: Any]]
+        return try XCTUnwrap(rows?.first { $0["title"] as? String == title }?["watchPosition"] as? Double)
+    }
+
     /// The server finds a new video by itself. The app shows it when someone comes back to it.
     @MainActor
     func testNewVideoArrivesWhenTheAppComesBack() async throws {
