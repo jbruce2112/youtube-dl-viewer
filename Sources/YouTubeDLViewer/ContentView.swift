@@ -841,9 +841,9 @@ struct SidebarFetchFooter: View {
         )
         if model.groupingPausedUntil != nil {
             grouping.start = .init(title: "Resume", isEnabled: canStart) { model.resumeGroupingSubjects() }
-        } else if model.serverKeyConfigured {
+        } else if model.serverKeyConfigured == true {
             grouping.start = .init(title: "Group Subjects", isEnabled: canStart) { model.groupSubjectsNow() }
-        } else if grouping.note == nil, model.folderURL != nil {
+        } else if model.serverKeyConfigured == false, grouping.note == nil, model.folderURL != nil {
             grouping.note = .attention("Add an xAI API key on the index server to group videos by subject.")
         }
         jobs.append(grouping)

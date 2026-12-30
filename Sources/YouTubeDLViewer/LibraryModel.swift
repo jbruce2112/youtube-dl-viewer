@@ -56,7 +56,8 @@ final class LibraryModel {
     var soundOnlyVideos: Set<Int64> = []
     var detailComments: [SavedComment] = []
     var detailCommentsFetched = false
-    var serverKeyConfigured = false
+    /// Nil until the server has said so.
+    var serverKeyConfigured: Bool?
 
     private var store: RemoteIndex?
     private var didStart = false
@@ -1259,7 +1260,7 @@ final class LibraryModel {
         groupingPausedUntil = nil
         groupingCompleted = 0
         groupingTotal = 0
-        serverKeyConfigured = false
+        serverKeyConfigured = nil
         scanGeneration += 1
         scanSession?.cancel()
         playback?.stop()
