@@ -180,7 +180,11 @@ public actor LibraryStore {
         )
     }
 
-    public func setWatch(videoID: Int64, progress: WatchProgress) throws {
+    /// Returns the newest change of any video's progress on either side of this one.
+    @discardableResult
+    public func setWatch(videoID: Int64, progress: WatchProgress, now: Date = Date()) throws -> StoredWatch {
+        let before = try connection.queryDouble("SELECT COALESCE(MAX(updated_at), 0) FROM watch")
+        let stamp = Self.stamp(progress.updatedAt, after: before, now: now)
         let statement = try connection.prepare(
             """
             INSERT INTO watch (video_id, status, position, updated_at)
@@ -194,15 +198,25 @@ public actor LibraryStore {
         statement.bind(1, videoID)
         statement.bind(2, progress.status.rawValue)
         statement.bind(3, progress.position)
-        statement.bind(4, progress.updatedAt?.timeIntervalSince1970)
+        statement.bind(4, stamp)
         try statement.stepDone()
+        return StoredWatch(before: before, after: stamp)
     }
 
-    /// Stores progress for a library path. Returns false when that file is not in the index.
-    public func setWatch(path: String, progress: WatchProgress) throws -> Bool {
-        guard let videoID = try videoID(forPath: LibraryPath.normalize(path)) else { return false }
-        try setWatch(videoID: videoID, progress: progress)
-        return true
+    /// The time that is stored for a change. The apps notice changes by the newest time, so it never goes back,
+    /// whatever the clock says on the device that sent it.
+    private static func stamp(_ sent: Date?, after newest: Double, now: Date) -> Double {
+        let now = now.timeIntervalSince1970
+        let sent = sent?.timeIntervalSince1970 ?? now
+        // A clock that is a little fast does no harm. One that is further ahead would put this before later changes.
+        let time = sent > now + 5 ? now : sent
+        return time >= newest ? time : max(now, newest + 0.01)
+    }
+
+    /// Stores progress for a library path. Returns nil when that file is not in the index.
+    public func setWatch(path: String, progress: WatchProgress) throws -> StoredWatch? {
+        guard let videoID = try videoID(forPath: LibraryPath.normalize(path)) else { return nil }
+        return try setWatch(videoID: videoID, progress: progress)
     }
 
     public func setFavorite(videoID: Int64, isFavorite: Bool) throws {
@@ -248,6 +262,7 @@ public actor LibraryStore {
 
     /// Remembers that this video was played. The newest 100 stay.
     public func recordView(videoID: Int64, at: Date = Date()) throws {
+        let newest = try connection.queryDouble("SELECT COALESCE(MAX(viewed_at), 0) FROM recent_view")
         let statement = try connection.prepare(
             """
             INSERT INTO recent_view (video_id, viewed_at)
@@ -256,7 +271,7 @@ public actor LibraryStore {
             """
         )
         statement.bind(1, videoID)
-        statement.bind(2, at.timeIntervalSince1970)
+        statement.bind(2, Self.stamp(at, after: newest, now: Date()))
         try statement.stepDone()
         try connection.exec(
             """

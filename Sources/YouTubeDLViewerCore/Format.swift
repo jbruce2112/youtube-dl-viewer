@@ -2,8 +2,7 @@ import Foundation
 
 public enum Format {
     public static func duration(_ seconds: Double?) -> String {
-        guard let seconds, seconds.isFinite, seconds >= 0 else { return "—" }
-        let total = Int(seconds.rounded())
+        guard let seconds, seconds >= 0, let total = Int(exactly: seconds.rounded()) else { return "—" }
         let hours = total / 3600
         let minutes = (total % 3600) / 60
         let secs = total % 60
@@ -15,16 +14,45 @@ public enum Format {
 
     /// Whole hours for a long total, minutes for a short one.
     public static func hours(_ seconds: Double) -> String {
-        let minutes = Int64((max(seconds, 0) / 60).rounded())
+        let minutes = Int64(exactly: (max(seconds, 0) / 60).rounded()) ?? 0
         if minutes < 60 { return minutes == 1 ? "1 minute" : "\(minutes) minutes" }
         let hours = Int64((Double(minutes) / 60).rounded())
         return hours == 1 ? "1 hour" : "\(decimal(hours)) hours"
     }
 
     public static func bytes(_ count: Int64) -> String {
+        #if os(Linux)
+        fileSize(count)
+        #else
         let formatter = ByteCountFormatter()
         formatter.countStyle = .file
         return formatter.string(fromByteCount: count)
+        #endif
+    }
+
+    /// What `ByteCountFormatter` writes. On Linux that takes most of the time of a list, which has a size in every row.
+    static func fileSize(_ count: Int64) -> String {
+        guard count >= 1000 else {
+            return count == 0 ? "Zero KB" : count == 1 ? "1 byte" : "\(count) bytes"
+        }
+        let units = ["KB", "MB", "GB", "TB", "PB", "EB"]
+        var place = 0
+        var unit: Int64 = 1000
+        while place < units.count - 1, count / unit >= 1000 {
+            place += 1
+            unit *= 1000
+        }
+        // No decimals for KB, one for MB, and two from GB on. Zeros at the end are left out.
+        let digits = min(place, 2)
+        let scale: Int64 = [1, 10, 100][digits]
+        let steps = Int64((Double(count) / Double(unit) * Double(scale)).rounded(.toNearestOrEven))
+        var text = steps / scale >= 1000 ? "1,000" : "\(steps / scale)"
+        if steps % scale > 0 {
+            let decimals = String(steps % scale)
+            text += "." + String(repeating: "0", count: digits - decimals.count) + decimals
+            if text.hasSuffix("0") { text.removeLast() }
+        }
+        return "\(text) \(units[place])"
     }
 
     public static func decimal(_ value: Int64) -> String {

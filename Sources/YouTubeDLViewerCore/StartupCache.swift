@@ -144,6 +144,17 @@ extension IndexRevision {
             || Self.differ(newestRecentView, earlier.newestRecentView)
     }
 
+    /// This device stored progress at `date`. A change from another device that came first is still to be noticed, so
+    /// this revision then stays as it was.
+    public mutating func note(_ stored: StoredWatch?, at date: Date?) {
+        if let stored {
+            if !Self.differ(newestWatchUpdate, stored.before) { newestWatchUpdate = stored.after }
+        } else if let date {
+            // An older server says nothing about other changes.
+            newestWatchUpdate = max(newestWatchUpdate, date.timeIntervalSince1970)
+        }
+    }
+
     /// A date loses its last digits between an app and the server.
     fileprivate static func differ(_ lhs: Double, _ rhs: Double) -> Bool {
         abs(lhs - rhs) >= 0.001

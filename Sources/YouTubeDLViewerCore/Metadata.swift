@@ -51,7 +51,7 @@ public enum Metadata {
             uploader: capped(string(object["uploader"]) ?? string(object["creator"]) ?? "", limit: 300),
             channel: capped(string(object["channel"]) ?? "", limit: 300),
             uploadDate: normalizeUploadDate(string(object["upload_date"])),
-            duration: finiteNonNegative(object["duration"]),
+            duration: length(object["duration"]),
             webpageURL: webpage(string(object["webpage_url"]) ?? string(object["original_url"])),
             extractor: cappedOptional(string(object["extractor_key"]) ?? string(object["extractor"]), limit: 80),
             tags: tags,
@@ -98,10 +98,8 @@ public enum Metadata {
         case let number as Int64:
             return String(number)
         case let number as Double:
-            if number.rounded() == number, number >= Double(Int64.min), number <= Double(Int64.max) {
-                return String(Int64(number))
-            }
-            return String(number)
+            // Nil for a fraction, and for a number that is too large.
+            return Int64(exactly: number).map { String($0) } ?? String(number)
         case let number as NSNumber:
             // Bool is an NSNumber. Don't treat it as an id or a count.
             if CFGetTypeID(number) == CFBooleanGetTypeID() { return nil }
@@ -139,6 +137,11 @@ public enum Metadata {
         return number
     }
 
+    /// Nil for a length that no video has.
+    private static func length(_ value: Any?) -> Double? {
+        finiteNonNegative(value).flatMap { $0 < 365 * 24 * 60 * 60 ? $0 : nil }
+    }
+
     /// Nil for a time before YouTube existed or in the future.
     private static func fetchTime(_ value: Any?) -> TimeInterval? {
         guard let time = finiteNonNegative(value), time >= 1_108_339_200,
@@ -151,7 +154,7 @@ public enum Metadata {
         let number: Int64? = switch value {
         case let count as Int: Int64(count)
         case let count as Int64: count
-        case let count as Double where count.isFinite: Int64(count)
+        case let count as Double: Int64(exactly: count.rounded(.towardZero))
         case let count as NSNumber: count.int64Value
         case let count as String: Int64(count)
         default: nil

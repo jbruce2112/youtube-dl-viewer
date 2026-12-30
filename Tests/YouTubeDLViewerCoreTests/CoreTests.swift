@@ -559,7 +559,7 @@ final class WatchStoreTests: XCTestCase {
 
         let saved = WatchRules.markWatched(now: Date(timeIntervalSince1970: 200))
         let wrote = try await harness.store.setWatch(path: clips[0].path, progress: saved)
-        XCTAssertTrue(wrote)
+        XCTAssertNotNil(wrote)
         let watched = try await harness.store.list(matching: "", scope: .all, watch: .watched)
         XCTAssertEqual(watched.map(\.id), [id])
         let stillToWatch = try await harness.store.list(matching: "", scope: .all, watch: .unfinished)
@@ -572,7 +572,7 @@ final class WatchStoreTests: XCTestCase {
         let watchRows = try await harness.store.watchCount()
         XCTAssertEqual(watchRows, 0)
         let unknown = try await harness.store.setWatch(path: clips[0].path, progress: saved)
-        XCTAssertFalse(unknown)
+        XCTAssertNil(unknown)
         await harness.store.close()
     }
 
@@ -1998,5 +1998,99 @@ final class ThumbnailFetchTests: XCTestCase {
         let loaded = BackgroundRetryList.load(from: retryURL)
         XCTAssertTrue(loaded.isWaiting("1", now: Date()))
         XCTAssertTrue(loaded.isWaiting("2", now: Date()))
+    }
+}
+
+final class ReviewFixTests: XCTestCase {
+    func testAbsurdNumbersInAnInfoFileAreLeftOut() throws {
+        for number in ["1e30", "9.3e18", "9223372036854775808", "-1e30", "1e308"] {
+            let json = #"{"id":"a","title":"T","view_count":N,"duration":N,"upload_date":N,"epoch":N,"tags":[N]}"#
+                .replacingOccurrences(of: "N", with: number)
+            let parsed = try XCTUnwrap(Metadata.parse(data: Data(json.utf8)), number)
+            XCTAssertNil(parsed.viewCount, number)
+            XCTAssertNil(parsed.duration, number)
+            XCTAssertNil(parsed.fetchedAt, number)
+        }
+        let usual = try XCTUnwrap(Metadata.parse(data: Data(#"{"id":7,"view_count":12.0,"duration":61.5}"#.utf8)))
+        XCTAssertEqual(usual.viewCount, 12)
+        XCTAssertEqual(usual.duration, 61.5)
+        XCTAssertEqual(usual.videoID, "7")
+        // A length that an earlier version stored.
+        XCTAssertEqual(Format.duration(1e30), "—")
+        XCTAssertEqual(Format.duration(3_661), "1:01:01")
+        XCTAssertEqual(Format.hours(1e30), "0 minutes")
+    }
+
+    func testFileSizesReadLikeTheSystemFormatter() {
+        let formatter = ByteCountFormatter()
+        formatter.countStyle = .file
+        #if os(Linux)
+        var counts: [Int64] = [0, 1, 2, 999]
+        var power: Int64 = 1_000
+        while power <= 1_000_000_000_000_000 {
+            for step: Int64 in [0, 1, 4, 5, 9] {
+                counts.append(power + step * power / 100)
+                counts.append(power + step * power / 10)
+                counts.append(power * 999 + step * power / 10)
+            }
+            if power < 1_000_000_000_000_000 { counts.append(power * 1_000 - 1) }
+            counts += [power * 5 / 4, power * 7 / 2]
+            power *= 1_000
+        }
+        var seed: UInt64 = 7
+        for _ in 0..<3_000 {
+            seed = seed &* 6_364_136_223_846_793_005 &+ 1_442_695_040_888_963_407
+            counts.append(Int64(seed >> 24) >> Int64((seed >> 3) % 31))
+        }
+        for count in counts { XCTAssertEqual(Format.fileSize(count), formatter.string(fromByteCount: count), "\(count)") }
+        #endif
+    }
+
+    func testAFastClockDoesNotHideLaterChanges() async throws {
+        let harness = try TestHarness()
+        defer { harness.destroy() }
+        try harness.write("A.mp4", "a")
+        try harness.write("B.mp4", "b")
+        _ = try await harness.scan()
+        let ids = try await harness.rows(matching: "", scope: .all).map(\.id)
+        let now = Date()
+        func save(_ id: Int64, _ position: Double, ahead: Double) async throws -> StoredWatch {
+            try await harness.store.setWatch(
+                videoID: id,
+                progress: WatchProgress(status: .inProgress, position: position, updatedAt: now.addingTimeInterval(ahead)),
+                now: now
+            )
+        }
+        let fast = try await save(ids[0], 60, ahead: 600)
+        XCTAssertEqual(fast.after, now.timeIntervalSince1970, accuracy: 0.001)
+        let first = try await harness.store.indexRevision()
+        XCTAssertEqual(first.newestWatchUpdate, fast.after)
+        // This device's clock is behind.
+        let slow = try await save(ids[1], 90, ahead: -30)
+        XCTAssertEqual(slow.before, fast.after)
+        let second = try await harness.store.indexRevision()
+        XCTAssertTrue(second.hasOtherList(than: first))
+
+        try await harness.store.recordView(videoID: ids[0], at: now.addingTimeInterval(600))
+        let third = try await harness.store.indexRevision()
+        try await harness.store.recordView(videoID: ids[0], at: now.addingTimeInterval(-30))
+        let fourth = try await harness.store.indexRevision()
+        XCTAssertTrue(fourth.hasOtherList(than: third))
+        await harness.store.close()
+    }
+
+    func testOwnProgressDoesNotHideAnotherDevicesChange() {
+        var known = IndexRevision.empty
+        known.newestWatchUpdate = 100
+        var alone = known
+        alone.note(StoredWatch(before: 100, after: 110), at: Date(timeIntervalSince1970: 110))
+        XCTAssertEqual(alone.newestWatchUpdate, 110)
+        // Another device stored something at 105 that this one has not read yet.
+        var late = known
+        late.note(StoredWatch(before: 105, after: 110), at: Date(timeIntervalSince1970: 110))
+        XCTAssertEqual(late.newestWatchUpdate, 100)
+        var olderServer = known
+        olderServer.note(nil, at: Date(timeIntervalSince1970: 110))
+        XCTAssertEqual(olderServer.newestWatchUpdate, 110)
     }
 }

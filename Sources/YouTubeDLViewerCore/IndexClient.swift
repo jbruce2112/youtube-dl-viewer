@@ -51,16 +51,20 @@ public actor RemoteIndex {
         }
     }
 
-    public func setWatch(videoID: Int64, progress: WatchProgress) async throws {
+    /// Nil from an older server.
+    @discardableResult
+    public func setWatch(videoID: Int64, progress: WatchProgress) async throws -> StoredWatch? {
         let body = IndexWatchBody(
             status: progress.status.rawValue,
             position: progress.position,
             updatedAt: progress.updatedAt
         )
-        let _: IndexAck = try await send("PUT", library("videos/\(videoID)/watch"), body: try IndexJSON.data(body))
+        let ack: IndexAck = try await send("PUT", library("videos/\(videoID)/watch"), body: try IndexJSON.data(body))
+        return ack.watch
     }
 
-    public func setWatch(path: String, progress: WatchProgress) async throws -> Bool {
+    /// `updated` is false when that file is not in the index. `watch` is nil from an older server.
+    public func setWatch(path: String, progress: WatchProgress) async throws -> (updated: Bool, watch: StoredWatch?) {
         let body = IndexPathWatchBody(
             path: path,
             status: progress.status.rawValue,
@@ -68,7 +72,7 @@ public actor RemoteIndex {
             updatedAt: progress.updatedAt
         )
         let updated: IndexUpdated = try await send("PUT", library("watch"), body: try IndexJSON.data(body))
-        return updated.updated
+        return (updated.updated, updated.watch)
     }
 
     public func setFavorite(videoID: Int64, isFavorite: Bool) async throws {

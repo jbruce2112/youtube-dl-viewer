@@ -942,11 +942,11 @@ private actor IndexService {
             throw StoreError(message: "That watch state is not valid.")
         }
         let store = try libraryStore(database)
-        try await store.setWatch(
+        let stored = try await store.setWatch(
             videoID: id,
             progress: WatchProgress(status: status, position: request.position, updatedAt: request.updatedAt)
         )
-        return IndexAck(ok: true)
+        return IndexAck(ok: true, watch: stored)
     }
 
     private func setFavorite(_ database: String, id raw: String, body: Data) async throws -> IndexAck {
@@ -971,11 +971,11 @@ private actor IndexService {
             throw StoreError(message: "That watch state is not valid.")
         }
         let store = try libraryStore(database)
-        let updated = try await store.setWatch(
+        let stored = try await store.setWatch(
             path: request.path,
             progress: WatchProgress(status: status, position: request.position, updatedAt: request.updatedAt)
         )
-        return IndexUpdated(updated: updated)
+        return IndexUpdated(updated: stored != nil, watch: stored)
     }
 
     private func videoID(_ database: String, path: String) async throws -> IndexVideoID {
