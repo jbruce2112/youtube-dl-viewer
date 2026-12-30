@@ -67,7 +67,11 @@ final class StopSignalTests: XCTestCase {
         guard !server.isRunning else { return }
         XCTAssertEqual(server.terminationReason, .exit)
         XCTAssertEqual(server.terminationStatus, 0)
-        // SQLite deletes this file when the last connection closes properly.
-        XCTAssertFalse(FileManager.default.fileExists(atPath: file.path + "-wal"))
+        // Closing moves everything from the "-wal" file into the database. The file itself stays on a Mac.
+        let copy = root.appendingPathComponent("copy.sqlite")
+        try FileManager.default.copyItem(at: file, to: copy)
+        let closed = try SQLiteConnection(path: copy.path)
+        defer { closed.close() }
+        XCTAssertEqual(try closed.queryInt64("SELECT count(*) FROM videos"), 1)
     }
 }
