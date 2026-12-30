@@ -85,16 +85,21 @@ public class IndexClientTests
     [Fact]
     public async Task PlaybackAsksForAnAddressAndWatchIsStoredById()
     {
-        var (url, asked, listener) = Serve(request => (200, request.EndsWith("/ticket") ? """{"ticket":"abc"}""" : """{"ok":true}"""));
+        var answer = """{"ok":true,"watch":{"before":50.5,"after":100}}""";
+        var (url, asked, listener) = Serve(request => (200, request.EndsWith("/ticket") ? """{"ticket":"abc"}""" : answer));
         using (listener)
         {
             var index = new RemoteIndex(url, "token", "a.sqlite");
             Assert.Equal(url + "/v1/media/abc", await index.PlaybackUrl(7));
-            await index.SetWatch(7, new WatchProgress(WatchStatus.InProgress, 42.5, DateTime.UnixEpoch.AddSeconds(100)));
+            var progress = new WatchProgress(WatchStatus.InProgress, 42.5, DateTime.UnixEpoch.AddSeconds(100));
+            Assert.Equal(new StoredWatch(50.5, 100), await index.SetWatch(7, progress));
             Assert.Equal("POST /v1/libraries/a.sqlite/videos/7/ticket", asked[0]);
             Assert.Equal(
                 """PUT /v1/libraries/a.sqlite/videos/7/watch {"status":"inProgress","position":42.5,"updatedAt":100}""",
                 asked[1]);
+            // An older server.
+            answer = """{"ok":true}""";
+            Assert.Null(await index.SetWatch(7, progress));
         }
     }
 

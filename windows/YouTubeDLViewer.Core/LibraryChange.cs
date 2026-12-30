@@ -10,8 +10,32 @@ public abstract record LibraryChange
     public sealed record Viewed(DateTime At) : LibraryChange;
 }
 
+/// <summary>The newest watch date in the library before and after this app stored progress.</summary>
+public sealed record StoredWatch(double Before, double After);
+
 public static class RevisionChanges
 {
+    /// <summary>
+    /// This app stored progress at <paramref name="at"/>. A change from another device that came first is still to be
+    /// noticed, so the revision then stays as it was.
+    /// </summary>
+    public static IndexRevision Noting(this IndexRevision revision, StoredWatch? stored, DateTime? at)
+    {
+        if (stored != null)
+        {
+            return Differ(revision.NewestWatchUpdate, stored.Before) ? revision : revision with { NewestWatchUpdate = stored.After };
+        }
+
+        // An older server says nothing about other changes.
+        return at is DateTime date
+            ? revision with { NewestWatchUpdate = Math.Max(revision.NewestWatchUpdate, Seconds(date)) }
+            : revision;
+    }
+
+    /// <summary>Whether a whole list read at <paramref name="earlier"/> can still be kept for the next launch.</summary>
+    public static bool HasSameRows(this IndexRevision revision, IndexRevision earlier) =>
+        !revision.HasOtherList(earlier) && revision.NewestThumbnailFetch == earlier.NewestThumbnailFetch;
+
     /// <summary>Whether videos were added, read again, or removed since <paramref name="earlier"/>.</summary>
     public static bool HasOtherVideos(this IndexRevision revision, IndexRevision earlier) =>
         revision.VideoCount != earlier.VideoCount || Differ(revision.NewestIndexedAt, earlier.NewestIndexedAt);

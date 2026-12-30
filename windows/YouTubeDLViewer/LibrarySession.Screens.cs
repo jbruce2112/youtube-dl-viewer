@@ -144,7 +144,7 @@ public sealed partial class LibrarySession
             }
             else if (ExternalPlayer.IsVlc(program))
             {
-                FollowVlc(program, videos);
+                FollowVlc(program, await WithCurrentPositions(videos));
             }
             else
             {
@@ -165,6 +165,42 @@ public sealed partial class LibrarySession
         }
 
         return true;
+    }
+
+    /// <summary>
+    /// Another device may have played these since the list was read. VLC can play the files without the server, so this
+    /// does not wait long for it.
+    /// </summary>
+    private async Task<IReadOnlyList<LocalVideo>> WithCurrentPositions(List<LocalVideo> videos)
+    {
+        if (_store is not { } store)
+        {
+            return videos;
+        }
+
+        var current = videos.ToList();
+        var open = true;
+        async Task Ask()
+        {
+            try
+            {
+                for (var index = 0; open && index < videos.Count; index++)
+                {
+                    var position = await CurrentPosition(store, videos[index].Id);
+                    if (open)
+                    {
+                        current[index] = videos[index] with { Resume = position };
+                    }
+                }
+            }
+            catch (StoreError)
+            {
+            }
+        }
+
+        await Task.WhenAny(Ask(), Task.Delay(TimeSpan.FromSeconds(2)));
+        open = false;
+        return current;
     }
 
     private void FollowVlc(string program, IReadOnlyList<LocalVideo> videos)

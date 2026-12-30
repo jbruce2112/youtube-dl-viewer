@@ -69,11 +69,15 @@ public sealed partial class RemoteIndex
         }
     }
 
-    public Task SetWatch(long videoId, WatchProgress progress) =>
-        Send<IndexAck>(
+    /// <summary>What the server stored, or null from a server that does not say.</summary>
+    public async Task<StoredWatch?> SetWatch(long videoId, WatchProgress progress)
+    {
+        var answer = await Send<IndexAck>(
             HttpMethod.Put,
             Video(videoId) + "/watch",
-            new IndexWatchBody(progress.StatusToken, progress.Position, Unix(progress.UpdatedAt)));
+            new IndexWatchBody(progress.StatusToken, progress.Position, Unix(progress.UpdatedAt))).ConfigureAwait(false);
+        return answer.Watch;
+    }
 
     public Task SetFavorite(long videoId, bool isFavorite) =>
         Send<IndexAck>(HttpMethod.Put, Video(videoId) + "/favorite", new IndexFavoriteBody(isFavorite));
@@ -296,7 +300,7 @@ public static class PauseNote
 
 file sealed record IndexYouTubeId([property: JsonPropertyName("youtubeID")] string YoutubeId);
 
-file sealed record IndexAck(bool Ok);
+file sealed record IndexAck(bool Ok, StoredWatch? Watch = null);
 
 file sealed record IndexErrorBody(string Error);
 

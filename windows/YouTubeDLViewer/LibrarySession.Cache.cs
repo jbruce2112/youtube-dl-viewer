@@ -8,6 +8,9 @@ public sealed partial class LibrarySession
     private bool _snapshotUnsaved;
     private Task _snapshotWrite = Task.CompletedTask;
 
+    /// <summary>The whole library as it was just read for the window, until the startup list has taken it over.</summary>
+    private (IndexRevision Revision, IReadOnlyList<VideoListRow> Rows)? _wholeList;
+
     /// <param name="chosen">Someone just entered this server or folder, so a failure goes back to that form.</param>
     private async Task Connect(string url, string token, string? database, string? video, bool chosen)
     {
@@ -120,6 +123,7 @@ public sealed partial class LibrarySession
             _databasePath = key;
             _collectionTag = null;
             _listedRevision = null;
+            _wholeList = null;
             _unsavedWatch.Clear();
             _soundOnly = [];
             Collections = [];
@@ -241,7 +245,7 @@ public sealed partial class LibrarySession
         {
             // Asked first, so a change that arrives during the read makes the next launch read the list again.
             var info = await store.Info();
-            var listed = await store.List("", SearchScope.All);
+            var listed = KnownRows(info.Revision) ?? await store.List("", SearchScope.All);
             if (library != _library)
             {
                 return;
@@ -255,6 +259,7 @@ public sealed partial class LibrarySession
                 Collections = [.. Collections],
                 Scan = info.Scan,
             };
+            _wholeList = null;
             _snapshotUnsaved = true;
             FlushSnapshot();
         }
@@ -264,13 +269,26 @@ public sealed partial class LibrarySession
         }
     }
 
+    /// <summary>The whole list, when this app already has it as it is at this revision.</summary>
+    private IReadOnlyList<VideoListRow>? KnownRows(IndexRevision revision) =>
+        _wholeList is { } list && revision.HasSameRows(list.Revision) ? list.Rows
+        : _snapshot is { } snapshot && revision.HasSameRows(snapshot.Revision) ? snapshot.Rows
+        : null;
+
+    /// <summary>The server stored progress from this app, so that is not a change to read the list again for.</summary>
+    private void NoteStored(StoredWatch? stored, DateTime? at)
+    {
+        _listedRevision = _listedRevision?.Noting(stored, at);
+        if (_snapshot is { } snapshot)
+        {
+            snapshot.Revision = snapshot.Revision.Noting(stored, at);
+            snapshot.DatabaseSize = snapshot.Revision.Stamp;
+            SaveSnapshotLater();
+        }
+    }
+
     private void PatchSnapshot(long id, WatchProgress progress)
     {
-        if (_listedRevision is { } listed && progress.UpdatedAt is DateTime noted)
-        {
-            _listedRevision = listed with { NewestWatchUpdate = Math.Max(listed.NewestWatchUpdate, UnixSeconds(noted)) };
-        }
-
         if (_snapshot is not { } snapshot)
         {
             return;
@@ -283,13 +301,6 @@ public sealed partial class LibrarySession
         }
 
         snapshot.Rows[index] = snapshot.Rows[index] with { WatchStatus = progress.Status, WatchPosition = progress.Position };
-        if (progress.UpdatedAt is DateTime at)
-        {
-            var newest = Math.Max(snapshot.Revision.NewestWatchUpdate, UnixSeconds(at));
-            snapshot.Revision = snapshot.Revision with { NewestWatchUpdate = newest };
-            snapshot.DatabaseSize = snapshot.Revision.Stamp;
-        }
-
         SaveSnapshotLater();
     }
 
@@ -361,6 +372,4 @@ public sealed partial class LibrarySession
         DetailComments = comments?.Take(30).ToList() ?? [];
         DetailCommentsFetched = comments != null;
     }
-
-    private static double UnixSeconds(DateTime at) => (at.ToUniversalTime() - DateTime.UnixEpoch).TotalSeconds;
 }
