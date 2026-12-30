@@ -40,6 +40,10 @@ def use(app, window, stub):
         point = found.rectangle().mid_point()
         mouse.click(button=button, coords=(point.x, point.y))
 
+    def double(found):
+        point = found.rectangle().mid_point()
+        mouse.double_click(coords=(point.x, point.y))
+
     def lists(since):
         return [r["path"] for r in stub.asked("GET", r"/videos\?", since)]
 
@@ -48,6 +52,10 @@ def use(app, window, stub):
         time.sleep(1)
         window.restore()
         window.set_focus()
+
+    def layout(name):
+        press(wait(lambda: element(name, "Button")))
+        time.sleep(1)
 
     def rescan():
         started = time.time()
@@ -93,12 +101,16 @@ def use(app, window, stub):
     check("progress from another device downloads the list once", len(lists(started)) == 1, f"{lists(started)}")
     shot("9-new-video")
 
-    # The newcomer is at the top of the list, so its picture is on screen.
+    # Only the grid has pictures. The newcomer is at the top of it.
+    layout("Grid")
+    check("the grid shows its picture", bool(wait(lambda: stub.asked("GET", "/videos/1000/thumbnail"))))
     started = time.time()
     stub.library.thumbnail_arrives(1000, "bravo.jpg")
     check("a late thumbnail shows by itself", bool(wait(lambda: stub.asked("GET", "/videos/1000/thumbnail", started))))
     check("a late thumbnail does not download the list", not lists(started), f"{lists(started)}")
+    time.sleep(1)
     shot("9-late-thumbnail")
+    layout("List")
 
     stub.library.missing = 12
     check("a rescan includes subfolders", rescan() == {"includeSubfolders": True})
@@ -119,6 +131,21 @@ def use(app, window, stub):
     sent = wait(lambda: stub.asked("POST", "/rescan", started))
     check("removing sends their number", bool(sent) and json.loads(sent[0]["body"]) == {"includeSubfolders": True, "confirmedRemovals": 12})
     check("the app is still running", app.poll() is None)
+
+    # Another device can go on with a paused video. Closing the app must not pass the old place off as a new one.
+    started = time.time()
+    double(wait(lambda: element("Bravo", "Text")))
+    check("a place is saved", bool(wait(lambda: stub.asked("PUT", "/videos/2/watch", started), 40)))
+    time.sleep(2)
+    press(wait(lambda: next((e for w in Desktop(backend="uia").windows(process=app.pid)
+                             for e in w.descendants(control_type="Button") if e.window_text() == "Pause"), None)))
+    time.sleep(6)
+    started = time.time()
+    window.close()
+    check("the app closes", wait(lambda: app.poll() is not None) is not None)
+    sent = stub.asked("PUT", "/videos/2/watch", started)
+    check("a paused place says how old it is", bool(sent) and json.loads(sent[-1]["body"]).get("age", 0) >= 5,
+          str([r["body"] for r in sent]))
 
 
 if __name__ == "__main__":
