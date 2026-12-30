@@ -355,6 +355,8 @@ final class RemovalTests: XCTestCase {
         let moved = try XCTUnwrap(found)
         XCTAssertNotEqual(moved.id, talk)
         XCTAssertTrue(moved.tags.contains("Sailing"), "\(moved.tags)")
+        let sailing = try await store.list(matching: "sailing", scope: .all)
+        XCTAssertEqual(sailing.map(\.id), [moved.id])
         XCTAssertEqual(moved.subjects.map(\.name), ["Boats"])
         let known = try await store.tagFetchExists(videoID: moved.id)
         XCTAssertTrue(known)

@@ -39,9 +39,19 @@ public actor LibraryStore {
         recentOnly: Bool = false
     ) throws -> [VideoListRow] {
         let match = SearchQuery.matchExpression(for: rawQuery, scope: scope)
+        let words = SearchQuery.words(in: rawQuery, scope: scope)
         var conditions: [String] = []
-        if match != nil {
-            conditions.append("videos_fts MATCH ?")
+        if let words {
+            conditions += words.map { _ in
+                """
+                v.id IN (
+                    SELECT rowid FROM videos_fts WHERE videos_fts MATCH ?
+                    UNION SELECT rowid FROM fetched_tags_fts WHERE fetched_tags_fts MATCH ?
+                )
+                """
+            }
+        } else if match != nil {
+            conditions.append("m.id IS NOT NULL")
         }
         switch watch {
         case .all:
@@ -70,22 +80,23 @@ public actor LibraryStore {
         LEFT JOIN favorite f ON f.video_id = v.id
         LEFT JOIN recent_view r ON r.video_id = v.id
         """
-        let from = match == nil
-            ? "FROM videos v\n\(joins)"
-            : """
-            FROM videos_fts
-            JOIN videos v ON v.id = videos_fts.rowid
-            \(joins)
-            """
+        let matches = match == nil ? "" : """
+        WITH m AS MATERIALIZED (
+            SELECT rowid AS id, bm25(videos_fts) AS rank FROM videos_fts WHERE videos_fts MATCH ?
+        )
+        """
+        let from = "FROM videos v\n\(joins)" + (match == nil ? "" : "\nLEFT JOIN m ON m.id = v.id")
         let order: String
         if recentOnly {
             order = "ORDER BY r.viewed_at DESC, v.path"
         } else if match == nil {
             order = "ORDER BY v.file_mtime DESC, v.path"
         } else {
-            order = "ORDER BY bm25(videos_fts), v.path"
+            // A video that only its tags from YouTube match has no rank, so it comes after the others.
+            order = "ORDER BY m.id IS NULL, m.rank, v.path"
         }
         let sql = """
+        \(matches)
         SELECT \(Self.listColumns)
         \(from)
         \(whereSQL)
@@ -97,6 +108,11 @@ public actor LibraryStore {
         if let match {
             statement.bind(bindIndex, match)
             bindIndex += 1
+        }
+        for word in words ?? [] {
+            statement.bind(bindIndex, word.video)
+            statement.bind(bindIndex + 1, word.tags)
+            bindIndex += 2
         }
         if let collection {
             statement.bind(bindIndex, collection)
@@ -1403,7 +1419,39 @@ extension SQLiteConnection {
         try exec(Self.downloadSchema)
         try exec(Self.availabilitySchema)
         try exec(Self.duplicateSchema)
+        if try queryInt64("SELECT COUNT(*) FROM sqlite_master WHERE name = 'fetched_tags_fts'") == 0 {
+            try transaction { try exec(Self.fetchedTagSearchSchema) }
+        }
     }
+
+    /// The search index of the tags that came from YouTube, one row per video. `videos_fts` only holds what `videos` does.
+    /// The triggers keep it right whichever change adds, moves or removes tags.
+    private static let fetchedTagSearchSchema = """
+    CREATE VIRTUAL TABLE fetched_tags_fts USING fts5(tags, tokenize = 'unicode61 remove_diacritics 2');
+    INSERT INTO fetched_tags_fts(rowid, tags)
+        SELECT video_id, group_concat(display, ' ') FROM video_tag WHERE source = 'youtube' GROUP BY video_id;
+
+    CREATE TRIGGER fetched_tags_ai AFTER INSERT ON video_tag WHEN new.source = 'youtube' BEGIN
+        DELETE FROM fetched_tags_fts WHERE rowid = new.video_id;
+        INSERT INTO fetched_tags_fts(rowid, tags)
+            SELECT video_id, group_concat(display, ' ') FROM video_tag
+            WHERE video_id = new.video_id AND source = 'youtube' GROUP BY video_id;
+    END;
+
+    CREATE TRIGGER fetched_tags_ad AFTER DELETE ON video_tag WHEN old.source = 'youtube' BEGIN
+        DELETE FROM fetched_tags_fts WHERE rowid = old.video_id;
+        INSERT INTO fetched_tags_fts(rowid, tags)
+            SELECT video_id, group_concat(display, ' ') FROM video_tag
+            WHERE video_id = old.video_id AND source = 'youtube' GROUP BY video_id;
+    END;
+
+    CREATE TRIGGER fetched_tags_au AFTER UPDATE ON video_tag WHEN 'youtube' IN (old.source, new.source) BEGIN
+        DELETE FROM fetched_tags_fts WHERE rowid IN (old.video_id, new.video_id);
+        INSERT INTO fetched_tags_fts(rowid, tags)
+            SELECT video_id, group_concat(display, ' ') FROM video_tag
+            WHERE video_id IN (old.video_id, new.video_id) AND source = 'youtube' GROUP BY video_id;
+    END;
+    """
 
     private static let tagSchema = """
     CREATE TABLE IF NOT EXISTS video_tag (

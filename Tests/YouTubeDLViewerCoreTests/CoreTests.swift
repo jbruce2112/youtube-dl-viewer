@@ -1245,6 +1245,81 @@ final class CollectionStoreTests: XCTestCase {
         let queue = try await harness.store.tagFetchQueue()
         XCTAssertFalse(queue.contains { $0.id == cooking.id })
     }
+
+    func testSearchFindsTagsThatWereFetchedBeforeAnUpdate() async throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("ytviewer-tags-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let path = root.appendingPathComponent("index.sqlite").path
+        let created = try LibraryStore(path: path)
+        await created.close()
+
+        // As an earlier version left it.
+        let connection = try SQLiteConnection(path: path)
+        try connection.exec(
+            """
+            DROP TRIGGER fetched_tags_ai;
+            DROP TRIGGER fetched_tags_ad;
+            DROP TRIGGER fetched_tags_au;
+            DROP TABLE fetched_tags_fts;
+            INSERT INTO videos (id, path, filename, title, indexed_at) VALUES (1, '/tmp/a.mp4', 'a.mp4', 'Alpha', 1);
+            INSERT INTO video_tag (video_id, tag, display, source) VALUES
+                (1, 'sailing', 'Sailing', 'youtube'), (1, 'boats', 'Boats', 'model');
+            """
+        )
+        connection.close()
+
+        let store = try LibraryStore(path: path)
+        let found = try await store.list(matching: "sailing", scope: .all)
+        XCTAssertEqual(found.map(\.title), ["Alpha"])
+        let subject = try await store.list(matching: "boats", scope: .all)
+        XCTAssertEqual(subject.count, 0)
+        await store.close()
+    }
+
+    func testSearchFindsTagsFromYouTube() async throws {
+        let harness = try TestHarness()
+        defer { harness.destroy() }
+        try harness.write("Pasta [aaaaaaaaaaa].mp4", "x")
+        try harness.write("Sauce [ccccccccccc].mp4", "xy")
+        try harness.write("Zest [ddddddddddd].mp4", "xyz")
+        try harness.write("Zest [ddddddddddd].info.json", #"{"id":"ddddddddddd","title":"Zest","tags":["Crème"]}"#)
+        _ = try await harness.scan()
+        func titles(_ query: String, _ scope: SearchScope = .all) async throws -> [String] {
+            try await harness.rows(matching: query, scope: scope).map(\.title)
+        }
+        let listed = try await harness.rows(matching: "", scope: .all)
+        let pasta = try XCTUnwrap(listed.first { $0.title == "Pasta" })
+        let sauce = try XCTUnwrap(listed.first { $0.title == "Sauce" })
+        try await harness.store.saveFetchedTags(videoID: pasta.id, tags: ["Italian cooking", "Crème brûlée"])
+        try await harness.store.saveFetchedTags(videoID: sauce.id, tags: ["Pasta night"])
+
+        for scope in [SearchScope.all, .metadata] {
+            let found = try await titles("ital", scope)
+            XCTAssertEqual(found, ["Pasta"])
+            // One word is in the title, the other in a tag.
+            let mixed = try await titles("pasta \"italian cooking\"", scope)
+            XCTAssertEqual(mixed, ["Pasta"])
+        }
+        let none = try await titles("pasta zebra")
+        XCTAssertEqual(none, [])
+        let inFilenames = try await titles("italian", .filename)
+        XCTAssertEqual(inFilenames, [])
+        // The video's own text counts first.
+        let ranked = try await titles("pasta")
+        XCTAssertEqual(ranked, ["Pasta", "Sauce"])
+        let accents = try await titles("creme")
+        XCTAssertEqual(accents, ["Zest", "Pasta"])
+        let byAddress = try await titles("https://www.youtube.com/watch?v=aaaaaaaaaaa")
+        XCTAssertEqual(byAddress, ["Pasta"])
+
+        try await harness.store.saveFetchedTags(videoID: pasta.id, tags: ["Lasagna"])
+        let replaced = try await titles("italian")
+        XCTAssertEqual(replaced, [])
+        let current = try await titles("lasagna")
+        XCTAssertEqual(current, ["Pasta"])
+    }
 }
 
 final class SubjectGroupingTests: XCTestCase {
