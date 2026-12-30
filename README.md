@@ -14,6 +14,9 @@ A small server reads the folder and keeps the library: titles, channels, tags, c
   <img src="docs/images/iphone-video.jpg" width="300" alt="A video's page on an iPhone">
 </p>
 
+### tvOS
+![The Home screen on an Apple TV, with rows of videos to continue and the newest ones](docs/images/apple-tv.jpg)
+
 ### Windows
 ![The Windows app](docs/images/windows.jpg)
 
