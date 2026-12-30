@@ -114,6 +114,8 @@ final class LibraryModel {
     private var reloadWanted = false
     private var reloadTask: Task<Void, Never>?
     private var lastNoted: [Int64: WatchProgress] = [:]
+    /// Progress that is on its way to the server.
+    private var savingWatch: [Int64: WatchProgress] = [:]
     /// Videos that were marked by hand while they were in the player. The player leaves the mark alone until the video
     /// is played again. The value is whether the video was already in its last seconds.
     private var heldMarks: [Int64: Bool] = [:]
@@ -474,8 +476,8 @@ final class LibraryModel {
         let row = listedRow(id)
         let opened = detail?.id == id ? detail : nil
         guard let path = row?.path ?? opened?.path else { return }
-        let resume = resumeTime(for: id, fromStart: fromStart)
         do {
+            let resume = fromStart ? nil : try await resumeTime(for: id)
             guard try await stream(id: id, path: path, resume: resume, generation: generation) else { return }
             heldMarks[id] = nil
             playingVideoID = id
@@ -747,15 +749,14 @@ final class LibraryModel {
         detail = current
     }
 
-    private func resumeTime(for id: Int64, fromStart: Bool) -> TimeInterval? {
-        if fromStart { return nil }
-        if let row = listedRow(id), row.resumePosition > 0 {
-            return row.resumePosition
-        }
-        if detail?.id == id, let position = detail?.resumePosition, position > 0 {
-            return position
-        }
-        return nil
+    /// Another device may have played this video since the list was read, so the server says where to go on.
+    private func resumeTime(for id: Int64) async throws -> TimeInterval? {
+        guard let store else { return nil }
+        let saving = savingWatch[id]
+        let stored = try await store.detail(id: id)
+        // What this device is still saving is newer than what the server just said.
+        let position = (savingWatch[id] ?? saving)?.resumePosition ?? stored?.resumePosition ?? 0
+        return position > 0 ? position : nil
     }
 
     func webpageURL(for row: VideoListRow) -> URL? {
@@ -1209,15 +1210,18 @@ final class LibraryModel {
            abs(previous.position - progress.position) < 5 {
             return
         }
+        let stored: StoredWatch?
+        savingWatch[videoID] = progress
+        defer { if savingWatch[videoID] == progress { savingWatch[videoID] = nil } }
         do {
-            try await store.setWatch(videoID: videoID, progress: progress)
+            stored = try await store.setWatch(videoID: videoID, progress: progress)
         } catch {
             return
         }
         // Marked by hand while this was on its way.
         guard !isHeld(videoID, progress) else { return }
         lastNoted[videoID] = progress
-        patchStartupWatch(videoID: videoID, progress: progress)
+        patchStartupWatch(videoID: videoID, progress: progress, stored: stored)
         if let index = rows.firstIndex(where: { $0.id == videoID }) {
             if matchesFilter(progress.status) {
                 rows[index].watchStatus = progress.status
@@ -1371,16 +1375,13 @@ final class LibraryModel {
         }
     }
 
-    private func patchStartupWatch(videoID: Int64, progress: WatchProgress) {
-        let updated = progress.updatedAt?.timeIntervalSince1970 ?? 0
-        if let listed = listedRevision {
-            listedRevision?.newestWatchUpdate = max(listed.newestWatchUpdate, updated)
-        }
+    private func patchStartupWatch(videoID: Int64, progress: WatchProgress, stored: StoredWatch?) {
+        listedRevision?.note(stored, at: progress.updatedAt)
         guard var snapshot = startupSnapshot,
               let index = snapshot.rows.firstIndex(where: { $0.id == videoID }) else { return }
         snapshot.rows[index].watchStatus = progress.status
         snapshot.rows[index].watchPosition = progress.position
-        snapshot.revision.newestWatchUpdate = max(snapshot.revision.newestWatchUpdate, updated)
+        snapshot.revision.note(stored, at: progress.updatedAt)
         snapshot.databaseSize = snapshot.revision.stamp
         startupSnapshot = snapshot
         scheduleStartupSave()
