@@ -5,7 +5,7 @@ John takes every picture. Do not ask for screen recording or screen control, do 
 1. Check that no other build, test or simulator is running. Leave John's checkout and the open Mac app alone: work in the throwaway copy only.
 2. `cd /Users/john/src/youtube-dl-viewer && git fetch origin claude/project-thread-5t9ac1 && git worktree add --detach /tmp/ytv-demo FETCH_HEAD`
 3. `cd /tmp/ytv-demo && demo-kit/setup.sh && python3 demo-kit/patch.py .` (setup needs ffmpeg and fetches public thumbnails from i.ytimg.com)
-4. Mac: run `demo-kit/mac.sh . /tmp/ytv-demo/shots` in the background. It opens a dark demo app playing the Drumeo video "Cirque Du Soleil Drummer Hears The Smashing Pumpkins" (a silent still). Report when the window is up.
+4. Mac: run `demo-kit/mac.sh . /tmp/ytv-demo/shots` in the background. It opens a dark demo app playing the Drumeo video "Megadeth Drummer Hears Mr. Brightside" (a silent still). Report when the window is up.
 5. iPhone: run `demo-kit/iphone.sh . /tmp/ytv-demo/shots` in the background. It shows the library. Report when it is up. When John has that picture, `touch /tmp/ytv-demo/shots/next` shows the video's page. `touch /tmp/ytv-demo/shots/stop` closes it.
 6. Apple TV: only after the iPhone simulator has closed (one simulator at a time), run `demo-kit/tv.sh . /tmp/ytv-demo/shots`. Report when it is up.
 7. Leave each app open until John is done with it. Commit and push nothing.
