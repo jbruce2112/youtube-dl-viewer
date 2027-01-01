@@ -1,19 +1,19 @@
 {
  "videos": [
   {
-   "id": "4aeETEoNfOg",
-   "title": "The Smashing Pumpkins - 1979 (Official Music Video)",
-   "channel": "Smashing Pumpkins",
+   "id": "IQBPX0TVjyc",
+   "title": "Cirque Du Soleil Drummer Hears The Smashing Pumpkins For The First Time",
+   "channel": "Drumeo",
    "date": "2026-12-31",
-   "seconds": 262,
-   "views": 306534121,
+   "seconds": 973,
+   "views": 2069486,
    "subjects": [
-    "Alternative Rock",
-    "Music Videos"
+    "Drumming"
    ],
    "tags": [
-    "1979",
-    "mellon collie"
+    "drumeo",
+    "smashing pumpkins",
+    "drums"
    ],
    "favorite": true,
    "progress": 0.41,
@@ -500,20 +500,21 @@
    ]
   },
   {
-   "id": "IQBPX0TVjyc",
-   "title": "Cirque Du Soleil Drummer Hears The Smashing Pumpkins For The First Time",
-   "channel": "Drumeo",
-   "date": "2026-12-29",
-   "seconds": 973,
-   "views": 2069486,
+   "id": "4aeETEoNfOg",
+   "title": "The Smashing Pumpkins - 1979 (Official Music Video)",
+   "channel": "Smashing Pumpkins",
+   "date": "2026-09-12",
+   "seconds": 262,
+   "views": 306534121,
    "subjects": [
-    "Drumming"
+    "Alternative Rock",
+    "Music Videos"
    ],
    "tags": [
-    "drumeo",
-    "smashing pumpkins",
-    "drums"
+    "1979",
+    "mellon collie"
    ],
+   "watched": true,
    "fileDate": true
   },
   {
