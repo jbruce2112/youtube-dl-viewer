@@ -9,7 +9,7 @@ for i, v in enumerate(videos):
         except OSError: data = None
     im = Image.open(io.BytesIO(data)).convert("RGB"); w, h = im.size; n = w * 9 // 16
     im.crop((0, (h - n) // 2, w, (h + n) // 2)).resize((1280, 720)).save(here / "thumbs" / f"{101 + i}.jpg", quality=92)
-subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-y", "-loop", "1", "-framerate", "1", "-i", str(here / "thumbs/101.jpg"), "-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo",
-    "-t", str(videos[0]["seconds"]), "-vf", "scale=1920:1080", "-c:v", "libx264", "-preset", "veryfast", "-pix_fmt", "yuv420p", "-g", "30", "-c:a", "aac", "-b:a", "32k",
+subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-y", "-loop", "1", "-framerate", "10", "-i", str(here / "thumbs/101.jpg"), "-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo",
+    "-t", str(videos[0]["seconds"]), "-vf", "scale=1920:1080", "-c:v", "libx264", "-preset", "veryfast", "-pix_fmt", "yuv420p", "-g", "20", "-c:a", "aac", "-b:a", "32k",
     "-movflags", "+faststart", str(here / "clip.mp4")], check=True)
 print(len(videos), "thumbnails and the clip are ready")

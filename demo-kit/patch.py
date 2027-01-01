@@ -1,7 +1,7 @@
 """Temporary edits to a throwaway copy of the source, so the apps open on the wanted screen without touching the mouse."""
 import json, sys
 from pathlib import Path
-root = Path(sys.argv[1]); first = next(r["id"] for r in json.loads((Path(__file__).parent / "library.json").read_text())["videos"] if r["title"].startswith("Megadeth Drummer"))
+root = Path(sys.argv[1]); first = next(r["id"] for r in json.loads((Path(__file__).parent / "library.json").read_text())["videos"] if r["title"].startswith("New Order - Crystal"))
 def edit(name, old, new):
     p = root / name; s = p.read_text(); assert s.count(old) == 1, (name, s.count(old)); p.write_text(s.replace(old, new))
 edit("Sources/YouTubeDLViewer/LibraryModel.swift", '        if CommandLine.arguments.contains("--rescan"), folderURL != nil {', f'''        if UserDefaults.standard.bool(forKey: "demoDark") {{ NSApp.appearance = NSAppearance(named: .darkAqua) }}
