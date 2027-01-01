@@ -9,6 +9,14 @@ CLIP = (HERE / "clip.mp4").read_bytes()
 TOKEN = "smoke-token"
 DATABASE = DATA["catalog"]["libraries"][0]["database"]
 ROWS = {r["id"]: r for r in DATA["videos"]}
+# The scan and the YouTube checks count as done just before the server started, so no screen shows an old date.
+NOW = time.time() - 120
+DATA["info"]["scan"]["finishedAt"] = DATA["stats"]["lastScan"] = NOW
+SHIFT = NOW - DATA["info"]["revision"]["newestRecentView"]
+for k, v in DATA["info"]["revision"].items():
+    if k.startswith("newest") and v: DATA["info"]["revision"][k] = v + SHIFT
+for r in DATA["videos"]:
+    if r["viewedSort"]: r["viewedSort"] += SHIFT
 
 class Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
@@ -41,7 +49,7 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply({"rows": rows})
         if path == "comments":
             i = q.get("youtubeId", [""])[0]; c = DATA["comments"].get(i)
-            return self.reply({"fetched": c is not None, "comments": c or []})
+            return self.reply({"fetched": True, "comments": c or []})
         if path.startswith("thumbnails/frames"): return self.reply(DATA["frames"])
         if path.startswith("group"): return self.reply(DATA["group"])
         if path.startswith("youtube"): return self.reply(DATA["youtube"])

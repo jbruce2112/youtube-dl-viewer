@@ -16,3 +16,5 @@ John takes every picture. Do not ask for screen recording or screen control, do 
 1. Stop the demo scripts that are running (only the ones you started).
 2. `cd /tmp/ytv-demo && git fetch origin claude/project-thread-5t9ac1 && git checkout FETCH_HEAD -- demo-kit && demo-kit/setup.sh`
 3. Start them again as in steps 4 and 5. Check that `demo-kit/library.json` has the new titles.
+
+`server.py` counts the library as indexed just before it starts, so start the scripts again right before a picture if the "Indexed" line has grown old.
