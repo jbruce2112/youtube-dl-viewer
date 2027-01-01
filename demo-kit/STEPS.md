@@ -10,3 +10,9 @@ John takes every picture. Do not ask for screen recording or screen control, do 
 6. Apple TV: only after the iPhone simulator has closed (one simulator at a time), run `demo-kit/tv.sh . /tmp/ytv-demo/shots`. Report when it is up.
 7. Leave each app open until John is done with it. Commit and push nothing.
 8. At the end, stop the scripts and run `git worktree remove --force /tmp/ytv-demo`.
+
+## When the video list changes
+
+1. Stop the demo scripts that are running (only the ones you started).
+2. `cd /tmp/ytv-demo && git fetch origin claude/project-thread-5t9ac1 && git checkout FETCH_HEAD -- demo-kit/real.json demo-kit/library.json && demo-kit/setup.sh`
+3. Start them again as in steps 4 and 5. Check that `demo-kit/library.json` has the new titles.
