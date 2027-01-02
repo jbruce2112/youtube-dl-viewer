@@ -148,7 +148,7 @@ struct DetailView: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
 
                 if showsSavedProgress(detail), let fraction = detail.progressFraction {
-                    ProgressView(value: fraction)
+                    WatchProgressBar(fraction: fraction, track: .quaternary)
                         .help(progressText(detail))
                 }
                 Text(progressText(detail))
