@@ -640,7 +640,7 @@ private struct VideoGridCard: View {
                 }
             }
             if let fraction = row.progressFraction, row.watchStatus == .inProgress {
-                WatchProgressBar(fraction: fraction, track: .white.opacity(0.3))
+                WatchProgressBar(fraction: fraction)
                     .padding(.horizontal, 4)
                     .padding(.vertical, 3)
                     .background(.black.opacity(0.55), in: RoundedRectangle(cornerRadius: 3))
