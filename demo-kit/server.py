@@ -18,6 +18,15 @@ for k, v in DATA["info"]["revision"].items():
 for r in DATA["videos"]:
     if r["viewedSort"]: r["viewedSort"] += SHIFT
 
+if "--tv" in sys.argv:  # On the Apple TV's Home screen, Continue Watching shows older videos, so it differs from Newest.
+    def progress(title, part, hours):
+        r = next(r for r in DATA["videos"] if r["title"].startswith(title)); d = DATA["details"][str(r["id"])]
+        r["watchPosition"] = d["watchPosition"] = int(r["durationSort"] * part); r["viewedSort"] = NOW - 3600 * hours if part else 0
+        r["watchStatus"] = d["watchStatus"] = "inProgress" if part else "unwatched"
+    for title in [r["title"] for r in DATA["videos"][:6] if r["watchStatus"] == "inProgress"]: progress(title, 0, 0)
+    for title, part, hours in [("The Search For D. B.", .35, 1), ("When PlayStation Discs", .63, 2), ("DEEP CLEANING A CYBERTRUCK", .18, 3),
+                               ("Nightcrawler", .5, 4), ("I Tested All the Best (and Worst) Ways", .22, 5)]: progress(title, part, hours)
+
 class Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
     def log_message(self, *a): pass

@@ -5,7 +5,7 @@ set -euo pipefail
 mkdir -p "$2"; SRC="$(cd "$1" && pwd)"; OUT="$(cd "$2" && pwd)"; HERE="$(cd "$(dirname "$0")" && pwd)"
 if xcrun simctl list devices booted | grep -q Booted; then echo "A simulator is already running. Stopping here."; exit 1; fi
 if curl -fsS http://127.0.0.1:8796/v1/health >/dev/null 2>&1; then echo "Port 8796 is in use. Stopping here."; exit 1; fi
-python3 "$HERE/server.py" 8796 & SERVER=$!
+python3 "$HERE/server.py" 8796 --tv & SERVER=$!
 UDID=""
 trap 'kill $SERVER 2>/dev/null || true; if [[ -n "$UDID" ]]; then xcrun simctl shutdown $UDID || true; xcrun simctl delete $UDID || true; fi' EXIT
 UDID="$(xcrun simctl create ytv-demo-tv "Apple TV 4K (4th generation)")"
