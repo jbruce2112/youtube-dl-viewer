@@ -20,7 +20,7 @@ A small server reads the folder and keeps the library: titles, channels, tags, c
 ### Windows
 ![The Windows app](docs/images/windows.jpg)
 
-*The library in these pictures is made up.*
+*These pictures show a demo library. The videos in it belong to their creators and don't come with the app.*
 
 ## What you can do
 
