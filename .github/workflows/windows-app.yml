@@ -20,24 +20,65 @@ jobs:
   build:
     runs-on: windows-2025
     timeout-minutes: 60
-    env:
-      PYTHONUTF8: "1"
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-dotnet@v5
         with:
           dotnet-version: 10.0.x
+      - name: Test
+        run: dotnet test windows/YouTubeDLViewer.Tests/YouTubeDLViewer.Tests.csproj
       - name: Build the app
         run: >
           dotnet publish windows/YouTubeDLViewer/YouTubeDLViewer.csproj
           -c Release -p:Platform=x64 -r win-x64 --self-contained -o app
-      - name: Get the thumbnails and make the clip
+      - uses: actions/upload-artifact@v5
+        with:
+          name: YouTubeDLViewer-windows-x64
+          path: app
+          retention-days: 30
+  try:
+    needs: build
+    runs-on: windows-2025
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        # Each part tries the app on a machine of its own.
+        include:
+          - part: app
+            run: smoke.py smoke_sync.py smoke_use.py
+          - part: player-switches
+            run: smoke_player.py
+            parts: switches
+          - part: player-controls
+            run: smoke_player.py
+            parts: controls
+          - part: player-places
+            run: smoke_player.py
+            parts: places trouble
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v5
+        with:
+          name: YouTubeDLViewer-windows-x64
+          path: app
+      # A sound device to listen to, because the machine has none.
+      - uses: LABSN/sound-ci-helpers@19599c3a177e6420c061a473b5aa63d1bc73c925
+        continue-on-error: true
+      - name: Run the app against a stand-in server
+        id: smoke
         run: |
-          choco install ffmpeg -y --no-progress | Select-Object -Last 3
-          pip install --quiet pillow
-          python demo-kit/prepare.py
-      - name: Shoot
-        run: |
-          pip install --quiet pywinauto==0.6.9 pillow
+          pip install --quiet pywinauto==0.6.9 pillow numpy soundcard imageio-ffmpeg
           Set-DisplayResolution -Width 1920 -Height 1080 -Force
-          python windows/Smoke/shoot.py app screenshots
+          $failed = $false
+          foreach ($script in "${{ matrix.run }}".Split(" ")) {
+            python "windows/Smoke/$script" app screenshots ${{ matrix.parts }}
+            $failed = $failed -or $LASTEXITCODE
+          }
+          if ($failed) { exit 1 }
+      - uses: actions/upload-artifact@v5
+        if: always() && steps.smoke.outcome != 'skipped'
+        with:
+          name: screenshots-${{ matrix.part }}
+          path: screenshots
+          retention-days: 7
