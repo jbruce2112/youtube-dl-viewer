@@ -51,7 +51,8 @@ struct HomeScreen: View {
 
     private func row(_ shelf: Shelf) -> some View {
         ScrollView(.horizontal) {
-            LazyHStack(alignment: .top, spacing: 48) {
+            // Not lazy: a lazy row takes its height from the first card, and cuts the thumbnails of longer titles.
+            HStack(alignment: .top, spacing: 48) {
                 ForEach(shelf.rows) { row in
                     VideoCard(model: model, row: row, playsAtOnce: shelf.playsAtOnce, open: open)
                         .containerRelativeFrame(.horizontal, count: 4, spacing: 48)
