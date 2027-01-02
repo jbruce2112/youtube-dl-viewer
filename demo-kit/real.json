@@ -1,23 +1,22 @@
 {
  "videos": [
   {
-   "id": "KVMyXDsadLQ",
-   "title": "New Order - Crystal (Official Music Video)",
+   "id": "W8f6PDCrJdM",
+   "title": "Turn My Way",
    "channel": "New Order",
    "date": "2026-12-31",
-   "seconds": 260,
-   "views": 9668200,
+   "seconds": 306,
+   "views": 110131,
    "subjects": [
-    "Alternative Rock",
-    "Music Videos"
+    "Alternative Rock"
    ],
    "tags": [
     "new order",
-    "crystal",
-    "get ready"
+    "get ready",
+    "billy corgan"
    ],
    "favorite": true,
-   "progress": 0.41,
+   "progress": 0.2,
    "recent": 0.5,
    "fileDate": true
   },
